@@ -22,6 +22,8 @@ import type { RemoteState } from '../src/shared/types'
 import { pathToFileURL } from 'node:url'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { encryptPayload, PushStore, vapidHeader, deviceName } from '../src/main/server/push'
+import { serviceWorker } from '../src/main/server/pwa'
 import { CHAT_TOOLS, ChatIndex, chatText, createChatsServer, snippet, terms } from '../src/main/chatSearch'
 import { imageSize, referencedImages, resultImages, sniffImageType, storeImage } from '../src/main/images'
 import { docxText, extractBuffer, pptxText, xlsxText } from '../src/main/extract'
@@ -2544,6 +2546,86 @@ await consoleKeyBilling()
 await deepseekEngine()
 await opencodeEngine()
 await subscriptionToken()
+// ---------------------------------------------------------------- Web Push (browser version notifications)
+async function webPush(): Promise<void> {
+  const { createECDH, createHmac, createDecipheriv, createPublicKey, verify } = await import('node:crypto')
+  const { mkdtempSync, readFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  // a phone's side: its key pair and auth secret
+  const ua = createECDH('prime256v1')
+  const uaPub = ua.generateKeys()
+  const authSecret = Buffer.from('0123456789abcdef')
+  const p256dh = uaPub.toString('base64url')
+  const auth = authSecret.toString('base64url')
+  const decrypt = (msg: Buffer): string => {
+    // RFC 8291, as the browser does it
+    const salt = msg.subarray(0, 16)
+    assert.equal(msg.readUInt32BE(16), 4096)
+    const idlen = msg[20]
+    const asPub = msg.subarray(21, 21 + idlen)
+    const ct = msg.subarray(21 + idlen)
+    const h = (k: Buffer, d: Buffer): Buffer => createHmac('sha256', k).update(d).digest()
+    const shared = ua.computeSecret(asPub)
+    const ikm = h(h(authSecret, shared), Buffer.concat([Buffer.from('WebPush: info\0'), uaPub, asPub, Buffer.from([1])]))
+    const prk = h(salt, ikm)
+    const cek = h(prk, Buffer.from('Content-Encoding: aes128gcm\0\x01', 'binary')).subarray(0, 16)
+    const nonce = h(prk, Buffer.from('Content-Encoding: nonce\0\x01', 'binary')).subarray(0, 12)
+    const d = createDecipheriv('aes-128-gcm', cek, nonce)
+    d.setAuthTag(ct.subarray(ct.length - 16))
+    const plain = Buffer.concat([d.update(ct.subarray(0, ct.length - 16)), d.final()])
+    assert.equal(plain[plain.length - 1], 2, 'one last record')
+    return plain.subarray(0, -1).toString('utf8')
+  }
+  assert.equal(decrypt(encryptPayload(Buffer.from('hello phone'), p256dh, auth)), 'hello phone')
+  assert.notDeepEqual(encryptPayload(Buffer.from('x'), p256dh, auth), encryptPayload(Buffer.from('x'), p256dh, auth), 'a new key and salt every time')
+  assert.throws(() => encryptPayload(Buffer.from('x'), 'short', auth), /valid push subscription/)
+
+  const dir = mkdtempSync(join(tmpdir(), 'lc-push-'))
+  const store = new PushStore(join(dir, 'push.json'), () => 'https://claude.example.com')
+  assert.equal(Buffer.from(store.publicKey, 'base64url').length, 65)
+  assert.equal(new PushStore(join(dir, 'push.json'), () => '').publicKey, store.publicKey, 'the server key is kept')
+  assert.ok(!readFileSync(join(dir, 'push.json'), 'utf8').includes('hello'))
+  const sent: { endpoint: string; headers: Record<string, string>; body: Buffer }[] = []
+  let status = 201
+  store.send = async (endpoint, init) => {
+    sent.push({ endpoint, headers: init.headers, body: init.body })
+    return { status }
+  }
+  assert.throws(() => store.subscribe('u1', { endpoint: 'http://insecure', keys: { p256dh, auth } }, 'x'), /valid push/)
+  store.subscribe('u1', { endpoint: 'https://push.example.com/a', keys: { p256dh, auth } }, deviceName('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1'))
+  store.subscribe('u2', { endpoint: 'https://push.example.com/b', keys: { p256dh, auth } }, 'Android · Chrome')
+  assert.deepEqual(store.devices('u1').map((d) => d.device), ['iPhone · Safari'])
+  assert.equal(await store.notify(['u1'], { title: 'Fix the bug', body: 'Claude finished.', url: '/?chat=c1', tag: 'chat-c1' }), 1)
+  assert.equal(sent.length, 1, 'only that person’s devices')
+  assert.equal(sent[0].headers['Content-Encoding'], 'aes128gcm')
+  assert.deepEqual(JSON.parse(decrypt(sent[0].body)), { title: 'Fix the bug', body: 'Claude finished.', url: '/?chat=c1', tag: 'chat-c1' })
+  // the VAPID header: a JWT for the push service's origin, signed with the server's key
+  const m = /^vapid t=([^.]+)\.([^.]+)\.([^,]+), k=(.+)$/.exec(sent[0].headers.Authorization)!
+  assert.ok(m, sent[0].headers.Authorization)
+  assert.equal(m[4], store.publicKey)
+  const claims = JSON.parse(Buffer.from(m[2], 'base64url').toString())
+  assert.equal(claims.aud, 'https://push.example.com')
+  assert.equal(claims.sub, 'https://claude.example.com')
+  const pub = Buffer.from(store.publicKey, 'base64url')
+  const key = createPublicKey({ key: { kty: 'EC', crv: 'P-256', x: pub.subarray(1, 33).toString('base64url'), y: pub.subarray(33).toString('base64url') }, format: 'jwk' })
+  assert.ok(verify('sha256', Buffer.from(`${m[1]}.${m[2]}`), { key, dsaEncoding: 'ieee-p1363' }, Buffer.from(m[3], 'base64url')), 'the signature checks out')
+  assert.ok(vapidHeader('https://x.example/y', store.publicKey, (store as any).key, 'mailto:a@b.c').startsWith('vapid t='))
+  // a device the push service says is gone is forgotten
+  status = 410
+  assert.equal(await store.notify(['u1', 'u2'], { title: 't', body: 'b', url: '/', tag: 't' }), 0)
+  assert.equal(store.devices('u1').length + store.devices('u2').length, 0)
+  store.subscribe('u1', { endpoint: 'https://push.example.com/a', keys: { p256dh, auth } }, 'x')
+  store.unsubscribe('u2', 'https://push.example.com/a')
+  assert.ok(store.isOn('u1', 'https://push.example.com/a'), 'someone else can’t turn your device off')
+  store.forgetUser('u1')
+  assert.ok(!store.isOn('u1', 'https://push.example.com/a'))
+  // the service worker names its version (so a new release clears the old files) and shows notifications
+  const sw = serviceWorker('1.18.0')
+  assert.ok(sw.includes("'lc-1.18.0'") && sw.includes('showNotification') && sw.includes('/offline.html'))
+  console.log('✓ web push: encrypted for the device (RFC 8291), signed with VAPID, gone devices forgotten; service worker')
+}
+
 await checkpointsAndRewind()
 await slashCommandOutput()
 await computerUseOption()
@@ -2592,6 +2674,7 @@ designMode()
 streamingJson()
 await remoteControl()
 await serverMode()
+await webPush()
 // The live test sends one tiny real prompt through Claude Code (uses your plan). Opt in with LOCALCLAUDE_E2E=1.
 if (process.env.LOCALCLAUDE_E2E) await realSpawn()
 else console.log('(skipping live test; set LOCALCLAUDE_E2E=1 to run it)')

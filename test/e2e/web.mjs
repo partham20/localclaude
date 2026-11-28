@@ -715,6 +715,53 @@ try {
     await pat.c.close()
   })
 
+  await step('as a phone app: icons and the service worker load before sign-in, the app works offline-aware, a notification link opens its chat', async () => {
+    for (const f of ['/icon-192.png', '/icon-maskable-512.png', '/apple-touch-icon.png', '/badge-96.png']) {
+      const r = await fetch(BASE + f)
+      if (r.status !== 200 || r.headers.get('content-type') !== 'image/png') throw new Error(f + ': ' + r.status)
+    }
+    const man = await (await fetch(BASE + '/manifest.webmanifest')).json()
+    if (!man.icons.some((i) => i.purpose === 'maskable') || man.display !== 'standalone') throw new Error('manifest: ' + JSON.stringify(man))
+    const sw = await fetch(BASE + '/sw.js')
+    if (sw.status !== 200 || !/javascript/.test(sw.headers.get('content-type')) || !(await sw.text()).includes('showNotification')) throw new Error('sw.js')
+    const off = await fetch(BASE + '/offline.html')
+    if (off.status !== 200 || !(await off.text()).includes('Can’t reach LocalClaude')) throw new Error('offline.html')
+    // the service worker takes over the app
+    await page.goto(BASE + '/')
+    await page.waitForSelector('.side-new')
+    const scope = await page.evaluate(() => navigator.serviceWorker.ready.then((r) => r.scope))
+    if (scope !== BASE + '/') throw new Error('service worker scope: ' + scope)
+    // with the server out of reach, opening the app shows the offline screen (not the browser's error)
+    await context.setOffline(true)
+    await page.goto(BASE + '/').catch(() => {})
+    await page.waitForSelector('h1:has-text("Can’t reach LocalClaude")')
+    if (!(await page.$('#retry'))) throw new Error('no Try again button')
+    // back online, the screen opens the app by itself
+    await context.setOffline(false)
+    await page.waitForSelector('.side-new')
+    // a notification's link opens that chat
+    const list = (await call(page, 'sessions:list')).value
+    const target = list[list.length - 1]
+    if (list[0].title === target.title) throw new Error('pick chats with different titles')
+    await page.goto(`${BASE}/?chat=${encodeURIComponent(target.id)}`)
+    await page.waitForSelector(`.session-item.active:has-text(${JSON.stringify(target.title)})`, { state: 'attached' })
+    if (new URL(page.url()).search) throw new Error('the address keeps the chat link: ' + page.url())
+    // notifications on this device: the server's key, then this device on and off
+    const key = await call(page, 'web:push', 'key')
+    if (!key.ok || Buffer.from(key.value, 'base64url').length !== 65) throw new Error('push key: ' + JSON.stringify(key))
+    const fake = { endpoint: 'https://push.example.com/e2e', keys: { p256dh: key.value, auth: Buffer.from('0123456789abcdef').toString('base64url') } }
+    if (!(await call(page, 'web:push', 'on', fake, 'Mozilla/5.0 (Linux; Android 15) Chrome/130')).ok) throw new Error('push on')
+    if ((await call(page, 'web:push', 'state', fake.endpoint)).value !== true) throw new Error('push state')
+    await call(page, 'web:push', 'off', fake.endpoint)
+    if ((await call(page, 'web:push', 'state', fake.endpoint)).value !== false) throw new Error('push off')
+    // the switch is in Settings
+    await page.goto(BASE + '/')
+    await page.waitForSelector('.side-new')
+    await page.keyboard.press('Control+,')
+    await page.waitForSelector('text=Notifications on this device')
+    await page.keyboard.press('Escape')
+  })
+
   await step('on a phone-sized screen, Settings is a full-screen list, then one section with a back button', async () => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(BASE + '/')

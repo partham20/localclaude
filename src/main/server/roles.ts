@@ -110,7 +110,8 @@ const GUEST_ALLOWED = new Set([
   'remote:state',
   'window:theme',
   'web:pickResult',
-  'web:session'
+  'web:session',
+  'web:push'
 ])
 
 /** Calls a guest's page makes on its own that would tell them about the server: answered with nothing. */
