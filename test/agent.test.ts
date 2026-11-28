@@ -24,6 +24,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { encryptPayload, PushStore, vapidHeader, deviceName } from '../src/main/server/push'
 import { serviceWorker } from '../src/main/server/pwa'
+import { publicUrl } from '../src/main/server/config'
 import { CHAT_TOOLS, ChatIndex, chatText, createChatsServer, snippet, terms } from '../src/main/chatSearch'
 import { imageSize, referencedImages, resultImages, sniffImageType, storeImage } from '../src/main/images'
 import { docxText, extractBuffer, pptxText, xlsxText } from '../src/main/extract'
@@ -2637,6 +2638,11 @@ async function webPush(): Promise<void> {
   // the service worker names its version (so a new release clears the old files) and shows notifications
   const sw = serviceWorker('1.18.0')
   assert.ok(sw.includes("'lc-1.18.0'") && sw.includes('showNotification') && sw.includes('/offline.html'))
+  // the public address, for passkeys behind a proxy that changes the Host header
+  assert.equal(publicUrl('chat.quarks.stream'), 'https://chat.quarks.stream')
+  assert.equal(publicUrl(' https://chat.quarks.stream/ '), 'https://chat.quarks.stream')
+  assert.equal(publicUrl('http://localhost:8080/x'), 'http://localhost:8080')
+  assert.equal(publicUrl(''), undefined)
   console.log('✓ web push: encrypted for the device (RFC 8291), signed with VAPID, gone devices forgotten; service worker')
 }
 
