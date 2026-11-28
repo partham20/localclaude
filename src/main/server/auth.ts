@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname, join } from 'node:path'
 import { verifyTotp } from './totp'
 import { type Role, ROLES } from './roles'
+import { describeAgent } from './devices'
 
 export type { Role } from './roles'
 
@@ -52,10 +53,47 @@ export interface Invite {
   resetUserId?: string
 }
 
+/** A browser someone signed in from, remembered with a long-lived cookie. */
+export interface WebDevice {
+  id: string
+  /** sha256 of the device cookie */
+  hash: string
+  userId: string
+  /** what its owner called it; otherwise it's named after the browser */
+  name?: string
+  agent: string
+  ip: string
+  firstSeen: number
+  lastSeen: number
+  /** pending: waiting for an admin (when new devices need approval); blocked: sign-in refused */
+  status: 'approved' | 'pending' | 'blocked'
+}
+
+/** Sign-in rules an admin sets. */
+export interface AuthSettings {
+  /** new browsers wait for an admin before they can use the app (admins' own are let in) */
+  approveNewDevices: boolean
+  /** a session ends after this long unused */
+  idleHours: number
+  /** and after this long in any case */
+  maxDays: number
+  /** sessions on a shared computer end after this long unused */
+  sharedIdleMinutes: number
+}
+
+export const DEFAULT_SETTINGS: AuthSettings = { approveNewDevices: false, idleHours: 7 * 24, maxDays: 30, sharedIdleMinutes: 30 }
+export const SETTING_CHOICES = {
+  idleHours: [1, 8, 24, 72, 7 * 24, 30 * 24],
+  maxDays: [1, 7, 30, 90],
+  sharedIdleMinutes: [10, 30, 60, 240]
+}
+
 interface UsersFile {
   version: 2
   users: WebUser[]
   invites: Invite[]
+  devices?: WebDevice[]
+  settings?: Partial<AuthSettings>
 }
 
 /** The single account file from before accounts had usernames (v1.9–1.10). */
@@ -71,6 +109,8 @@ interface LegacyAccountFile {
 export interface WebSession {
   id: string
   userId: string
+  /** the browser it's on (sessions from before devices existed have none) */
+  deviceId?: string
   created: number
   lastSeen: number
   /** "This is a shared computer": short idle timeout, cookie ends with the browser */
@@ -137,8 +177,11 @@ export function cleanName(raw: string, fallback: string): string {
   return raw.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 60) || fallback
 }
 
-const NORMAL = { idleMs: 7 * 24 * 3600_000, maxMs: 30 * 24 * 3600_000 }
-const SHARED = { idleMs: 30 * 60_000, maxMs: 12 * 3600_000 }
+/** shared-computer sessions end after 12 hours whatever the settings say */
+const SHARED_MAX_MS = 12 * 3600_000
+/** devices nobody has signed in from for this long are forgotten */
+const DEVICE_FORGET_MS = 180 * 24 * 3600_000
+const MAX_DEVICES_PER_USER = 100
 /** at most this many links at a time, so a stolen admin session can't fill the disk */
 const MAX_INVITES = 50
 
@@ -381,6 +424,7 @@ export class WebAuth {
     if (u.role === 'admin' && !u.disabled && this.admins().length <= 1) return 'There has to be at least one admin.'
     this.data.users = this.data.users.filter((x) => x.id !== id)
     this.data.invites = this.data.invites.filter((i) => i.resetUserId !== id)
+    this.data.devices = this.devices.filter((d) => d.userId !== id)
     this.write()
     this.endUserSessions(id)
     return null
@@ -482,6 +526,136 @@ export class WebAuth {
     return user
   }
 
+  // ---------------------------------------------------------------- sign-in rules
+  get settings(): AuthSettings {
+    return { ...DEFAULT_SETTINGS, ...this.data.settings }
+  }
+
+  /** Only values from SETTING_CHOICES are taken. Returns a problem or null. */
+  updateSettings(actorId: string, patch: Partial<AuthSettings>): string | null {
+    if (this.getUser(actorId)?.role !== 'admin') return 'Only an admin can change sign-in rules.'
+    const next = this.settings
+    if (patch.approveNewDevices !== undefined) next.approveNewDevices = !!patch.approveNewDevices
+    for (const k of ['idleHours', 'maxDays', 'sharedIdleMinutes'] as const) {
+      const v = patch[k]
+      if (v === undefined) continue
+      if (!SETTING_CHOICES[k].includes(v)) return 'That value isn’t one of the choices.'
+      next[k] = v
+    }
+    if (next.idleHours > next.maxDays * 24) return 'Signed-in browsers can’t stay idle longer than the longest a sign-in lasts.'
+    this.data.settings = next
+    this.write()
+    // tighter limits apply to sessions that are already open
+    this.prune()
+    this.persist()
+    return null
+  }
+
+  private limits(s: WebSession): { idleMs: number; maxMs: number } {
+    const st = this.settings
+    return s.shared ? { idleMs: st.sharedIdleMinutes * 60_000, maxMs: Math.min(SHARED_MAX_MS, st.maxDays * 86_400_000) } : { idleMs: st.idleHours * 3600_000, maxMs: st.maxDays * 86_400_000 }
+  }
+
+  // ---------------------------------------------------------------- devices
+  private get devices(): WebDevice[] {
+    return (this.data.devices ??= [])
+  }
+
+  getDevice(id: string | undefined): WebDevice | undefined {
+    return id ? this.devices.find((d) => d.id === id) : undefined
+  }
+
+  listDevices(userId?: string): WebDevice[] {
+    const now = Date.now()
+    const before = this.devices.length
+    this.data.devices = this.devices.filter((d) => now - d.lastSeen < DEVICE_FORGET_MS || d.status === 'blocked')
+    if (this.devices.length !== before) this.write()
+    return this.devices.filter((d) => !userId || d.userId === userId).sort((a, b) => b.lastSeen - a.lastSeen)
+  }
+
+  /** "Chrome on Windows", or the name its owner gave it. */
+  deviceName(d: WebDevice): string {
+    return d.name || describeAgent(d.agent).label
+  }
+
+  /**
+   * The device a browser signs in from: the one its cookie names (if it belongs to this user), or a new one.
+   * `trusted` (just made the account with an invite) skips approval. Returns a new cookie token when the device is new.
+   */
+  deviceFor(userId: string, cookie: string | undefined, agent: string, ip: string, trusted = false): { device: WebDevice; token?: string } {
+    const now = Date.now()
+    const hash = cookie && cookie.length <= 100 ? sha(cookie) : ''
+    const known = hash ? this.devices.find((d) => d.hash === hash && d.userId === userId) : undefined
+    if (known) {
+      Object.assign(known, { lastSeen: now, ip, agent: agent.slice(0, 300) })
+      this.write()
+      return { device: known }
+    }
+    const user = this.getUser(userId)
+    const token = randomBytes(24).toString('base64url')
+    const needsApproval = this.settings.approveNewDevices && !trusted && user?.role !== 'admin'
+    const device: WebDevice = { id: newId(), hash: sha(token), userId, agent: agent.slice(0, 300), ip, firstSeen: now, lastSeen: now, status: needsApproval ? 'pending' : 'approved' }
+    this.devices.push(device)
+    // keep each person's list bounded: the longest-unused go first
+    const mine = this.devices.filter((d) => d.userId === userId && d.status !== 'blocked').sort((a, b) => a.lastSeen - b.lastSeen)
+    for (const d of mine.slice(0, Math.max(0, mine.length - MAX_DEVICES_PER_USER))) this.forgetDevice(d.id)
+    this.write()
+    return { device, token }
+  }
+
+  renameDevice(userId: string, id: string, name: string): string | null {
+    const d = this.getDevice(id)
+    const actor = this.getUser(userId)
+    if (!d || !actor || (d.userId !== userId && actor.role !== 'admin')) return 'That device no longer exists.'
+    d.name = cleanName(name, '') || undefined
+    this.write()
+    return null
+  }
+
+  /** An admin lets a waiting device in, or blocks a device (its sessions end and it can't sign in again). */
+  setDeviceStatus(actorId: string, id: string, status: 'approved' | 'blocked'): string | null {
+    if (this.getUser(actorId)?.role !== 'admin') return 'Only an admin can approve or block devices.'
+    const d = this.getDevice(id)
+    if (!d) return 'That device no longer exists.'
+    d.status = status
+    this.write()
+    if (status === 'blocked') this.endDeviceSessions(id)
+    return null
+  }
+
+  /** Forget a device: its sessions end, and signing in from it again counts as a new device. */
+  forgetDevice(id: string): void {
+    this.endDeviceSessions(id)
+    this.data.devices = this.devices.filter((d) => d.id !== id)
+    this.write()
+  }
+
+  private sessionsOnDevice(id: string): string[] {
+    const out: string[] = []
+    for (const [h, s] of this.sessions) if (s.deviceId === id) out.push(h)
+    return out
+  }
+
+  endDeviceSessions(id: string): void {
+    const ended = this.sessionsOnDevice(id)
+    for (const h of ended) this.sessions.delete(h)
+    if (ended.length) {
+      this.persist()
+      this.onSessionsEnded(ended)
+    }
+  }
+
+  /** Everyone's sessions but one (an admin's "sign out everyone else"). */
+  endAllSessionsExcept(keepHash: string): number {
+    const ended = [...this.sessions.keys()].filter((h) => h !== keepHash)
+    for (const h of ended) this.sessions.delete(h)
+    if (ended.length) {
+      this.persist()
+      this.onSessionsEnded(ended)
+    }
+    return ended.length
+  }
+
   // ---------------------------------------------------------------- failed attempts
   /** Seconds to wait before another try from this address (or from anywhere), or 0. */
   lockedFor(ip: string, now = Date.now()): number {
@@ -507,23 +681,32 @@ export class WebAuth {
   }
 
   // ---------------------------------------------------------------- sessions
-  createSession(userId: string, shared: boolean, ip: string, agent: string): string {
+  createSession(userId: string, shared: boolean, ip: string, agent: string, deviceId?: string): string {
     const token = randomBytes(32).toString('base64url')
     const now = Date.now()
-    this.sessions.set(sha(token), { id: newId().slice(0, 12), userId, created: now, lastSeen: now, shared, ip, agent: agent.slice(0, 200) })
+    this.sessions.set(sha(token), { id: newId().slice(0, 12), userId, deviceId, created: now, lastSeen: now, shared, ip, agent: agent.slice(0, 200) })
     this.persist()
     return token
   }
 
   /** The session and user for a cookie token, if both are still good (and marks the session as used). */
-  check(token: string | undefined, now = Date.now()): { session: WebSession; user: WebUser; hash: string } | null {
+  check(token: string | undefined, now = Date.now()): { session: WebSession; user: WebUser; hash: string; device?: WebDevice; pending: boolean } | null {
     if (!token || token.length > 100) return null
     const h = sha(token)
     const s = this.sessions.get(h)
     if (!s) return null
     const u = this.getUser(s.userId)
-    const lim = s.shared ? SHARED : NORMAL
-    if (!u || u.disabled || (u.expiresAt && u.expiresAt <= now) || now - s.lastSeen > lim.idleMs || now - s.created > lim.maxMs || s.created < u.passwordChangedAt) {
+    const lim = this.limits(s)
+    const device = this.getDevice(s.deviceId)
+    if (
+      !u ||
+      u.disabled ||
+      (u.expiresAt && u.expiresAt <= now) ||
+      now - s.lastSeen > lim.idleMs ||
+      now - s.created > lim.maxMs ||
+      s.created < u.passwordChangedAt ||
+      (s.deviceId && (!device || device.status === 'blocked'))
+    ) {
       this.sessions.delete(h)
       this.persist()
       this.onSessionsEnded([h])
@@ -532,8 +715,19 @@ export class WebAuth {
     if (now - s.lastSeen > 60_000) {
       s.lastSeen = now
       this.persist()
+      if (device && now - device.lastSeen > 60_000) {
+        device.lastSeen = now
+        device.ip = s.ip
+        this.write()
+      }
     }
-    return { session: s, user: u, hash: h }
+    return { session: s, user: u, hash: h, device, pending: device?.status === 'pending' }
+  }
+
+  /** A session from before devices existed gets the device it's on. */
+  attachDevice(s: WebSession, deviceId: string): void {
+    s.deviceId = deviceId
+    this.persist()
   }
 
   endSession(token: string | undefined): void {
@@ -563,12 +757,12 @@ export class WebAuth {
   }
 
   sessionMaxAge(shared: boolean): number | null {
-    return shared ? null : Math.floor(NORMAL.maxMs / 1000)
+    return shared ? null : this.settings.maxDays * 86_400
   }
 
   private prune(now = Date.now()): void {
     for (const [h, s] of this.sessions) {
-      const lim = s.shared ? SHARED : NORMAL
+      const lim = this.limits(s)
       if (now - s.lastSeen > lim.idleMs || now - s.created > lim.maxMs || !this.getUser(s.userId)) this.sessions.delete(h)
     }
   }
