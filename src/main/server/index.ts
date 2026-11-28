@@ -13,10 +13,11 @@ import { decodeWire, encodeWire } from '../../shared/wire'
 import { log } from '../log'
 import { cleanUsername, passwordProblem, publicUser, SETTING_CHOICES, usernameProblem, WebAuth, type WebUser } from './auth'
 import { ChatOwners } from './owners'
+import { AuditLog, auditCsv, CATEGORY_LABEL, describe, describeCall, type AuditCategory, type AuditEntry, type AuditTarget } from './audit'
 import { dayStart, limitFromForm, monthStart, toCsv, UsageLog, type Quota } from './usage'
 import { describeAgent } from './devices'
-import { accountPage, adminDevicesPage, adminPage, adminUsagePage, type QuotaForm, type UsageRow, invitePage, pendingPage, type DeviceRow, linkGonePage, loginPage, removeUserPage, setupPage, setupTotpPage, type AdminInviteRow } from './pages'
-import { checkCall, filterResult, GUEST_QUIET, guestArgs, guestMaySee, isUnattendedMode, ROLES, type Role } from './roles'
+import { accountPage, adminActivityPage, type AuditRow, adminDevicesPage, adminPage, adminUsagePage, type QuotaForm, type UsageRow, invitePage, pendingPage, type DeviceRow, linkGonePage, loginPage, removeUserPage, setupPage, setupTotpPage, type AdminInviteRow } from './pages'
+import { checkCall, filterResult, GUEST_QUIET, guestArgs, guestMaySee, isAdminOnly, isUnattendedMode, ROLES, type Role } from './roles'
 import { newTotpSecret, otpauthUrl, verifyTotp } from './totp'
 
 export type Handler = (...args: unknown[]) => unknown
@@ -98,6 +99,9 @@ export class WebServer {
   readonly auth: WebAuth
   readonly owners: ChatOwners
   readonly usage: UsageLog
+  readonly auditLog: AuditLog
+  /** wrong sign-ins for someone's account since they last signed in: told on their next page */
+  private signinAlerts = new Map<string, number>()
   /** who sent the last message in each chat, so its reply's tokens count for them */
   private lastSender = new Map<string, { userId: string; deviceId?: string; engine: string; model: string }>()
   /** the model each chat runs on, as its engine reports it */
@@ -117,6 +121,8 @@ export class WebServer {
     this.auth = new WebAuth(join(o.dataDir, 'web'), o.secret)
     this.owners = new ChatOwners(join(o.dataDir, 'web', 'owners.json'))
     this.usage = new UsageLog(join(o.dataDir, 'web', 'usage.jsonl'))
+    this.auditLog = new AuditLog(join(o.dataDir, 'web', 'audit.jsonl'), o.secret)
+    if (!this.auditLog.startCheck.ok) log('warn', `web: the audit log was changed or cut off at entry ${this.auditLog.startCheck.at + 1}`)
     // a session that ends (sign-out, removed account, role change) loses its live updates at once
     this.auth.onSessionsEnded = (hashes) => {
       const ended = new Set(hashes)
@@ -187,6 +193,7 @@ export class WebServer {
     const q = this.usage.check(user.id, user.role)
     if (q.state === 'blocked') {
       log('info', `web: ${user.username} reached ${q.what}`)
+      this.record('limit.reached', { user, deviceId, detail: q.what, dedupe: `limit|${user.id}|${q.what}` })
       return `You've reached ${q.what}. Ask an admin to raise it, or try again ${q.what.includes('month') ? 'next month (months start on the 1st, UTC)' : 'tomorrow (days start at midnight UTC)'}.`
     }
     if (q.state === 'warn') {
@@ -213,6 +220,30 @@ export class WebServer {
 
   private firstAdminId(): string {
     return this.auth.listUsers().find((u) => u.role === 'admin')?.id ?? ''
+  }
+
+  /** Add to the audit log: what, who, from where, and to whom or what. */
+  private record(
+    a: string,
+    o: { req?: IncomingMessage; user?: { id: string; username: string }; byName?: string; deviceId?: string; target?: AuditTarget; detail?: string; dedupe?: string } = {}
+  ): void {
+    const d = o.deviceId ? this.auth.getDevice(o.deviceId) : undefined
+    try {
+      this.auditLog.add(
+        { t: Date.now(), a, by: o.user?.id, byName: o.user?.username ?? o.byName, target: o.target, ip: o.req ? this.ip(o.req) : undefined, deviceId: o.deviceId, device: d ? this.auth.deviceName(d) : undefined, detail: o.detail },
+        o.dedupe
+      )
+    } catch (e) {
+      log('error', 'web: could not write the audit log:', e)
+    }
+  }
+
+  private userTarget(u: { id: string; username: string }): AuditTarget {
+    return { kind: 'user', id: u.id, name: u.username }
+  }
+
+  private deviceTarget(d: { id: string; userId: string } & Parameters<WebAuth['deviceName']>[0]): AuditTarget {
+    return { kind: 'device', id: d.id, name: `${this.auth.deviceName(d)} (${this.auth.getUser(d.userId)?.username ?? '?'})` }
   }
 
   /** Whether this user started this chat. */
@@ -390,6 +421,8 @@ export class WebServer {
     if (path === '/login') return this.auth.check(token) ? redirect(res, '/') : html(res, 200, loginPage())
     if (path === '/logout' && method === 'POST') {
       if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
+      const out = this.auth.check(token)
+      if (out) this.record('signout', { req, user: out.user, deviceId: out.session.deviceId })
       this.auth.endSession(token)
       res.setHeader('Set-Cookie', this.cookie(COOKIE, '', 0))
       return redirect(res, '/login')
@@ -421,6 +454,7 @@ export class WebServer {
     if (path === '/api/session') return json(res, 200, { ok: true, shared: session.shared, version: this.o.version, user: publicUser(user) })
     if (path === '/logout-all' && method === 'POST') {
       if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
+      this.record('signout.all', { req, user, deviceId })
       this.auth.endUserSessions(user.id)
       res.setHeader('Set-Cookie', this.cookie(COOKIE, '', 0))
       return redirect(res, '/login')
@@ -432,11 +466,14 @@ export class WebServer {
       const d = this.auth.getDevice(f.id)
       if (!d || d.userId !== user.id) return html(res, 404, this.accountHtml(user, deviceId, undefined, 'That device no longer exists.'))
       if (f.action === 'rename') {
+        const before = this.auth.deviceName(d)
         this.auth.renameDevice(user.id, d.id, f.name ?? '')
+        this.record('device.renamed', { req, user, deviceId, target: this.deviceTarget(d), detail: `was ${before}` })
         return html(res, 200, this.accountHtml(user, deviceId, 'Device renamed.'))
       }
       if (f.action === 'signout' && d.id !== deviceId) {
         this.auth.endDeviceSessions(d.id)
+        this.record('device.signout', { req, user, deviceId, target: this.deviceTarget(d) })
         log('info', `web: ${user.username} signed out ${this.auth.deviceName(d)}`)
         return html(res, 200, this.accountHtml(user, deviceId, `${this.auth.deviceName(d)} is signed out.`))
       }
@@ -446,6 +483,7 @@ export class WebServer {
       if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
       const f = await readForm(req)
       this.auth.setName(user.id, f.name ?? '')
+      this.record('name.changed', { req, user, deviceId })
       return html(res, 200, this.accountHtml(user, deviceId, 'Name saved.'))
     }
     if (path === '/account/password' && method === 'POST') {
@@ -456,9 +494,13 @@ export class WebServer {
       if (wait) return html(res, 429, this.accountHtml(user, deviceId, undefined, `Too many tries. Wait ${Math.ceil(wait / 60)} minutes.`))
       const problem = this.auth.changePassword(user.id, f.current ?? '', f.code ?? '', f.password ?? '')
       if (problem) {
-        if (problem.startsWith('The current')) this.auth.recordFailure(ip)
+        if (problem.startsWith('The current')) {
+          this.auth.recordFailure(ip)
+          this.record('password.wrong', { req, user, deviceId })
+        }
         return html(res, 400, this.accountHtml(user, deviceId, undefined, problem))
       }
+      this.record('password.changed', { req, user, deviceId })
       // every session of this user ended with the change; keep this browser signed in
       const fresh = this.auth.createSession(user.id, session.shared, ip, String(req.headers['user-agent'] ?? ''), deviceId)
       res.setHeader('Set-Cookie', this.cookie(COOKIE, fresh, this.auth.sessionMaxAge(session.shared)))
@@ -491,7 +533,43 @@ export class WebServer {
       month: this.usage.totals(this.usage.since(monthStart(now), user.id)),
       bars: this.usage.progress(user.id, user.role, now)
     }
-    return accountPage({ user, devices: this.deviceRows(user.id, currentDevice), usage, notice, error })
+    return accountPage({ user, devices: this.deviceRows(user.id, currentDevice), usage, activity: this.auditRows(this.auditLog.forUser(user.id)), notice, error })
+  }
+
+  private auditRows(entries: AuditEntry[]): AuditRow[] {
+    return entries.map((e) => {
+      const d = describe(e)
+      return { t: e.t, label: d.label, bad: d.bad, who: e.byName, target: e.target?.name, detail: e.detail, ip: e.ip, device: e.device }
+    })
+  }
+
+  /** The Activity page's filters, from its address. */
+  private activityQuery(url: URL): { who: string; kind: string; days: number; page: number; from: number; userId?: string; cat?: AuditCategory | 'problems' } {
+    const who = this.auth.getUser(url.searchParams.get('who') ?? '') ? url.searchParams.get('who')! : ''
+    const kind = url.searchParams.get('kind') ?? ''
+    const cat = kind === 'problems' || Object.hasOwn(CATEGORY_LABEL, kind) ? (kind as AuditCategory | 'problems') : undefined
+    const days = [1, 7, 30, 90, 400].includes(Number(url.searchParams.get('days'))) ? Number(url.searchParams.get('days')) : 7
+    const page = Math.max(1, Math.floor(Number(url.searchParams.get('page')) || 1))
+    return { who, kind: cat ? kind : '', days, page, from: dayStart(Date.now()) - (days - 1) * 86_400_000, userId: who || undefined, cat }
+  }
+
+  private activityHtml(url: URL): string {
+    const q = this.activityQuery(url)
+    const all = this.auditLog.query({ from: q.from, userId: q.userId, cat: q.cat })
+    const PER = 100
+    const pages = Math.max(1, Math.ceil(all.length / PER))
+    const page = Math.min(q.page, pages)
+    return adminActivityPage({
+      rows: this.auditRows(all.slice((page - 1) * PER, page * PER)),
+      total: all.length,
+      page,
+      pages,
+      filters: { who: q.who, kind: q.kind, days: q.days },
+      people: this.auth.listUsers().map((u) => ({ id: u.id, username: u.username })),
+      kinds: [{ value: 'problems', label: 'Worth a look' }, ...Object.entries(CATEGORY_LABEL).map(([value, label]) => ({ value, label }))],
+      chain: this.auditLog.verify(),
+      pendingDevices: this.auth.listDevices().filter((d) => d.status === 'pending').length
+    })
   }
 
   /** Devices for a list: one person's, or everyone's (with whose they are). */
@@ -612,6 +690,16 @@ export class WebServer {
       if (path === '/admin/devices') return html(res, 200, this.devicesHtml(user, currentDevice))
       const days = [7, 30, 90].includes(Number(url.searchParams.get('days'))) ? Number(url.searchParams.get('days')) : 30
       if (path === '/admin/usage') return html(res, 200, this.usageHtml(days))
+      if (path === '/admin/activity') return html(res, 200, this.activityHtml(url))
+      if (path === '/admin/activity.csv') {
+        const q = this.activityQuery(url)
+        res.writeHead(200, {
+          'content-type': 'text/csv; charset=utf-8',
+          'content-disposition': `attachment; filename="localclaude-activity-${new Date().toISOString().slice(0, 10)}-${q.days}d.csv"`,
+          'cache-control': 'no-store'
+        })
+        return void res.end(auditCsv(this.auditLog.query({ from: q.from, userId: q.userId, cat: q.cat })))
+      }
       if (path === '/admin/usage.csv') {
         const devices = new Map(this.auth.listDevices().map((d) => [d.id, d]))
         const csv = toCsv(this.usage.since(dayStart(Date.now()) - (days - 1) * 86_400_000), {
@@ -643,6 +731,7 @@ export class WebServer {
       try {
         const { token } = this.auth.createInvite(user.id, { role, ttlMs: ttl, maxUses: Number(f.uses) || 1, accessDays: Number(f.access) || undefined, note: f.note })
         log('info', `web: ${user.username} made an invite link (${role})`)
+        this.record('invite.created', { req, user, deviceId: currentDevice, detail: [`for a ${role}`, `works for ${({ '1h': '1 hour', '1d': '1 day', '7d': '7 days', '30d': '30 days' } as Record<string, string>)[f.ttl ?? '7d'] ?? '7 days'}`, `${Number(f.uses) || 1} use${Number(f.uses) > 1 ? 's' : ''}`, Number(f.access) ? `account lasts ${Number(f.access)} days` : '', f.note ? `note: ${f.note}` : ''].filter(Boolean).join(', ') })
         return html(res, 200, this.adminHtml(user, { newLink: { url: `${this.origin(req)}/invite/${token}`, label: `Invite link for a ${role}` } }))
       } catch (e) {
         return html(res, 400, this.adminHtml(user, { error: (e as Error).message }))
@@ -680,6 +769,8 @@ export class WebServer {
           problem = 'Unknown action'
       }
       if (problem) return html(res, 400, this.devicesHtml(user, currentDevice, { error: problem }))
+      const act = ({ approve: 'device.approved', unblock: 'device.unblocked', block: 'device.blocked', signout: 'device.signout', forget: 'device.forgotten' } as Record<string, string>)[f.action ?? '']
+      if (act) this.record(act, { req, user, deviceId: currentDevice, target: { kind: 'device', id: d.id, name } })
       log('info', `web: ${user.username}: ${done}`)
       return html(res, 200, this.devicesHtml(user, currentDevice, { notice: done }))
     }
@@ -693,11 +784,14 @@ export class WebServer {
       })
       if (problem) return html(res, 400, this.devicesHtml(user, currentDevice, { error: problem }))
       log('info', `web: ${user.username} changed the sign-in rules: ${JSON.stringify(this.auth.settings)}`)
+      const r = this.auth.settings
+      this.record('rules.changed', { req, user, deviceId: currentDevice, detail: `approve new devices: ${r.approveNewDevices ? 'on' : 'off'}, idle ${r.idleHours} h, at most ${r.maxDays} days, shared computers ${r.sharedIdleMinutes} min` })
       return html(res, 200, this.devicesHtml(user, currentDevice, { notice: 'Sign-in rules saved.' }))
     }
     if (path === '/admin/signout-others') {
       const n = this.auth.endAllSessionsExcept(sessionHash)
       log('info', `web: ${user.username} signed out everyone else (${n} sessions)`)
+      this.record('signout.others', { req, user, deviceId: currentDevice, detail: `${n} session${n === 1 ? '' : 's'}` })
       return html(res, 200, this.devicesHtml(user, currentDevice, { notice: `Signed out ${n} other session${n === 1 ? '' : 's'}.` }))
     }
     if (path === '/admin/usage/quota') {
@@ -714,6 +808,8 @@ export class WebServer {
       this.usage.saveSettings()
       const who = role ? `every ${role}` : target!.username
       log('info', `web: ${user.username} set limits for ${who}: ${JSON.stringify(f.inherit === '1' ? 'role default' : q)}`)
+      const lim = f.inherit === '1' ? 'uses the role’s limits' : [q.dailyTokens ? `${q.dailyTokens} tokens a day` : '', q.dailyCost ? `$${q.dailyCost} a day` : '', q.monthlyCost ? `$${q.monthlyCost} a month` : ''].filter(Boolean).join(', ') || 'no limits'
+      this.record('limits.changed', { req, user, deviceId: currentDevice, target: target ? this.userTarget(target) : { kind: 'server', name: `every ${role}` }, detail: lim })
       return html(res, 200, this.usageHtml(30, { notice: `Limits saved for ${who}.` }))
     }
     if (path === '/admin/usage/rates') {
@@ -723,15 +819,20 @@ export class WebServer {
         else delete this.usage.settings.rates[e]
       }
       this.usage.saveSettings()
+      const rates = Object.entries(this.usage.settings.rates).map(([e, r]) => `${e} $${r.in} in / $${r.out} out`)
+      this.record('rates.changed', { req, user, deviceId: currentDevice, detail: rates.join(', ') || 'none' })
       return html(res, 200, this.usageHtml(30, { notice: 'Rates saved. They apply to replies from now on.' }))
     }
     if (path === '/admin/invite/revoke') {
+      const gone = this.auth.listInvites().find((i) => i.id === f.id)
       this.auth.revokeInvite(f.id ?? '')
+      if (gone) this.record('invite.revoked', { req, user, deviceId: currentDevice, target: { kind: 'invite', id: gone.id, name: gone.resetUserId ? `reset link for ${this.auth.getUser(gone.resetUserId)?.username ?? '?'}` : `invite for a ${gone.role}${gone.note ? ` (${gone.note})` : ''}` } })
       return html(res, 200, this.adminHtml(user, { notice: 'Link revoked. It no longer works.' }))
     }
     if (path === '/admin/user') {
       const target = this.auth.getUser(f.id ?? '')
       if (!target) return html(res, 404, this.adminHtml(user, { error: 'That account no longer exists.' }))
+      const beforeRole = target.role
       let problem: string | null = null
       let done = ''
       switch (f.action) {
@@ -757,6 +858,7 @@ export class WebServer {
           try {
             const { token } = this.auth.createResetLink(user.id, target.id)
             log('info', `web: ${user.username} made a reset link for ${target.username}`)
+            this.record('user.reset', { req, user, deviceId: currentDevice, target: this.userTarget(target) })
             return html(res, 200, this.adminHtml(user, { newLink: { url: `${this.origin(req)}/invite/${token}`, label: `Reset link for ${target.username} (works once, for 24 hours)` } }))
           } catch (e) {
             problem = (e as Error).message
@@ -779,6 +881,8 @@ export class WebServer {
           problem = 'Unknown action'
       }
       if (problem) return html(res, 400, this.adminHtml(user, { error: problem }))
+      const act = ({ disable: 'user.off', enable: 'user.on', signout: 'user.signout', remove: 'user.removed' } as Record<string, string>)[f.action ?? ''] ?? (f.action === 'role' && f.role !== beforeRole ? 'user.role' : undefined)
+      if (act) this.record(act, { req, user, deviceId: currentDevice, target: this.userTarget(target), detail: act === 'user.role' ? `${beforeRole} → ${f.role}` : undefined })
       log('info', `web: ${user.username}: ${done}`)
       return html(res, 200, this.adminHtml(user, { notice: done }))
     }
@@ -855,6 +959,7 @@ export class WebServer {
     const qr = (): string => qrSvg(pending.secret, req.headers.host ?? 'LocalClaude', pending.username)
     if (step === null) return html(res, 400, setupTotpPage(qr(), pending.secret, 'That code is wrong. Check the time on your phone and try the newest code.', action))
     let user: WebUser
+    const isReset = !!(pending.invite && this.auth.findInvite(pending.invite)?.resetUserId)
     try {
       if (pending.invite) user = this.auth.redeemInvite(pending.invite, { username: pending.username, name: pending.name, password: pending.password, totpSecret: pending.secret, step })
       else {
@@ -873,6 +978,7 @@ export class WebServer {
     const d = this.auth.deviceFor(user.id, parseCookies(req.headers.cookie)[DEVICE_COOKIE], agent, this.ip(req), true)
     if (d.device.status === 'pending') this.auth.setDeviceStatus(this.firstAdminId(), d.device.id, 'approved')
     const token = this.auth.createSession(user.id, false, this.ip(req), agent, d.device.id)
+    this.record(isReset ? 'account.reset' : pending.invite ? 'account.created' : 'setup', { req, user, deviceId: d.device.id, detail: isReset ? undefined : `as ${user.role}` })
     res.setHeader('Set-Cookie', [this.cookie(SETUP_COOKIE, '', 0), this.cookie(COOKIE, token, this.auth.sessionMaxAge(false)), ...(d.token ? [this.cookie(DEVICE_COOKIE, d.token, DEVICE_COOKIE_AGE)] : [])])
     return redirect(res, '/')
   }
@@ -885,16 +991,21 @@ export class WebServer {
     const wait = this.auth.lockedFor(ip)
     if (wait) {
       log('warn', `web: sign-in refused, locked (${ip})`)
+      this.record('signin.locked', { req, byName: this.auth.findByUsername(cleanUsername(username))?.username, dedupe: `locked|${ip}` })
       return html(res, 429, loginPage(`Too many wrong tries. Wait ${wait > 90 ? Math.ceil(wait / 60) + ' minutes' : wait + ' seconds'} and try again.`, username))
     }
     const r = this.auth.signIn(username, f.password ?? '', f.code ?? '')
     if (!r.ok) {
+      // a name that isn't an account isn't kept: people sometimes type a password there
+      const known = this.auth.findByUsername(cleanUsername(username))
       if (r.reason === 'wrong') {
         this.auth.recordFailure(ip)
+        this.record('signin.wrong', { req, user: known, byName: known ? undefined : '(unknown username)', deviceId: this.knownDevice(req, known?.id) })
         log('warn', `web: failed sign-in from ${ip}`)
         return html(res, 401, loginPage('The username, password or code is wrong.', username))
       }
       log('warn', `web: sign-in refused for ${cleanUsername(username)} (${r.reason})`)
+      this.record(r.reason === 'disabled' ? 'signin.off' : 'signin.expired', { req, user: known, deviceId: this.knownDevice(req, known?.id) })
       return html(res, 403, loginPage(r.reason === 'disabled' ? 'This account is turned off. Ask an admin to turn it back on.' : 'This guest account has expired. Ask an admin for a new invite.', username))
     }
     this.auth.clearFailures(ip)
@@ -903,10 +1014,15 @@ export class WebServer {
     const d = this.auth.deviceFor(r.user.id, parseCookies(req.headers.cookie)[DEVICE_COOKIE], agent, ip)
     if (d.device.status === 'blocked') {
       log('warn', `web: sign-in refused for ${r.user.username}, blocked device (${ip})`)
+      this.record('signin.blocked', { req, user: r.user, deviceId: d.device.id })
       return html(res, 403, loginPage('This device is blocked. Ask an admin to unblock it.', username))
     }
+    // wrong tries for this account since its last good sign-in: told once the app opens
+    const failed = this.auditLog.failuresSince(r.user.id, r.previousLoginAt ?? 0)
+    if (failed) this.signinAlerts.set(r.user.id, failed)
     const token = this.auth.createSession(r.user.id, shared, ip, agent, d.device.id)
     const name = this.auth.deviceName(d.device)
+    this.record(d.device.status === 'pending' ? 'device.waiting' : 'signin.ok', { req, user: r.user, deviceId: d.device.id, detail: shared ? 'shared computer' : undefined })
     log('info', `web: ${r.user.username} signed in from ${ip} on ${name}${shared ? ' (shared computer)' : ''}${d.device.status === 'pending' ? ', waiting for approval' : ''}`)
     const cookies = [this.cookie(COOKIE, token, this.auth.sessionMaxAge(shared))]
     if (d.token) cookies.push(this.cookie(DEVICE_COOKIE, d.token, DEVICE_COOKIE_AGE))
@@ -933,6 +1049,7 @@ export class WebServer {
       const firstAdmin = this.auth.listUsers().find((x) => x.role === 'admin')!
       const { token } = this.auth.createResetLink(firstAdmin.id, u.id)
       if (u.disabled) this.auth.updateUser(firstAdmin.id, u.id, { disabled: false })
+      this.record('recover', { target: this.userTarget(u), detail: 'from the recover file' })
       console.log(`LocalClaude recovery: reset link for ${u.username} (works once, for 24 hours): /invite/${token}  (open it on your LocalClaude address)`)
     } catch (e) {
       console.error('LocalClaude recovery failed:', e)
@@ -950,6 +1067,11 @@ export class WebServer {
     })
     res.write(`retry: 3000\n\ndata: ${encodeWire({ ch: 'web:hello', payload: { clientId: id } })}\n\n`)
     this.clients.set(id, { res, userId: user.id, role: user.role, session, deviceId })
+    const failed = this.signinAlerts.get(user.id)
+    if (failed) {
+      this.signinAlerts.delete(user.id)
+      res.write(`data: ${encodeWire({ ch: 'web:notice', payload: { text: `${failed} wrong sign-in ${failed === 1 ? 'try' : 'tries'} for your account since you last signed in.`, link: { href: '/account', label: 'See where from' } } })}\n\n`)
+    }
     req.on('close', () => {
       this.clients.delete(id)
       // a pick this tab was answering won't be answered now
@@ -975,6 +1097,7 @@ export class WebServer {
     const refused = checkCall(user.role, ch, args, owns) ?? this.guestFileProblem(user, ch, args)
     if (refused) {
       log('warn', `web: refused ${ch} for ${user.username} (${user.role})`)
+      this.record('call.refused', { req, user, deviceId, detail: `${ch}: ${refused}`, dedupe: `refused|${user.id}|${ch}` })
       return json(res, 200, { ok: false, error: refused })
     }
     if (user.role === 'guest') args = guestArgs(ch, args)
@@ -985,10 +1108,17 @@ export class WebServer {
       if (over) return json(res, 200, { ok: false, error: over })
     }
     let out: { ok: boolean; value?: unknown; error?: string }
+    const chatTitle = ch === 'sessions:delete' ? await this.chatTitle(args[0]) : undefined
     try {
       let value = await ctx.run(call, () => fn(...args))
       value = await this.afterCall(user, ch, args, value)
       out = { ok: true, value: filterResult(user.role, ch, value, owns) }
+      if (isAdminOnly(ch)) {
+        const what = describeCall(ch, args)
+        // a settings change made by dragging or typing comes in many calls: one entry per 10 minutes
+        this.record('server.changed', { req, user, deviceId, target: { kind: 'server', name: what }, dedupe: ch === 'settings:set' ? `set|${user.id}|${what}` : undefined })
+      }
+      if (ch === 'sessions:delete' && typeof args[0] === 'string') this.record('chat.deleted', { req, user, deviceId, target: { kind: 'chat', id: args[0], name: chatTitle || 'Untitled chat' } })
     } catch (e) {
       out = { ok: false, error: e instanceof Error ? e.message : String(e) }
     }
@@ -998,6 +1128,25 @@ export class WebServer {
     })
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
     res.end(encodeWire(out))
+  }
+
+  private async chatTitle(id: unknown): Promise<string | undefined> {
+    if (typeof id !== 'string') return undefined
+    try {
+      const metas = (await this.o.handlers.get('sessions:list')?.()) as { id: string; title?: string }[] | undefined
+      return metas?.find((m) => m.id === id)?.title
+    } catch {
+      return undefined
+    }
+  }
+
+  /** The device a sign-in attempt came from, when the browser is already one of this account's. */
+  private knownDevice(req: IncomingMessage, userId: string | undefined): string | undefined {
+    if (!userId) return undefined
+    const token = parseCookies(req.headers.cookie)[DEVICE_COOKIE]
+    if (!token) return undefined
+    const hash = createHash('sha256').update(token).digest('hex')
+    return this.auth.listDevices(userId).find((d) => d.hash === hash)?.id
   }
 
   /** Guests may only read images they uploaded themselves (attachments). */

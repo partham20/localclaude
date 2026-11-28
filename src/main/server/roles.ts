@@ -219,6 +219,11 @@ export function guestMaySee(ch: string, payload: unknown, owns: (chatId: string)
   return false
 }
 
+/** Calls only an admin may make (they change how the server is set up, so the audit log records them). */
+export function isAdminOnly(ch: string): boolean {
+  return ADMIN_ONLY.has(ch)
+}
+
 export function isUnattendedMode(mode: unknown): boolean {
   return UNATTENDED_MODES.has(String(mode))
 }

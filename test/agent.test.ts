@@ -36,6 +36,7 @@ import { checkCall, filterResult, guestArgs, guestMaySee } from '../src/main/ser
 import { ChatOwners } from '../src/main/server/owners'
 import { describeAgent } from '../src/main/server/devices'
 import { UsageLog, dayStart, limitFromForm, toCsv, type UsageEvent } from '../src/main/server/usage'
+import { AuditLog, auditCsv, describeCall } from '../src/main/server/audit'
 import { decodeWire, encodeWire } from '../src/shared/wire'
 import { projectDirName, transcriptExists } from '../src/main/transcripts'
 import { mapUsage } from '../src/main/usage'
@@ -1941,6 +1942,65 @@ function serverMode() {
   assert.ok(guestMaySee('agent:event', { sessionId: 'mine' }, mine) && !guestMaySee('agent:event', { sessionId: 'theirs' }, mine))
   assert.ok(!guestMaySee('remote:changed', {}, mine) && guestMaySee('web:notice', {}, mine))
 
+  // the audit log: a chain of keyed hashes shows an edited or removed entry
+  {
+    const adir = mkdtempSync(join(tmpdir(), 'lc-audit-'))
+    const file = join(adir, 'audit.jsonl')
+    const audit = new AuditLog(file, 'secret')
+    const t0 = Date.now() - 3 * 86_400_000
+    audit.add({ t: t0, a: 'signin.ok', by: 'u1', byName: 'partha', ip: '10.0.0.1', device: 'Chrome on Windows' })
+    audit.add({ t: t0 + 1000, a: 'signin.wrong', by: 'u1', byName: 'partha', ip: '10.0.0.9' })
+    audit.add({ t: t0 + 2000, a: 'user.role', by: 'u1', byName: 'partha', target: { kind: 'user', id: 'u2', name: 'sam' }, detail: 'member → admin' })
+    assert.ok(audit.add({ t: t0 + 3000, a: 'call.refused', by: 'u2', byName: 'sam', detail: 'settings:set' }, 'refused|u2|settings:set'))
+    assert.ok(!audit.add({ t: t0 + 60_000, a: 'call.refused', by: 'u2', byName: 'sam', detail: 'settings:set' }, 'refused|u2|settings:set'), 'a repeat within 10 minutes is kept once')
+    assert.ok(audit.add({ t: t0 + 11 * 60_000, a: 'call.refused', by: 'u2', byName: 'sam', detail: 'settings:set' }, 'refused|u2|settings:set'))
+    assert.throws(() => audit.add({ t: t0, a: 'made.up' }), /Unknown audit action/)
+    assert.deepEqual(audit.verify(), { ok: true, count: 5, since: t0 })
+    // queries: newest first, by person (as actor or target), by kind, problems only
+    assert.deepEqual(audit.query().map((e) => e.a), ['call.refused', 'call.refused', 'user.role', 'signin.wrong', 'signin.ok'])
+    assert.equal(audit.query({ userId: 'u2' }).length, 3, 'sam: two refused calls and the role change done to them')
+    assert.deepEqual(audit.query({ cat: 'signin' }).map((e) => e.a), ['signin.wrong', 'signin.ok'])
+    assert.equal(audit.query({ cat: 'problems' }).length, 3)
+    assert.equal(audit.query({ from: t0 + 1500 }).length, 3)
+    assert.equal(audit.failuresSince('u1', t0 - 1), 1)
+    assert.equal(audit.failuresSince('u1', t0 + 1500), 0)
+    assert.deepEqual(audit.forUser('u2').map((e) => e.a), [], 'the account page shows sign-ins and account changes, not admin actions')
+    assert.deepEqual(audit.forUser('u1').map((e) => e.a), ['signin.wrong', 'signin.ok'])
+    // it reads back intact
+    assert.deepEqual(new AuditLog(file, 'secret').verify(), { ok: true, count: 5, since: t0 })
+    // an edited entry breaks the chain at that entry
+    const lines = readFileSync(file, 'utf8').trim().split('\n')
+    writeFileSync(file, [lines[0], lines[1].replace('10.0.0.9', '10.0.0.1'), ...lines.slice(2)].join('\n') + '\n')
+    assert.deepEqual(new AuditLog(file, 'secret').startCheck, { ok: false, count: 5, at: 1, t: t0 + 1000 })
+    // so does a removed one, and a different key can't make a valid entry
+    writeFileSync(file, [lines[0], ...lines.slice(2)].join('\n') + '\n')
+    assert.equal((new AuditLog(file, 'secret').startCheck as { at: number }).at, 1)
+    writeFileSync(file, lines.join('\n') + '\n')
+    const forged = new AuditLog(file, 'not the secret')
+    assert.equal(forged.startCheck.ok, false)
+    // a line cut off by a crash shows too, and the log goes on after it
+    writeFileSync(file, lines.join('\n') + '\n{"t":12')
+    const cut = new AuditLog(file, 'secret')
+    assert.equal(cut.startCheck.ok, false)
+    cut.add({ t: Date.now(), a: 'signout', by: 'u1', byName: 'partha' })
+    assert.equal(cut.query().length, 7)
+    // entries older than 400 days are dropped; the oldest kept one starts the chain
+    writeFileSync(file, '')
+    const old = new AuditLog(file, 'secret')
+    for (let i = 0; i < 150; i++) old.add({ t: Date.now() - 500 * 86_400_000 + i, a: 'signin.ok', by: 'u1', byName: 'partha' })
+    old.add({ t: Date.now(), a: 'signin.ok', by: 'u1', byName: 'partha' })
+    const pruned = new AuditLog(file, 'secret')
+    assert.deepEqual(pruned.verify(), { ok: true, count: 1, since: pruned.query()[0].t })
+    assert.equal(readFileSync(file, 'utf8').trim().split('\n').length, 1, 'the file is rewritten without them')
+    // call names in words; settings keys but never values
+    assert.equal(describeCall('consoleKey:save', ['sk-ant-secret']), 'Saved a Console API key')
+    assert.equal(describeCall('settings:set', [{ theme: 'dark', userName: 'x' }]), 'Settings: theme, userName')
+    const csv = auditCsv(audit.query({ cat: 'admin' }))
+    assert.match(csv, /^time_utc,category,action,who,target,detail,ip,device\r\n/)
+    assert.ok(csv.includes(',admin,Changed a role,partha,sam,member → admin,,\r\n'), csv)
+    rmSync(adir, { recursive: true, force: true })
+  }
+
   // who started which chat
   const odir = mkdtempSync(join(tmpdir(), 'lc-owners-'))
   const owners = new ChatOwners(join(odir, 'owners.json'))
@@ -1960,7 +2020,7 @@ function serverMode() {
   assert.equal(back.args[0], undefined)
   assert.equal(back.args[1], 'id')
   assert.deepEqual(back.args[2], { b: 1 })
-  console.log('✓ server mode: 2FA codes, passwords, accounts, roles, invite and reset links, devices, approval, timeouts, usage and limits, sessions, lockout, undefined over the wire')
+  console.log('✓ server mode: 2FA codes, passwords, accounts, roles, invite and reset links, devices, approval, timeouts, usage and limits, audit log, sessions, lockout, undefined over the wire')
 }
 
 function streamingJson() {
