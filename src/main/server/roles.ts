@@ -1,0 +1,224 @@
+// What each role may do in the browser version. The server checks every call against this before it
+// reaches the app, so hiding a button is never the only thing standing in the way.
+//
+//  admin   everything, including accounts, invite links, sign-ins and keys, and server settings.
+//  member  uses the app fully (all chats, projects, memory) but can't change how the server is set up.
+//  guest   chats only: sees and uses only the chats they started, can't change anything else.
+
+export type Role = 'admin' | 'member' | 'guest'
+export const ROLES: Role[] = ['admin', 'member', 'guest']
+
+export const ROLE_INFO: Record<Role, { label: string; summary: string }> = {
+  admin: { label: 'Admin', summary: 'Everything, including accounts, invite links, sign-ins and server settings.' },
+  member: { label: 'Member', summary: 'All chats, projects and memory. Can’t change sign-ins, keys, settings, mods, plugins, skills, connectors, backups or accounts.' },
+  guest: { label: 'Guest', summary: 'Only the chats they start. Can’t see other chats, projects or memory, or change anything.' }
+}
+
+/** Calls that change how the server is set up: admins only. */
+const ADMIN_ONLY = new Set([
+  'app:resetData',
+  'log:reveal',
+  // Claude, DeepSeek and OpenCode sign-ins and keys
+  'auth:login',
+  'auth:loginInput',
+  'auth:cancelLogin',
+  'auth:logout',
+  'auth:useApiKey',
+  'auth:useOpenCode',
+  'auth:useDeepSeek',
+  'consoleKey:save',
+  'consoleKey:remove',
+  'oauthToken:save',
+  'oauthToken:remove',
+  'deepseek:saveKey',
+  'deepseek:removeKey',
+  'deepseek:install',
+  'opencode:download',
+  'opencode:saveKey',
+  'opencode:removeKey',
+  // settings are shared by everyone (and some name programs the server runs)
+  'settings:set',
+  'mods:openFolder',
+  'mods:createExample',
+  'plugins:action',
+  'skills:save',
+  'skills:delete',
+  'skills:import',
+  'skills:reveal',
+  // connectors: testing one runs its command on the server
+  'mcp:test',
+  'mcp:signIn',
+  'mcp:cancelSignIn',
+  'mcp:signOut',
+  // backups and import replace or copy all the data
+  'import:run',
+  'import:withPassword',
+  'import:cancel',
+  'backup:setPassword',
+  'backup:runNow',
+  'backup:saveAs',
+  'obsidian:saveAll',
+  'remote:start',
+  'remote:stop',
+  'remote:consent',
+  'remote:trust'
+])
+
+/** Everything a guest may call. Anything not listed is refused. */
+const GUEST_ALLOWED = new Set([
+  'app:lockStatus',
+  'app:info',
+  'log:renderer',
+  'auth:status',
+  'deepseek:status',
+  'deepseek:models',
+  'opencode:status',
+  'opencode:models',
+  'models:list',
+  'mods:list',
+  'settings:get',
+  'shortcut:status',
+  'sessions:list',
+  'sessions:create',
+  'sessions:delete',
+  'sessions:update',
+  'sessions:history',
+  'sessions:running',
+  'search:chats',
+  'chat:send',
+  'chat:interrupt',
+  'chat:respond',
+  'chat:setMode',
+  'chat:setModel',
+  'chat:setEngine',
+  'chat:setStyle',
+  'chat:rewindPreview',
+  'chat:rewind',
+  'artifacts:list',
+  'artifacts:save',
+  'artifacts:all',
+  'artifacts:openInBrowser',
+  'design:export',
+  'design:exportAll',
+  'image:copy',
+  'image:save',
+  'dialog:pickFiles',
+  'files:readImages',
+  'projects:list',
+  'memory:global',
+  'shell:openExternal',
+  'remote:state',
+  'window:theme',
+  'web:pickResult',
+  'web:session'
+])
+
+/** Calls a guest's page makes on its own that would tell them about the server: answered with nothing. */
+export const GUEST_QUIET: Record<string, unknown> = {
+  'git:status': null
+}
+
+/** Calls whose first argument is a chat id (chat:send carries it in its payload). */
+const CHAT_SCOPED = new Set([
+  'sessions:delete',
+  'sessions:update',
+  'sessions:history',
+  'sessions:running',
+  'chat:interrupt',
+  'chat:respond',
+  'chat:setMode',
+  'chat:setModel',
+  'chat:setEngine',
+  'chat:setDirs',
+  'chat:setStyle',
+  'chat:rewindPreview',
+  'chat:rewind',
+  'artifacts:list',
+  'artifacts:save',
+  'artifacts:openInBrowser',
+  'design:export',
+  'design:exportAll',
+  'design:handoff',
+  'image:copy',
+  'image:save',
+  'mcp:toggle',
+  'mcp:reconnect',
+  'mcp:refresh',
+  'git:worktree',
+  'obsidian:openChat'
+])
+
+/** Permission modes that let Claude act without asking: not for guests. */
+const UNATTENDED_MODES = new Set(['bypassPermissions', 'auto'])
+
+export function chatIdOf(ch: string, args: unknown[]): string | undefined {
+  if (ch === 'chat:send') {
+    const p = args[0] as { sessionId?: unknown } | undefined
+    return typeof p?.sessionId === 'string' ? p.sessionId : undefined
+  }
+  if (CHAT_SCOPED.has(ch)) return typeof args[0] === 'string' ? args[0] : undefined
+  return undefined
+}
+
+/**
+ * Whether this role may make this call. `owns` says whether the caller started a chat.
+ * Returns a message to show when it may not, or null.
+ */
+export function checkCall(role: Role, ch: string, args: unknown[], owns: (chatId: string) => boolean): string | null {
+  if (role === 'admin') return null
+  if (ch.startsWith('admin:')) return 'Only an admin can do that.'
+  if (role === 'member') return ADMIN_ONLY.has(ch) ? 'Only an admin can change this. Ask the admin of this LocalClaude.' : null
+  // guest
+  if (!GUEST_ALLOWED.has(ch)) return 'Guest accounts can only use their own chats.'
+  const id = chatIdOf(ch, args)
+  if ((CHAT_SCOPED.has(ch) || ch === 'chat:send') && (!id || !owns(id))) return 'That chat belongs to someone else.'
+  if (ch === 'chat:setMode' && UNATTENDED_MODES.has(String(args[1]))) return 'Guest accounts can’t let Claude work without asking.'
+  if (ch === 'chat:respond') {
+    const d = args[2] as { switchMode?: unknown } | undefined
+    if (d && UNATTENDED_MODES.has(String(d.switchMode))) return 'Guest accounts can’t let Claude work without asking.'
+  }
+  if (ch === 'sessions:update') {
+    const patch = (args[1] ?? {}) as Record<string, unknown>
+    if (Object.keys(patch).some((k) => k !== 'title' && k !== 'pinned')) return 'Guest accounts can only rename or pin their chats.'
+  }
+  return null
+}
+
+/** Guests' arguments, made safe: new chats start in the default folder, outside any project. */
+export function guestArgs(ch: string, args: unknown[]): unknown[] {
+  if (ch === 'sessions:create') return []
+  return args
+}
+
+/** Results trimmed to what a guest may see. */
+export function filterResult(role: Role, ch: string, value: unknown, owns: (chatId: string) => boolean): unknown {
+  if (role !== 'guest') return value
+  const mine = (list: unknown, key: 'id' | 'sessionId'): unknown =>
+    Array.isArray(list) ? list.filter((x) => x && typeof x === 'object' && owns(String((x as Record<string, unknown>)[key]))) : list
+  switch (ch) {
+    case 'sessions:list':
+      return mine(value, 'id')
+    case 'search:chats':
+    case 'artifacts:all':
+      return mine(value, 'sessionId')
+    case 'projects:list':
+    case 'memory:global':
+      return []
+    default:
+      return value
+  }
+}
+
+/** Events a guest's browser gets: only their own chats' progress. */
+export function guestMaySee(ch: string, payload: unknown, owns: (chatId: string) => boolean): boolean {
+  if (ch.startsWith('web:')) return true
+  if (ch === 'agent:event') {
+    const id = (payload as { sessionId?: unknown } | null)?.sessionId
+    return typeof id === 'string' && owns(id)
+  }
+  return false
+}
+
+export function isUnattendedMode(mode: unknown): boolean {
+  return UNATTENDED_MODES.has(String(mode))
+}

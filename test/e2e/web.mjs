@@ -1,7 +1,7 @@
 // End-to-end test of server mode (the browser version): starts the built app with --server and a
 // scripted Claude, then drives it in a real browser with Playwright: first-time setup with 2FA,
-// a chat with a streamed reply, an artifact, a permission prompt, a file upload, sign-out, wrong-code
-// lockout and sign-in again. Run with `npm run test:web` (after `npm run build`).
+// a chat with a streamed reply, an artifact, a permission prompt, a file upload, accounts with roles
+// (an invited member and guest, what each may do), sign-out, wrong-code lockout and sign-in again. Run with `npm run test:web` (after `npm run build`).
 import { spawn } from 'node:child_process'
 import { createHmac } from 'node:crypto'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -22,6 +22,7 @@ const PORT = 8000 + Math.floor(Math.random() * 900)
 const BASE = `http://127.0.0.1:${PORT}`
 const SETUP = 'e2e-setup-code'
 const PASSWORD = 'correct horse battery staple'
+const USER = 'partha'
 const work = mkdtempSync(join(tmpdir(), 'lc-web-'))
 const workspace = join(work, 'workspace')
 mkdirSync(join(workspace, 'project-a'), { recursive: true })
@@ -138,6 +139,8 @@ try {
 
   await step('setup shows a QR code; a wrong code is refused, the right one finishes setup', async () => {
     await page.fill('#sc', SETUP)
+    await page.fill('#user', 'Partha')
+    await page.fill('#name', 'Partha M')
     await page.fill('#pw', PASSWORD)
     await page.fill('#pw2', PASSWORD)
     await page.click('button[type=submit]')
@@ -221,6 +224,132 @@ try {
     if (!d.suggestedFilename()) throw new Error('no file name')
   })
 
+
+  // ---- accounts: invite a member and a guest, and check what each may do
+  /** a call to the app's API from inside a page, as the browser version makes it */
+  const call = async (p, ch, ...args) => {
+    // the sign-in and admin pages' CSP allows no fetch; the app page's does
+    if (new URL(p.url()).pathname !== '/') await p.goto(BASE + '/')
+    return p.evaluate(
+      async ([c, a]) => {
+        const r = await fetch('/api/invoke', { method: 'POST', headers: { 'content-type': 'application/json', 'x-localclaude': '1' }, body: JSON.stringify({ ch: c, args: a }) })
+        if (r.status !== 200) return { ok: false, status: r.status }
+        return r.json()
+      },
+      [ch, args]
+    )
+  }
+  /** open an invite link in a fresh browser and finish signing up */
+  const signUp = async (link, username) => {
+    const c = await browser.newContext()
+    const p = await c.newPage()
+    p.setDefaultTimeout(15000)
+    await p.goto(link)
+    await p.fill('#user', username)
+    await p.fill('#pw', PASSWORD + ' ' + username)
+    await p.fill('#pw2', PASSWORD + ' ' + username)
+    await p.click('button[type=submit]')
+    await p.waitForSelector('.qr svg')
+    const s = (await p.textContent('.secret')).replace(/\s/g, '')
+    await p.fill('#code', totp(s))
+    await p.click('button[type=submit]')
+    await p.waitForSelector('.side-new', { timeout: 20000 })
+    return { c, p, secret: s }
+  }
+  const invite = async (role, access = '0') => {
+    await page.goto(BASE + '/admin')
+    await page.check(`input[name=role][value=${role}]`)
+    await page.selectOption('#access', access)
+    await page.fill('#note', 'for the ' + role)
+    await page.click('form[action="/admin/invite"] button[type=submit]')
+    return page.inputValue('#new-link')
+  }
+  let member, guest, adminChat
+
+  await step('the admin page lists the admin; an invite link is shown once', async () => {
+    await page.goto(BASE + '/admin')
+    await page.waitForSelector('tr[data-user="partha"]:has-text("Admin")')
+    const link = await invite('member')
+    if (!link.startsWith(BASE + '/invite/')) throw new Error('link: ' + link)
+    await page.goto(BASE + '/admin')
+    if (await page.$('#new-link')) throw new Error('the link should only be shown once')
+    await page.waitForSelector('td:has-text("for the member")')
+    member = await signUp(link, 'sam')
+    const s = await call(member.p, 'web:session')
+    if (s.value?.user?.role !== 'member' || s.value.user.username !== 'sam') throw new Error('member session: ' + JSON.stringify(s))
+    // the link worked once
+    const again = await browser.newContext()
+    const p3 = await again.newPage()
+    await p3.goto(link)
+    await p3.waitForSelector('h1:has-text("doesn\'t work any more")')
+    await again.close()
+  })
+
+  await step("a member shares the chats but can't change sign-ins, settings or accounts", async () => {
+    adminChat = (await call(page, 'sessions:list')).value[0].id
+    const list = await call(member.p, 'sessions:list')
+    if (!list.value.some((x) => x.id === adminChat)) throw new Error('members should see the shared chats')
+    const set = await call(member.p, 'settings:set', { theme: 'dark' })
+    if (set.ok || !/Only an admin/.test(set.error)) throw new Error('settings:set: ' + JSON.stringify(set))
+    const key = await call(member.p, 'consoleKey:save', 'sk-ant-api03-x')
+    if (key.ok) throw new Error('a member saved a key')
+    await member.p.goto(BASE + '/admin')
+    await member.p.waitForSelector('.err:has-text("Only an admin")')
+    // Settings shows only the sections a member can use
+    await member.p.goto(BASE + '/')
+    await member.p.waitForSelector('.side-new')
+    await member.p.keyboard.press('Control+,')
+    await member.p.waitForSelector('.settings-modal .web-role-note')
+    if (await member.p.$('.modal-nav .nav-item[data-tab="deepseek"]')) throw new Error('members should not see the DeepSeek section')
+  })
+
+  await step('a guest only sees and uses their own chats', async () => {
+    const link = await invite('guest', '7')
+    guest = await signUp(link, 'priya')
+    const before = await call(guest.p, 'sessions:list')
+    if (before.value.length) throw new Error('a guest sees other chats: ' + JSON.stringify(before.value.map((x) => x.id)))
+    await guest.p.click('.side-new')
+    await guest.p.waitForSelector('.composer-input')
+    await guest.p.fill('.composer-input', 'hello from the guest')
+    await guest.p.press('.composer-input', 'Enter')
+    await guest.p.waitForFunction(() => [...document.querySelectorAll('.turn')].some((t) => t.innerText.includes('Echo: hello from the guest')) && !document.querySelector('.send.stop'))
+    const mine = await call(guest.p, 'sessions:list')
+    if (mine.value.length !== 1) throw new Error('guest chats: ' + mine.value.length)
+    for (const [ch, ...args] of [['sessions:history', adminChat], ['chat:send', { sessionId: adminChat, text: 'x', attachments: [] }], ['sessions:delete', adminChat], ['projects:create', { name: 'x' }], ['web:listDir', '/'], ['chat:setMode', mine.value[0].id, 'bypassPermissions']]) {
+      const r = await call(guest.p, ch, ...args)
+      if (r.ok) throw new Error(`a guest could call ${ch}`)
+    }
+    const img = await guest.p.evaluate(async (id) => (await fetch(`/proto/artifact/view/${id}/x/0`)).status, adminChat)
+    if (img !== 404) throw new Error("a guest could open another chat's artifact: " + img)
+    // the admin sees the guest's chat
+    const all = await call(page, 'sessions:list')
+    if (!all.value.some((x) => x.id === mine.value[0].id)) throw new Error("the admin should see the guest's chat")
+    await page.goto(BASE + '/admin')
+    await page.waitForSelector('tr[data-user="priya"]:has-text("Guest"):has-text("Ends in 7 days")')
+  })
+
+  await step('turning an account off signs it out at once; there is always an admin', async () => {
+    const id = (await call(page, 'web:session')).value.user.id
+    await page.goto(BASE + '/admin')
+    await page.click('tr[data-user="priya"] form:has(input[value=disable]) button')
+    await page.waitForSelector('.ok:has-text("priya is turned off")')
+    // their open page loses its live connection and goes to the sign-in page by itself
+    await guest.p.waitForURL(/\/login$/, { timeout: 10000 })
+    await guest.p.goto(BASE + '/')
+    if (!guest.p.url().endsWith('/login')) throw new Error('the guest is still signed in: ' + guest.p.url())
+    await page.selectOption('tr[data-user="partha"] select[name=role]', 'member')
+    await page.click('tr[data-user="partha"] form:has(select) button')
+    await page.waitForSelector('.err:has-text("at least one admin")')
+    // remove the member, with a confirmation step
+    await page.click('tr[data-user="sam"] a:has-text("Remove")')
+    await page.click('button:has-text("Remove account")')
+    await page.waitForSelector('.ok:has-text("sam was removed")')
+    await member.p.waitForURL(/\/login$/, { timeout: 10000 })
+    if ((await call(page, 'web:session')).value.user.id !== id) throw new Error('the admin lost their session')
+    await member.c.close()
+    await guest.c.close()
+  })
+
   await step('on a phone-sized screen, Settings is a full-screen list, then one section with a back button', async () => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(BASE + '/')
@@ -258,11 +387,13 @@ try {
     const p2 = await ctx2.newPage()
     for (let i = 0; i < 5; i++) {
       await p2.goto(BASE + '/login')
+      await p2.fill('#user', USER)
       await p2.fill('#pw', PASSWORD)
       await p2.fill('#code', '123456' === totp(secret) ? '654321' : '123456')
       await p2.click('button[type=submit]')
     }
     await p2.goto(BASE + '/login')
+    await p2.fill('#user', USER)
     await p2.fill('#pw', PASSWORD)
     await p2.fill('#code', totp(secret, 1))
     await p2.click('button[type=submit]')
@@ -289,6 +420,7 @@ try {
     if (await page.isVisible('#sc')) throw new Error('setup shown again after restart')
     // the next step's code: the one used for setup can't be used twice
     const code = totp(secret, 1)
+    await page.fill('#user', USER)
     await page.fill('#pw', PASSWORD)
     await page.fill('#code', code)
     await page.check('input[name=shared]')

@@ -1,6 +1,7 @@
 // The renderer's API to the main process. Built over a transport so the same API works in the
 // Electron window (preload, IPC) and in a browser (the self-hosted server mode).
 import type {
+  WebSessionInfo,
   AgentEvent,
   AppSettings,
   Attachment,
@@ -226,6 +227,8 @@ export function makeApi(t: ApiTransport) {
     setBackupPassword: (password: string | null) => inv<BackupStatus>('backup:setPassword', password),
     backupNow: () => inv<BackupResult>('backup:runNow'),
     backupSaveAs: (password: string) => inv<BackupResult>('backup:saveAs', password),
+    /** browser version only: who is signed in to LocalClaude here, and their role */
+    webSession: () => inv<WebSessionInfo | null>('web:session'),
     platform: t.platform,
     /** true in the browser version (served by server mode) */
     isWeb: t.web

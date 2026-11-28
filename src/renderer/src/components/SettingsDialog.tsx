@@ -17,6 +17,11 @@ import { DeepSeekPanel } from './DeepSeekSettings'
 import { OpenCodePanel } from './OpenCodeSettings'
 import { claudeModelMenu } from '../../../shared/models'
 import { PHONE, useMedia } from '../useMedia'
+import { canManage, useWebUser } from '../web/useWebUser'
+
+/** Browser version, for members and guests: sections about the server's setup are the admin's. */
+const MEMBER_TABS = new Set(['general', 'appearance', 'keyboard', 'memory', 'usage', 'account', 'about'])
+const GUEST_TABS = new Set(['appearance', 'keyboard', 'account', 'about'])
 
 const TABS: [string, string, string][] = [
   ['general', 'General', 'settings'],
@@ -99,7 +104,15 @@ export function SettingsDialog(props: {
     return () => window.removeEventListener('keydown', onKey)
   }, [props])
 
+  const webUser = useWebUser()
+  const admin = canManage(webUser)
+  const tabs = admin ? TABS : TABS.filter(([k]) => (webUser?.role === 'guest' ? GUEST_TABS : MEMBER_TABS).has(k))
   const tabLabel = TABS.find(([k]) => k === props.tab)?.[1] ?? 'Settings'
+  // a section this account can't see (e.g. opened from a link): show the first one it can
+  const { onTab } = props
+  useEffect(() => {
+    if (webUser && !tabs.some(([k]) => k === props.tab)) onTab(tabs[0][0])
+  }, [webUser, tabs, props.tab, onTab])
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && props.onClose()}>
       <div className={'modal settings-modal' + (phone ? (listView ? ' show-list' : ' show-detail') : '')} role="dialog" aria-label="Settings">
@@ -112,7 +125,7 @@ export function SettingsDialog(props: {
               </button>
             )}
           </div>
-          {TABS.map(([k, label, icon]) => (
+          {tabs.map(([k, label, icon]) => (
             <button
               key={k}
               className={'nav-item' + (props.tab === k && !phone ? ' active' : '')}
@@ -144,7 +157,14 @@ export function SettingsDialog(props: {
           <button className="icon-btn close" onClick={props.onClose} aria-label="Close">
             ✕
           </button>
+          {!admin && webUser && (
+            <div className="notice web-role-note">
+              You’re signed in as {webUser.role === 'guest' ? 'a guest' : 'a member'}. Settings are shared by everyone on this LocalClaude, so only an admin can change them.
+            </div>
+          )}
 
+          {/* read-only for members and guests (the server refuses changes anyway) */}
+          <fieldset className="settings-fieldset" disabled={!admin}>
           {props.tab === 'general' && (
             <>
               <h2>General</h2>
@@ -556,6 +576,7 @@ export function SettingsDialog(props: {
               </p>
             </>
           )}
+          </fieldset>
         </section>
       </div>
     </div>

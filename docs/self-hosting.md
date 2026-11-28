@@ -14,9 +14,10 @@ browser ──HTTPS──▶ Cloudflare ──tunnel──▶ cloudflared ──
 
 ## How it stays private
 
-- **Its own sign-in.** You need a password (12+ characters, stored as a scrypt hash) and a code from an
-  authenticator app (TOTP). The page has no "sign up"; the one account is created during
-  first-time setup, which needs a setup code printed in the server's log.
+- **Its own sign-in.** Everyone has their own username, a password (12+ characters, stored as a scrypt
+  hash) and a code from an authenticator app (TOTP). The page has no "sign up": the first account (an
+  admin) is created during first-time setup, which needs a setup code printed in the server's log, and
+  everyone else joins through an invite link an admin makes. See [Accounts and roles](#accounts-and-roles).
 - **Lockouts.** After 5 wrong tries from one address, that address waits 15 minutes, and the wait
   doubles after that. After 30 wrong tries from anywhere within an hour, sign-in pauses for everyone
   for up to an hour.
@@ -93,7 +94,7 @@ Electron prints them because the container has no desktop, and you can ignore th
 ### 5. Create your account
 
 1. Open `https://chat.quarks.stream`.
-2. Enter the setup code and choose a password.
+2. Enter the setup code, then choose a username (it suggests `admin`) and a password.
 3. Scan the QR code with an authenticator app (Google Authenticator, Microsoft Authenticator,
    1Password, Aegis…), then type the 6-digit code to finish.
 
@@ -118,11 +119,11 @@ To make Cloudflare ask for a one-time email code before anyone even reaches the 
 ## Using it from a guest PC
 
 1. Open a private/incognito window and go to `https://chat.quarks.stream`.
-2. Sign in with your password and authenticator code, and tick **This is a shared computer**.
+2. Sign in with your username, password and authenticator code, and tick **This is a shared computer**.
 3. When you're done, choose **Sign out of this browser** in the account menu (bottom left), or just
    close the private window.
 
-**Sign-ins and password…** in the same menu shows where you're signed in and has **Sign out everywhere**.
+**Your account and sign-ins…** in the same menu shows where you're signed in and has **Sign out everywhere**.
 **Sign out of Claude** in that menu signs the *server* out of your Claude account, which you usually don't want.
 
 ## Day to day
@@ -133,10 +134,35 @@ To make Cloudflare ask for a one-time email code before anyone even reaches the 
 | See the logs | `docker compose logs -f localclaude` |
 | Stop / start | `docker compose stop` / `docker compose start` |
 | Back up | copy `./data` (and keep `.env` somewhere safe) |
-| Forgot your password or lost your phone | `docker compose exec localclaude rm /data/web/account.json /data/web/sessions.json && docker compose restart localclaude`, then set up again with the new setup code from the logs. Your chats and settings are kept. |
+| Someone forgot their password or lost their phone | An admin opens **Accounts and invite links…** and clicks **Reset link** next to them. The link works once, for 24 hours. |
+| You're the only admin and can't sign in | `docker compose exec localclaude sh -c 'echo admin > /data/web/recover' && docker compose restart localclaude && docker compose logs localclaude \| grep "reset link"` (use your username instead of `admin`). Open the printed `/invite/…` path on your address. Chats and settings are kept. |
 
 Files you add from the browser (attachments, imports) are uploaded to `./data/web/uploads`.
 Files the app "saves" are downloaded to your browser.
+
+## Accounts and roles
+
+Each person (or each device, if you like) gets their own sign-in. The admin manages them under
+**Accounts and invite links…** in the account menu (bottom left), or at `/admin`.
+
+| Role | Can do |
+| --- | --- |
+| **Admin** | Everything: Claude/DeepSeek/OpenCode sign-ins and keys, Settings, mods, plugins, skills, connectors, backups, import, Remote Control, and accounts. |
+| **Member** | Uses the app fully: every chat, projects and memory. Can't change sign-ins, keys, Settings or accounts (Settings shows read-only). |
+| **Guest** | Only the chats they start. They don't see other chats, projects or memory, can't change anything, and their chats always ask before Claude acts (no *Full access* or *Auto* mode). |
+
+- **Invite links.** Pick a role, how long the link works (1 hour to 30 days), how many times it can be used,
+  and optionally how long the account lasts (for a visitor: 1, 7 or 30 days, then it stops working by
+  itself). The link is shown once; only its hash is stored. Open links are listed and can be revoked.
+- **Turn off, change role, remove.** Each of these signs that person out at once, including pages they
+  have open. There is always at least one admin who can sign in, and you can't remove yourself.
+- **Upgrading from 1.10 or earlier:** your existing account becomes the admin with username **admin**,
+  and browsers that were signed in stay signed in. The old `account.json` is kept as `account.json.v1-backup`.
+- Chats started from the browser remember who started them; chats from before have no owner and
+  belong to the admins' and members' shared space.
+
+Every role that can chat can ask Claude to read files or run commands in the container (Claude asks
+first unless the chat allows it). Only give accounts to people you'd trust with that.
 
 ## On a phone or tablet
 

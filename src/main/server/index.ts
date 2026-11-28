@@ -1,17 +1,20 @@
 // Server mode: the app without a window, served to a browser. The same handlers the desktop window
 // calls over IPC answer HTTP requests here, and events go out as server-sent events. Every route but
-// the sign-in pages needs a signed-in session (password + authenticator code, see auth.ts).
+// the sign-in pages needs a signed-in session (username, password + authenticator code, see auth.ts),
+// and every call is checked against the caller's role (see roles.ts).
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { basename, extname, join, normalize, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import qrcode from 'qrcode-generator'
 import { decodeWire, encodeWire } from '../../shared/wire'
 import { log } from '../log'
-import { passwordProblem, WebAuth } from './auth'
-import { accountPage, loginPage, setupPage, setupTotpPage } from './pages'
+import { cleanUsername, passwordProblem, publicUser, usernameProblem, WebAuth, type WebUser } from './auth'
+import { ChatOwners } from './owners'
+import { accountPage, adminPage, invitePage, linkGonePage, loginPage, removeUserPage, setupPage, setupTotpPage, type AdminInviteRow } from './pages'
+import { checkCall, filterResult, GUEST_QUIET, guestArgs, guestMaySee, isUnattendedMode, ROLES, type Role } from './roles'
 import { newTotpSecret, otpauthUrl, verifyTotp } from './totp'
 
 export type Handler = (...args: unknown[]) => unknown
@@ -35,6 +38,27 @@ export interface WebServerOptions {
 interface CallContext {
   clientId?: string
   downloads: string[]
+  /** who made the call (every call over HTTP has one) */
+  user?: WebUser
+}
+
+interface Client {
+  res: ServerResponse
+  userId: string
+  role: Role
+  /** the session's token hash, so ending the session closes the stream */
+  session: string
+}
+
+/** A sign-up waiting for its authenticator code: first-time setup, or an invite or reset link. */
+interface PendingSignup {
+  password: string
+  username: string
+  name: string
+  secret: string
+  expires: number
+  /** the invite or reset link's token (none for first-time setup) */
+  invite?: string
 }
 
 const ctx = new AsyncLocalStorage<CallContext>()
@@ -65,17 +89,28 @@ const MAX_UPLOAD = 512 * 1024 * 1024
 
 export class WebServer {
   readonly auth: WebAuth
-  private clients = new Map<string, ServerResponse>()
+  readonly owners: ChatOwners
+  private clients = new Map<string, Client>()
   private picks = new Map<string, { resolve: (paths: string[] | null) => void; clientId?: string }>()
   private downloads = new Map<string, { path: string; name: string; expires: number }>()
-  private pendingSetup = new Map<string, { password: string; secret: string; expires: number }>()
+  private pendingSetup = new Map<string, PendingSignup>()
   private setupCode: string
   private uploadsDir: string
   readonly downloadsDir: string
   private indexHtml: string | null = null
 
   constructor(private o: WebServerOptions) {
-    this.auth = new WebAuth(join(o.dataDir, 'web', 'account.json'), join(o.dataDir, 'web', 'sessions.json'), o.secret)
+    this.auth = new WebAuth(join(o.dataDir, 'web'), o.secret)
+    this.owners = new ChatOwners(join(o.dataDir, 'web', 'owners.json'))
+    // a session that ends (sign-out, removed account, role change) loses its live updates at once
+    this.auth.onSessionsEnded = (hashes) => {
+      const ended = new Set(hashes)
+      for (const [id, c] of this.clients)
+        if (ended.has(c.session)) {
+          this.clients.delete(id)
+          c.res.end()
+        }
+    }
     this.uploadsDir = join(o.dataDir, 'web', 'uploads')
     this.downloadsDir = join(o.dataDir, 'web', 'downloads')
     rmSync(this.downloadsDir, { recursive: true, force: true })
@@ -83,20 +118,30 @@ export class WebServer {
     mkdirSync(this.downloadsDir, { recursive: true })
     this.setupCode = process.env.LOCALCLAUDE_SETUP_CODE || randomBytes(9).toString('base64url')
     this.registerChannels()
+    this.recoverIfAsked()
   }
 
   // ---------------------------------------------------------------- events to browsers
   broadcast(channel: string, payload: unknown): void {
     const data = `data: ${encodeWire({ ch: channel, payload })}\n\n`
-    for (const res of this.clients.values()) res.write(data)
+    for (const c of this.clients.values()) {
+      // guests only hear about their own chats
+      if (c.role === 'guest' && !guestMaySee(channel, payload, (id) => this.owners.owner(id) === c.userId)) continue
+      c.res.write(data)
+    }
   }
 
   /** To the browser tab that made the current call (or every tab when there isn't one). */
   toCaller(channel: string, payload: unknown): void {
     const id = ctx.getStore()?.clientId
-    const res = id ? this.clients.get(id) : undefined
-    if (res) res.write(`data: ${encodeWire({ ch: channel, payload })}\n\n`)
+    const c = id ? this.clients.get(id) : undefined
+    if (c) c.res.write(`data: ${encodeWire({ ch: channel, payload })}\n\n`)
     else this.broadcast(channel, payload)
+  }
+
+  /** Whether this user started this chat. */
+  private owns(user: WebUser, chatId: string): boolean {
+    return this.owners.owner(chatId) === user.id
   }
 
   // ---------------------------------------------------------------- desktop stand-ins
@@ -154,6 +199,10 @@ export class WebServer {
   private registerChannels(): void {
     const h = this.o.handlers
     h.set('web:pickResult', (id, paths) => this.finishPick(String(id), Array.isArray(paths) ? paths.map(String) : null))
+    h.set('web:session', () => {
+      const u = ctx.getStore()?.user
+      return u ? { user: publicUser(u), version: this.o.version } : null
+    })
     h.set('web:listDir', (p) => listDir(typeof p === 'string' && p ? p : workspaceDir()))
     h.set('web:mkdir', (parent, name) => {
       const n = String(name)
@@ -176,7 +225,7 @@ export class WebServer {
     server.requestTimeout = 0
     server.headersTimeout = 30_000
     setInterval(() => {
-      for (const res of this.clients.values()) res.write(': keep-alive\n\n')
+      for (const c of this.clients.values()) c.res.write(': keep-alive\n\n')
       const now = Date.now()
       for (const [t, d] of this.downloads) if (d.expires < now) this.downloads.delete(t)
       for (const [t, s] of this.pendingSetup) if (s.expires < now) this.pendingSetup.delete(t)
@@ -246,10 +295,18 @@ export class WebServer {
     // ---- first-time setup
     if (!this.auth.hasAccount) {
       if (path === '/setup' && method === 'POST') return this.setupPost(req, res)
-      if (path === '/setup/totp' && method === 'POST') return this.setupTotpPost(req, res, cookies[SETUP_COOKIE])
+      if (path === '/setup/totp' && method === 'POST') return this.signupTotpPost(req, res, cookies[SETUP_COOKIE], '/setup/totp')
       if (path === '/setup' || path === '/setup/totp') return html(res, 200, setupPage())
       if (path.startsWith('/api/')) return send(res, 401, 'application/json', '{"error":"setup"}')
       return redirect(res, '/setup')
+    }
+
+    // ---- invite and reset links (no session needed: the link is the key)
+    const inv = /^\/invite\/([A-Za-z0-9_-]{1,100})(\/totp)?$/.exec(path)
+    if (inv) {
+      if (method === 'POST' && inv[2]) return this.signupTotpPost(req, res, cookies[SETUP_COOKIE], path)
+      if (method === 'POST') return this.invitePost(req, res, inv[1])
+      return this.inviteGet(req, res, inv[1])
     }
 
     // ---- sign-in
@@ -262,91 +319,267 @@ export class WebServer {
       return redirect(res, '/login')
     }
 
-    const session = this.auth.check(token)
-    if (!session) {
+    const signed = this.auth.check(token)
+    if (!signed) {
       if (path.startsWith('/api/') || path.startsWith('/proto/')) return send(res, 401, 'application/json', '{"error":"signed out"}')
       return redirect(res, '/login')
     }
+    const { session, user } = signed
 
     // ---- signed in
-    if (path === '/api/session') return json(res, 200, { ok: true, shared: session.shared, version: this.o.version })
+    if (path === '/api/session') return json(res, 200, { ok: true, shared: session.shared, version: this.o.version, user: publicUser(user) })
     if (path === '/logout-all' && method === 'POST') {
       if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
-      this.auth.endAllSessions()
+      this.auth.endUserSessions(user.id)
       res.setHeader('Set-Cookie', this.cookie(COOKIE, '', 0))
       return redirect(res, '/login')
     }
-    if (path === '/account' && method === 'GET') return html(res, 200, this.account(session.id))
+    if (path === '/account' && method === 'GET') return html(res, 200, this.accountHtml(user, session.id))
+    if (path === '/account/name' && method === 'POST') {
+      if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
+      const f = await readForm(req)
+      this.auth.setName(user.id, f.name ?? '')
+      return html(res, 200, this.accountHtml(user, session.id, 'Name saved.'))
+    }
     if (path === '/account/password' && method === 'POST') {
       if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
       const f = await readForm(req)
       const ip = this.ip(req)
       const wait = this.auth.lockedFor(ip)
-      if (wait) return html(res, 429, this.account(session.id, undefined, `Too many tries. Wait ${Math.ceil(wait / 60)} minutes.`))
-      const problem = this.auth.changePassword(f.current ?? '', f.code ?? '', f.password ?? '')
+      if (wait) return html(res, 429, this.accountHtml(user, session.id, undefined, `Too many tries. Wait ${Math.ceil(wait / 60)} minutes.`))
+      const problem = this.auth.changePassword(user.id, f.current ?? '', f.code ?? '', f.password ?? '')
       if (problem) {
         if (problem.startsWith('The current')) this.auth.recordFailure(ip)
-        return html(res, 400, this.account(session.id, undefined, problem))
+        return html(res, 400, this.accountHtml(user, session.id, undefined, problem))
       }
-      // everyone else is signed out by the change; keep this browser signed in
-      const fresh = this.auth.createSession(session.shared, ip, String(req.headers['user-agent'] ?? ''))
+      // every session of this user ended with the change; keep this browser signed in
+      const fresh = this.auth.createSession(user.id, session.shared, ip, String(req.headers['user-agent'] ?? ''))
       res.setHeader('Set-Cookie', this.cookie(COOKIE, fresh, this.auth.sessionMaxAge(session.shared)))
-      return html(res, 200, accountPage(this.auth.listSessions().map((s) => ({ ...s, current: false })), 'Password changed. Other browsers are signed out.'))
+      return html(res, 200, this.accountHtml(user, '', 'Password changed. Your other browsers are signed out.'))
+    }
+
+    // ---- admin: accounts and invite links
+    if (path === '/admin' || path.startsWith('/admin/')) {
+      if (user.role !== 'admin') return html(res, 403, this.accountHtml(user, session.id, undefined, 'Only an admin can manage accounts.'))
+      return this.admin(req, res, url, user)
     }
 
     if (path.startsWith('/api/')) {
       if (method === 'POST' && (req.headers['x-localclaude'] !== '1' || !this.sameOrigin(req))) return send(res, 403, 'text/plain', 'Forbidden')
-      if (path === '/api/events' && method === 'GET') return this.events(req, res)
-      if (path === '/api/invoke' && method === 'POST') return this.invoke(req, res)
+      if (path === '/api/events' && method === 'GET') return this.events(req, res, user, signed.hash)
+      if (path === '/api/invoke' && method === 'POST') return this.invoke(req, res, user)
       if (path === '/api/upload' && method === 'POST') return this.upload(req, res, url)
       if (path.startsWith('/api/download/') && method === 'GET') return this.download(res, path.slice('/api/download/'.length))
       return send(res, 404, 'text/plain', 'Not found')
     }
 
-    if (path.startsWith('/proto/')) return this.proto(req, res, url)
+    if (path.startsWith('/proto/')) return this.proto(req, res, url, user)
     return this.static(res, path)
   }
 
-  private account(currentId: string, notice?: string, error?: string): string {
-    return accountPage(
-      this.auth.listSessions().map((s) => ({ ...s, current: s.id === currentId })),
+  private accountHtml(user: WebUser, currentId: string, notice?: string, error?: string): string {
+    return accountPage({
+      user,
+      sessions: this.auth.listSessions(user.id).map((s) => ({ ...s, current: s.id === currentId })),
       notice,
       error
-    )
+    })
   }
 
-  // ---------------------------------------------------------------- setup & sign-in
+  // ---------------------------------------------------------------- admin pages
+  private origin(req: IncomingMessage): string {
+    const host = req.headers.host ?? 'localhost'
+    const fwd = this.o.trustProxy ? String(req.headers['x-forwarded-proto'] ?? '').split(',')[0].trim() : ''
+    // behind a tunnel or proxy the public address is https; plain http only on this machine or with insecure cookies
+    const local = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host)
+    const proto = fwd === 'http' || fwd === 'https' ? fwd : local || this.o.insecureCookies ? 'http' : 'https'
+    return `${proto}://${host}`
+  }
+
+  private adminHtml(user: WebUser, extra: { newLink?: { url: string; label: string }; notice?: string; error?: string } = {}): string {
+    const counts = new Map<string, number>()
+    for (const s of this.auth.listSessions()) counts.set(s.userId, (counts.get(s.userId) ?? 0) + 1)
+    const nameOf = (id: string): string => this.auth.getUser(id)?.username ?? 'a removed account'
+    const invites: AdminInviteRow[] = this.auth.listInvites().map((i) => ({
+      id: i.id,
+      role: i.role,
+      note: i.note,
+      createdBy: nameOf(i.createdBy),
+      createdAt: i.createdAt,
+      expiresAt: i.expiresAt,
+      uses: i.uses,
+      maxUses: i.maxUses,
+      accessDays: i.accessDays,
+      resetFor: i.resetUserId ? nameOf(i.resetUserId) : undefined
+    }))
+    return adminPage({
+      users: this.auth.listUsers().map((u) => ({ ...u, sessions: counts.get(u.id) ?? 0, isYou: u.id === user.id })),
+      invites,
+      ...extra
+    })
+  }
+
+  private async admin(req: IncomingMessage, res: ServerResponse, url: URL, user: WebUser): Promise<void> {
+    const path = url.pathname
+    if (req.method === 'GET') {
+      if (path === '/admin') return html(res, 200, this.adminHtml(user))
+      if (path === '/admin/remove') {
+        const u = this.auth.getUser(url.searchParams.get('id') ?? '')
+        return u ? html(res, 200, removeUserPage(u)) : redirect(res, '/admin')
+      }
+      return redirect(res, '/admin')
+    }
+    if (req.method !== 'POST') return send(res, 405, 'text/plain', 'Method not allowed')
+    if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
+    const f = await readForm(req)
+    if (path === '/admin/invite') {
+      const role = ROLES.includes(f.role as Role) ? (f.role as Role) : 'member'
+      const ttl = { '1h': 3600_000, '1d': 86_400_000, '7d': 7 * 86_400_000, '30d': 30 * 86_400_000 }[f.ttl ?? '7d'] ?? 7 * 86_400_000
+      try {
+        const { token } = this.auth.createInvite(user.id, { role, ttlMs: ttl, maxUses: Number(f.uses) || 1, accessDays: Number(f.access) || undefined, note: f.note })
+        log('info', `web: ${user.username} made an invite link (${role})`)
+        return html(res, 200, this.adminHtml(user, { newLink: { url: `${this.origin(req)}/invite/${token}`, label: `Invite link for a ${role}` } }))
+      } catch (e) {
+        return html(res, 400, this.adminHtml(user, { error: (e as Error).message }))
+      }
+    }
+    if (path === '/admin/invite/revoke') {
+      this.auth.revokeInvite(f.id ?? '')
+      return html(res, 200, this.adminHtml(user, { notice: 'Link revoked. It no longer works.' }))
+    }
+    if (path === '/admin/user') {
+      const target = this.auth.getUser(f.id ?? '')
+      if (!target) return html(res, 404, this.adminHtml(user, { error: 'That account no longer exists.' }))
+      let problem: string | null = null
+      let done = ''
+      switch (f.action) {
+        case 'role': {
+          const role = f.role as Role
+          if (!ROLES.includes(role)) problem = 'Unknown role'
+          else if (role === target.role) done = `${target.username} is already a ${role}.`
+          else {
+            problem = this.auth.updateUser(user.id, target.id, { role })
+            done = `${target.username} is now a ${role}. Their browsers were signed out so the change takes effect.`
+          }
+          break
+        }
+        case 'disable':
+          problem = target.id === user.id ? "You can't turn off your own account." : this.auth.updateUser(user.id, target.id, { disabled: true })
+          done = `${target.username} is turned off and signed out everywhere.`
+          break
+        case 'enable':
+          problem = this.auth.updateUser(user.id, target.id, { disabled: false })
+          done = `${target.username} can sign in again.`
+          break
+        case 'reset': {
+          try {
+            const { token } = this.auth.createResetLink(user.id, target.id)
+            log('info', `web: ${user.username} made a reset link for ${target.username}`)
+            return html(res, 200, this.adminHtml(user, { newLink: { url: `${this.origin(req)}/invite/${token}`, label: `Reset link for ${target.username} (works once, for 24 hours)` } }))
+          } catch (e) {
+            problem = (e as Error).message
+          }
+          break
+        }
+        case 'remove':
+          problem = this.auth.deleteUser(user.id, target.id)
+          if (!problem) this.owners.forgetUser(target.id)
+          done = `${target.username} was removed.`
+          break
+        default:
+          problem = 'Unknown action'
+      }
+      if (problem) return html(res, 400, this.adminHtml(user, { error: problem }))
+      log('info', `web: ${user.username}: ${done}`)
+      return html(res, 200, this.adminHtml(user, { notice: done }))
+    }
+    return redirect(res, '/admin')
+  }
+
+  // ---------------------------------------------------------------- setup, invites & sign-in
+  /** Check a new account's username and passwords; start the authenticator step. */
+  private beginSignup(req: IncomingMessage, res: ServerResponse, f: Record<string, string | undefined>, fixedUsername: string | undefined, invite: string | undefined, again: (error: string) => string, totpAction: string): void {
+    const username = fixedUsername ?? cleanUsername(f.username ?? '')
+    const problem =
+      (fixedUsername ? null : usernameProblem(username)) ??
+      (!fixedUsername && this.auth.findByUsername(username) ? 'That username is taken. Pick another one.' : null) ??
+      ((f.password ?? '') !== (f.password2 ?? '') ? 'The passwords are different.' : null) ??
+      passwordProblem(f.password ?? '')
+    if (problem) return html(res, 400, again(problem))
+    const t = randomBytes(24).toString('base64url')
+    const secret = newTotpSecret()
+    this.pendingSetup.set(t, { password: f.password!, username, name: f.name ?? '', secret, expires: Date.now() + 15 * 60_000, invite })
+    res.setHeader('Set-Cookie', this.cookie(SETUP_COOKIE, t, 15 * 60))
+    return html(res, 200, setupTotpPage(qrSvg(secret, req.headers.host ?? 'LocalClaude', username), secret, undefined, totpAction))
+  }
+
   private async setupPost(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
     const ip = this.ip(req)
     const wait = this.auth.lockedFor(ip)
     if (wait) return html(res, 429, setupPage(`Too many tries. Wait ${Math.ceil(wait / 60)} minutes.`))
     const f = await readForm(req)
+    const again = (e: string): string => setupPage(e, { username: f.username, name: f.name })
     if (!safeEqual(f.setupCode ?? '', this.setupCode)) {
       this.auth.recordFailure(ip)
-      return html(res, 400, setupPage('That setup code is wrong. It is printed in the server log when LocalClaude starts.'))
+      return html(res, 400, again('That setup code is wrong. It is printed in the server log when LocalClaude starts.'))
     }
-    if ((f.password ?? '') !== (f.password2 ?? '')) return html(res, 400, setupPage('The passwords are different.'))
-    const problem = passwordProblem(f.password ?? '')
-    if (problem) return html(res, 400, setupPage(problem))
-    const t = randomBytes(24).toString('base64url')
-    const secret = newTotpSecret()
-    this.pendingSetup.set(t, { password: f.password!, secret, expires: Date.now() + 15 * 60_000 })
-    res.setHeader('Set-Cookie', this.cookie(SETUP_COOKIE, t, 15 * 60))
-    return html(res, 200, setupTotpPage(qrSvg(secret, req.headers.host ?? 'LocalClaude'), secret))
+    return this.beginSignup(req, res, f, undefined, undefined, again, '/setup/totp')
   }
 
-  private async setupTotpPost(req: IncomingMessage, res: ServerResponse, t: string | undefined): Promise<void> {
+  private inviteGet(req: IncomingMessage, res: ServerResponse, token: string): void {
+    const i = this.auth.findInvite(token)
+    if (!i) {
+      this.auth.recordFailure(this.ip(req))
+      return html(res, 404, linkGonePage())
+    }
+    const reset = i.resetUserId ? this.auth.getUser(i.resetUserId) : undefined
+    return html(res, 200, invitePage({ action: `/invite/${token}`, role: i.role, inviter: this.auth.getUser(i.createdBy)?.name, accessDays: i.accessDays, resetFor: reset?.username }))
+  }
+
+  private async invitePost(req: IncomingMessage, res: ServerResponse, token: string): Promise<void> {
+    if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
+    const ip = this.ip(req)
+    const wait = this.auth.lockedFor(ip)
+    if (wait) return html(res, 429, linkGonePage())
+    const i = this.auth.findInvite(token)
+    if (!i) {
+      this.auth.recordFailure(ip)
+      return html(res, 404, linkGonePage())
+    }
+    const f = await readForm(req)
+    const reset = i.resetUserId ? this.auth.getUser(i.resetUserId) : undefined
+    const again = (e: string): string =>
+      invitePage({ action: `/invite/${token}`, role: i.role, inviter: this.auth.getUser(i.createdBy)?.name, accessDays: i.accessDays, resetFor: reset?.username, error: e, username: f.username, name: f.name })
+    return this.beginSignup(req, res, f, reset?.username, token, again, `/invite/${token}/totp`)
+  }
+
+  /** The authenticator step of first-time setup, an invite or a reset: the account is made here. */
+  private async signupTotpPost(req: IncomingMessage, res: ServerResponse, t: string | undefined, action: string): Promise<void> {
     if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
     const pending = t ? this.pendingSetup.get(t) : undefined
-    if (!pending || pending.expires < Date.now()) return html(res, 400, setupPage('Setup timed out. Start again.'))
+    const startOver = pending?.invite ? `/invite/${pending.invite}` : '/setup'
+    if (!pending || pending.expires < Date.now() || (pending.invite ? action !== `/invite/${pending.invite}/totp` : action !== '/setup/totp'))
+      return html(res, 400, pending?.invite || action.startsWith('/invite/') ? linkGonePage() : setupPage('Setup timed out. Start again.'))
     const f = await readForm(req)
     const step = verifyTotp(pending.secret, f.code ?? '')
-    if (step === null) return html(res, 400, setupTotpPage(qrSvg(pending.secret, req.headers.host ?? 'LocalClaude'), pending.secret, 'That code is wrong. Check the time on your phone and try the newest code.'))
-    this.auth.createAccount(pending.password, pending.secret, step)
-    this.pendingSetup.clear()
-    log('info', 'web: account created')
-    const token = this.auth.createSession(false, this.ip(req), String(req.headers['user-agent'] ?? ''))
+    const qr = (): string => qrSvg(pending.secret, req.headers.host ?? 'LocalClaude', pending.username)
+    if (step === null) return html(res, 400, setupTotpPage(qr(), pending.secret, 'That code is wrong. Check the time on your phone and try the newest code.', action))
+    let user: WebUser
+    try {
+      if (pending.invite) user = this.auth.redeemInvite(pending.invite, { username: pending.username, name: pending.name, password: pending.password, totpSecret: pending.secret, step })
+      else {
+        if (this.auth.hasAccount) return redirect(res, '/login')
+        user = this.auth.createUser({ username: pending.username, name: pending.name, role: 'admin', password: pending.password, totpSecret: pending.secret, step })
+      }
+    } catch (e) {
+      this.pendingSetup.delete(t!)
+      log('warn', 'web: sign-up failed:', (e as Error).message)
+      return redirect(res, startOver)
+    }
+    this.pendingSetup.delete(t!)
+    log('info', `web: account ready for ${user.username} (${user.role})`)
+    const token = this.auth.createSession(user.id, false, this.ip(req), String(req.headers['user-agent'] ?? ''))
     res.setHeader('Set-Cookie', [this.cookie(SETUP_COOKIE, '', 0), this.cookie(COOKIE, token, this.auth.sessionMaxAge(false))])
     return redirect(res, '/')
   }
@@ -354,27 +587,54 @@ export class WebServer {
   private async loginPost(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
     const ip = this.ip(req)
+    const f = await readForm(req)
+    const username = (f.username ?? '').slice(0, 64)
     const wait = this.auth.lockedFor(ip)
     if (wait) {
       log('warn', `web: sign-in refused, locked (${ip})`)
-      return html(res, 429, loginPage(`Too many wrong tries. Wait ${wait > 90 ? Math.ceil(wait / 60) + ' minutes' : wait + ' seconds'} and try again.`))
+      return html(res, 429, loginPage(`Too many wrong tries. Wait ${wait > 90 ? Math.ceil(wait / 60) + ' minutes' : wait + ' seconds'} and try again.`, username))
     }
-    const f = await readForm(req)
-    if (!this.auth.verify(f.password ?? '', f.code ?? '')) {
-      this.auth.recordFailure(ip)
-      log('warn', `web: failed sign-in from ${ip}`)
-      return html(res, 401, loginPage('The password or code is wrong.'))
+    const r = this.auth.signIn(username, f.password ?? '', f.code ?? '')
+    if (!r.ok) {
+      if (r.reason === 'wrong') {
+        this.auth.recordFailure(ip)
+        log('warn', `web: failed sign-in from ${ip}`)
+        return html(res, 401, loginPage('The username, password or code is wrong.', username))
+      }
+      log('warn', `web: sign-in refused for ${cleanUsername(username)} (${r.reason})`)
+      return html(res, 403, loginPage(r.reason === 'disabled' ? 'This account is turned off. Ask an admin to turn it back on.' : 'This guest account has expired. Ask an admin for a new invite.', username))
     }
     this.auth.clearFailures(ip)
     const shared = f.shared === '1'
-    const token = this.auth.createSession(shared, ip, String(req.headers['user-agent'] ?? ''))
-    log('info', `web: signed in from ${ip}${shared ? ' (shared computer)' : ''}`)
+    const token = this.auth.createSession(r.user.id, shared, ip, String(req.headers['user-agent'] ?? ''))
+    log('info', `web: ${r.user.username} signed in from ${ip}${shared ? ' (shared computer)' : ''}`)
     res.setHeader('Set-Cookie', this.cookie(COOKIE, token, this.auth.sessionMaxAge(shared)))
     return redirect(res, '/')
   }
 
+  /**
+   * Locked out (lost password or phone, and no other admin)? Put a username in data/web/recover and
+   * restart: a one-time reset link for that account is printed in the log.
+   */
+  private recoverIfAsked(): void {
+    const f = join(this.o.dataDir, 'web', 'recover')
+    if (!existsSync(f)) return
+    try {
+      const name = readFileSync(f, 'utf8').trim()
+      unlinkSync(f)
+      const u = name ? this.auth.findByUsername(name) : this.auth.listUsers().find((x) => x.role === 'admin')
+      if (!u) return void console.log(`LocalClaude recovery: there is no account "${name}".`)
+      const firstAdmin = this.auth.listUsers().find((x) => x.role === 'admin')!
+      const { token } = this.auth.createResetLink(firstAdmin.id, u.id)
+      if (u.disabled) this.auth.updateUser(firstAdmin.id, u.id, { disabled: false })
+      console.log(`LocalClaude recovery: reset link for ${u.username} (works once, for 24 hours): /invite/${token}  (open it on your LocalClaude address)`)
+    } catch (e) {
+      console.error('LocalClaude recovery failed:', e)
+    }
+  }
+
   // ---------------------------------------------------------------- API
-  private events(req: IncomingMessage, res: ServerResponse): void {
+  private events(req: IncomingMessage, res: ServerResponse, user: WebUser, session: string): void {
     const id = randomBytes(8).toString('hex')
     res.writeHead(200, {
       'content-type': 'text/event-stream; charset=utf-8',
@@ -383,7 +643,7 @@ export class WebServer {
       'x-accel-buffering': 'no'
     })
     res.write(`retry: 3000\n\ndata: ${encodeWire({ ch: 'web:hello', payload: { clientId: id } })}\n\n`)
-    this.clients.set(id, res)
+    this.clients.set(id, { res, userId: user.id, role: user.role, session })
     req.on('close', () => {
       this.clients.delete(id)
       // a pick this tab was answering won't be answered now
@@ -391,7 +651,7 @@ export class WebServer {
     })
   }
 
-  private async invoke(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  private async invoke(req: IncomingMessage, res: ServerResponse, user: WebUser): Promise<void> {
     const body = await readBody(req, 64 * 1024 * 1024)
     let ch = ''
     let args: unknown[] = []
@@ -404,11 +664,21 @@ export class WebServer {
     }
     const fn = this.o.handlers.get(ch)
     if (!fn) return json(res, 404, { ok: false, error: `Unknown call ${ch}` })
+    const owns = (id: string): boolean => this.owns(user, id)
+    if (user.role === 'guest' && Object.hasOwn(GUEST_QUIET, ch)) return json(res, 200, { ok: true, value: GUEST_QUIET[ch] })
+    const refused = checkCall(user.role, ch, args, owns) ?? this.guestFileProblem(user, ch, args)
+    if (refused) {
+      log('warn', `web: refused ${ch} for ${user.username} (${user.role})`)
+      return json(res, 200, { ok: false, error: refused })
+    }
+    if (user.role === 'guest') args = guestArgs(ch, args)
     const clientId = typeof req.headers['x-localclaude-client'] === 'string' ? req.headers['x-localclaude-client'] : undefined
-    const call: CallContext = { clientId, downloads: [] }
+    const call: CallContext = { clientId, downloads: [], user }
     let out: { ok: boolean; value?: unknown; error?: string }
     try {
-      out = { ok: true, value: await ctx.run(call, () => fn(...args)) }
+      let value = await ctx.run(call, () => fn(...args))
+      value = await this.afterCall(user, ch, args, value)
+      out = { ok: true, value: filterResult(user.role, ch, value, owns) }
     } catch (e) {
       out = { ok: false, error: e instanceof Error ? e.message : String(e) }
     }
@@ -418,6 +688,30 @@ export class WebServer {
     })
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
     res.end(encodeWire(out))
+  }
+
+  /** Guests may only read images they uploaded themselves (attachments). */
+  private guestFileProblem(user: WebUser, ch: string, args: unknown[]): string | null {
+    if (user.role !== 'guest' || ch !== 'files:readImages') return null
+    const paths = Array.isArray(args[0]) ? args[0] : []
+    const inside = (p: unknown): boolean => typeof p === 'string' && resolve(p).startsWith(this.uploadsDir + sep)
+    return paths.every(inside) ? null : 'Guest accounts can only attach files from their own computer.'
+  }
+
+  /** Keep track of who started which chat; guests' new chats always ask before Claude acts. */
+  private async afterCall(user: WebUser, ch: string, args: unknown[], value: unknown): Promise<unknown> {
+    if (ch === 'sessions:create' && value && typeof value === 'object') {
+      const meta = value as { id?: string; permissionMode?: string }
+      if (typeof meta.id === 'string') {
+        this.owners.set(meta.id, user.id)
+        if (user.role === 'guest' && isUnattendedMode(meta.permissionMode)) {
+          await this.o.handlers.get('chat:setMode')?.(meta.id, 'default')
+          meta.permissionMode = 'default'
+        }
+      }
+    }
+    if (ch === 'sessions:delete' && typeof args[0] === 'string') this.owners.forget(args[0])
+    return value
   }
 
   private async upload(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
@@ -454,10 +748,15 @@ export class WebServer {
   }
 
   /** artifact://, lcimg:// and lcmod:// from the desktop app, as /proto/<scheme>/… */
-  private async proto(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+  private async proto(req: IncomingMessage, res: ServerResponse, url: URL, user: WebUser): Promise<void> {
     const m = /^\/proto\/(artifact|lcimg|lcmod)\/(.*)$/.exec(url.pathname)
     const handler = m ? this.o.protocols[m[1]] : undefined
     if (!m || !handler) return send(res, 404, 'text/plain', 'Not found')
+    if (user.role === 'guest' && m[1] !== 'lcmod') {
+      // artifact://<host>/<chat>/… and lcimg://<host>/<chat>/…: only their own chats (drafts have no chat)
+      const [host, chat] = m[2].split('/').map((x) => decodeURIComponent(x))
+      if (!(m[1] === 'artifact' && host === 'draft') && !(chat && this.owns(user, chat))) return send(res, 404, 'text/plain', 'Not found')
+    }
     const r = await handler(new Request(`${m[1]}://${m[2]}${url.search}`, { method: req.method }))
     const headers: Record<string, string> = {}
     r.headers.forEach((v, k) => (headers[k] = v))
@@ -512,9 +811,9 @@ function listDir(p: string): { path: string; parent: string | null; dirs: string
   return { path, parent: parent === path ? null : parent, dirs }
 }
 
-function qrSvg(secret: string, host: string): string {
+function qrSvg(secret: string, host: string, username: string): string {
   const q = qrcode(0, 'M')
-  q.addData(otpauthUrl(secret, host.replace(/:\d+$/, ''), 'LocalClaude'))
+  q.addData(otpauthUrl(secret, `${username}@${host.replace(/:\d+$/, '')}`, 'LocalClaude'))
   q.make()
   return q.createSvgTag({ cellSize: 4, margin: 2, scalable: true })
 }
