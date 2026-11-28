@@ -151,6 +151,50 @@ const CHAT_SCOPED = new Set([
 /** Permission modes that let Claude act without asking: not for guests. */
 const UNATTENDED_MODES = new Set(['bypassPermissions', 'auto'])
 
+/** Calls on a chat only the person who started it may make. */
+const OWNER_ONLY = new Set(['sessions:delete', 'sessions:update', 'chat:setDirs', 'chat:setMode', 'chat:rewind', 'git:worktree', 'obsidian:openChat'])
+
+/** Calls that only read a chat: fine for a chat shared to read. */
+const READ_ONLY = new Set([
+  'sessions:history',
+  'sessions:running',
+  'chat:rewindPreview',
+  'artifacts:list',
+  'artifacts:save',
+  'artifacts:openInBrowser',
+  'design:export',
+  'design:exportAll',
+  'image:copy',
+  'image:save'
+])
+
+/** Calls whose first argument is a project id. */
+const PROJECT_SCOPED = new Set([
+  'projects:update',
+  'projects:artifacts',
+  'projects:context',
+  'projects:delete',
+  'projects:addFiles',
+  'projects:addKnowledgePaths',
+  'projects:addFolder',
+  'projects:addDir',
+  'projects:removeDir',
+  'projects:setMainDir',
+  'projects:removeFolder',
+  'projects:removeFile',
+  // memory calls take a project id, or null for the person's own memory
+  'memory:add',
+  'memory:edit',
+  'memory:remove',
+  'memory:clear'
+])
+
+/** What the caller may do with chats and projects: theirs, or shared with them. */
+export interface Scope {
+  chat: (chatId: string) => 'owner' | 'view' | 'chat' | null
+  project: (projectId: string) => boolean
+}
+
 export function chatIdOf(ch: string, args: unknown[]): string | undefined {
   if (ch === 'chat:send') {
     const p = args[0] as { sessionId?: unknown } | undefined
@@ -160,18 +204,32 @@ export function chatIdOf(ch: string, args: unknown[]): string | undefined {
   return undefined
 }
 
+/** The project a call is about, if any. */
+export function projectIdOf(ch: string, args: unknown[]): string | undefined {
+  if (PROJECT_SCOPED.has(ch)) return typeof args[0] === 'string' ? args[0] : undefined
+  if (ch === 'sessions:create') return typeof args[1] === 'string' && args[1] ? args[1] : undefined
+  return undefined
+}
+
 /**
- * Whether this role may make this call. `owns` says whether the caller started a chat.
- * Returns a message to show when it may not, or null.
+ * Whether this role may make this call. Everyone, admins too, only reaches their own chats and
+ * projects and the chats shared with them. Returns a message to show when it may not, or null.
  */
-export function checkCall(role: Role, ch: string, args: unknown[], owns: (chatId: string) => boolean): string | null {
+export function checkCall(role: Role, ch: string, args: unknown[], scope: Scope): string | null {
+  if (ch.startsWith('admin:') && role !== 'admin') return 'Only an admin can do that.'
+  if (CHAT_SCOPED.has(ch) || ch === 'chat:send') {
+    const id = chatIdOf(ch, args)
+    const access = id ? scope.chat(id) : null
+    if (!access) return 'That chat belongs to someone else.'
+    if (access !== 'owner' && OWNER_ONLY.has(ch)) return 'Only the person who started this chat can do that.'
+    if (access === 'view' && !READ_ONLY.has(ch)) return 'This chat was shared with you to read only.'
+  }
+  const project = projectIdOf(ch, args)
+  if (project && !scope.project(project)) return 'That project belongs to someone else.'
   if (role === 'admin') return null
-  if (ch.startsWith('admin:')) return 'Only an admin can do that.'
   if (role === 'member') return ADMIN_ONLY.has(ch) ? 'Only an admin can change this. Ask the admin of this LocalClaude.' : null
   // guest
   if (!GUEST_ALLOWED.has(ch)) return 'Guest accounts can only use their own chats.'
-  const id = chatIdOf(ch, args)
-  if ((CHAT_SCOPED.has(ch) || ch === 'chat:send') && (!id || !owns(id))) return 'That chat belongs to someone else.'
   if (ch === 'chat:setMode' && UNATTENDED_MODES.has(String(args[1]))) return 'Guest accounts can’t let Claude work without asking.'
   if (ch === 'chat:respond') {
     const d = args[2] as { switchMode?: unknown } | undefined
@@ -190,33 +248,46 @@ export function guestArgs(ch: string, args: unknown[]): unknown[] {
   return args
 }
 
-/** Results trimmed to what a guest may see. */
-export function filterResult(role: Role, ch: string, value: unknown, owns: (chatId: string) => boolean): unknown {
-  if (role !== 'guest') return value
-  const mine = (list: unknown, key: 'id' | 'sessionId'): unknown =>
-    Array.isArray(list) ? list.filter((x) => x && typeof x === 'object' && owns(String((x as Record<string, unknown>)[key]))) : list
+/** Results trimmed to what the caller may see: their own and shared chats, their own projects. */
+export function filterResult(role: Role, ch: string, value: unknown, scope: Scope): unknown {
+  const keep = (list: unknown, key: 'id' | 'sessionId', ok: (id: string) => boolean): unknown =>
+    Array.isArray(list) ? list.filter((x) => x && typeof x === 'object' && ok(String((x as Record<string, unknown>)[key]))) : list
   switch (ch) {
     case 'sessions:list':
-      return mine(value, 'id')
+      return keep(value, 'id', (id) => !!scope.chat(id))
     case 'search:chats':
     case 'artifacts:all':
-      return mine(value, 'sessionId')
+      return keep(value, 'sessionId', (id) => !!scope.chat(id))
     case 'projects:list':
-    case 'memory:global':
-      return []
+      return role === 'guest' ? [] : keep(value, 'id', scope.project)
     default:
       return value
   }
 }
 
-/** Events a guest's browser gets: only their own chats' progress. */
-export function guestMaySee(ch: string, payload: unknown, owns: (chatId: string) => boolean): boolean {
+/** Events a browser gets: only about the chats and projects it may see. */
+export function maySee(ch: string, payload: unknown, scope: Scope, role: Role): boolean {
   if (ch.startsWith('web:')) return true
-  if (ch === 'agent:event') {
-    const id = (payload as { sessionId?: unknown } | null)?.sessionId
-    return typeof id === 'string' && owns(id)
+  // a notification click opens a chat: only for those who can see it
+  if (ch === 'app:open-session') return typeof payload === 'string' && !!scope.chat(payload)
+  // the app's own news (sign-in, downloads, remote access): not for guests
+  if (ch !== 'agent:event') return role !== 'guest'
+  const e = (payload ?? {}) as { type?: string; sessionId?: unknown; request?: { sessionId?: unknown }; meta?: { id?: unknown }; project?: { id?: unknown } }
+  switch (e.type) {
+    case 'account':
+      return true
+    case 'permission':
+      return typeof e.request?.sessionId === 'string' && !!scope.chat(e.request.sessionId)
+    case 'meta':
+      return typeof e.meta?.id === 'string' && !!scope.chat(e.meta.id)
+    case 'project':
+      return typeof e.project?.id === 'string' && scope.project(e.project.id)
+    case 'global-memory':
+      // someone's own memory: only they hear about it
+      return typeof e.sessionId === 'string' && scope.chat(e.sessionId) === 'owner'
+    default:
+      return typeof e.sessionId === 'string' && !!scope.chat(e.sessionId)
   }
-  return false
 }
 
 /** Calls only an admin may make (they change how the server is set up, so the audit log records them). */

@@ -109,6 +109,8 @@ interface UsersFile {
   devices?: WebDevice[]
   passkeys?: Passkey[]
   settings?: Partial<AuthSettings>
+  /** the account that owns what was there before accounts (chats, projects, memory): the first admin */
+  primaryUserId?: string
 }
 
 /** The single account file from before accounts had usernames (v1.9–1.10). */
@@ -718,6 +720,18 @@ export class WebAuth {
 
   clearNameFailures(username: string): void {
     this.nameFails.delete(cleanUsername(username))
+  }
+
+  /** The main admin: owner of the chats, projects and memory from before accounts existed. */
+  get primaryId(): string {
+    const p = this.data.primaryUserId ? this.getUser(this.data.primaryUserId) : undefined
+    if (p) return p.id
+    const first = this.data.users.find((u) => u.role === 'admin') ?? this.data.users[0]
+    if (first) {
+      this.data.primaryUserId = first.id
+      this.write()
+    }
+    return first?.id ?? ''
   }
 
   // ---------------------------------------------------------------- passkeys

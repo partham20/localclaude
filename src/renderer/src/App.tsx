@@ -231,6 +231,19 @@ export default function App() {
     void boot()
   }, [boot])
 
+  // browser version: a chat was shared with this person (or stopped being), so their chat list changed
+  useEffect(() => {
+    if (!api.isWeb) return
+    const onRefresh = (): void => {
+      void api.listSessions().then((list) => {
+        setSessions(list)
+        setActiveId((cur) => (cur && !list.some((s) => s.id === cur) ? (list[0]?.id ?? null) : cur))
+      })
+    }
+    window.addEventListener('lc:refresh', onRefresh)
+    return () => window.removeEventListener('lc:refresh', onRefresh)
+  }, [])
+
   // ---- live agent events
   useEffect(() => {
     return api.onEvent((e: AgentEvent) => {

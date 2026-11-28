@@ -39,6 +39,9 @@ interface Vault {
   mcpAuth?: Record<string, McpAuthRecord>
   /** the model menu Claude Code last reported for this account, so new chats show it before their first message */
   claudeModels?: ModelOption[]
+  /** browser version: each person's own memory and settings, by account id (the first admin uses the shared ones) */
+  userMemory?: Record<string, MemoryItem[]>
+  userSettings?: Record<string, Partial<AppSettings>>
 }
 
 export interface BackupState {
@@ -350,6 +353,29 @@ export class SecureStore {
   }
   setGlobalMemory(items: MemoryItem[]): void {
     this.vault.memory = items
+    this.saveVault()
+  }
+
+  // ---------- browser version: each person's own ----------
+  getUserMemory(userId: string): MemoryItem[] {
+    return this.vault.userMemory?.[userId] ?? []
+  }
+  setUserMemory(userId: string, items: MemoryItem[]): void {
+    this.vault.userMemory = { ...this.vault.userMemory, [userId]: items }
+    this.saveVault()
+  }
+  getUserSettings(userId: string): Partial<AppSettings> {
+    return this.vault.userSettings?.[userId] ?? {}
+  }
+  setUserSettings(userId: string, patch: Partial<AppSettings>): Partial<AppSettings> {
+    const next = { ...this.getUserSettings(userId), ...patch }
+    this.vault.userSettings = { ...this.vault.userSettings, [userId]: next }
+    this.saveVault()
+    return next
+  }
+  forgetUser(userId: string): void {
+    if (this.vault.userMemory) delete this.vault.userMemory[userId]
+    if (this.vault.userSettings) delete this.vault.userSettings[userId]
     this.saveVault()
   }
 

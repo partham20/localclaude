@@ -285,11 +285,13 @@ try {
     await again.close()
   })
 
-  await step("a member shares the chats but can't change sign-ins, settings or accounts", async () => {
+  await step("a member has their own chats and can't change sign-ins, server settings or accounts", async () => {
     adminChat = (await call(page, 'sessions:list')).value[0].id
     const list = await call(member.p, 'sessions:list')
-    if (!list.value.some((x) => x.id === adminChat)) throw new Error('members should see the shared chats')
-    const set = await call(member.p, 'settings:set', { theme: 'dark' })
+    if (list.value.some((x) => x.id === adminChat)) throw new Error("a member sees the admin's chat")
+    const read = await call(member.p, 'sessions:history', adminChat)
+    if (read.ok || !/belongs to someone else/.test(read.error)) throw new Error('read: ' + JSON.stringify(read))
+    const set = await call(member.p, 'settings:set', { defaultCwd: '/' })
     if (set.ok || !/Only an admin/.test(set.error)) throw new Error('settings:set: ' + JSON.stringify(set))
     const key = await call(member.p, 'consoleKey:save', 'sk-ant-api03-x')
     if (key.ok) throw new Error('a member saved a key')
@@ -321,11 +323,92 @@ try {
     }
     const img = await guest.p.evaluate(async (id) => (await fetch(`/proto/artifact/view/${id}/x/0`)).status, adminChat)
     if (img !== 404) throw new Error("a guest could open another chat's artifact: " + img)
-    // the admin sees the guest's chat
+    // chats are private from admins too
     const all = await call(page, 'sessions:list')
-    if (!all.value.some((x) => x.id === mine.value[0].id)) throw new Error("the admin should see the guest's chat")
+    if (all.value.some((x) => x.id === mine.value[0].id)) throw new Error("the admin sees the guest's chat")
     await page.goto(BASE + '/admin')
     await page.waitForSelector('tr[data-user="priya"]:has-text("Guest"):has-text("Ends in 7 days")')
+  })
+
+  await step('a chat is shared to read, then to chat in; a read-only link works until revoked; settings and memory are each person’s own', async () => {
+    const sam = member.p
+    await sam.goto(BASE + '/')
+    await sam.click('.side-new')
+    await sam.waitForSelector('.composer-input')
+    await sam.fill('.composer-input', 'hello from sam')
+    await sam.press('.composer-input', 'Enter')
+    await sam.waitForFunction(() => [...document.querySelectorAll('.turn')].some((t) => t.innerText.includes('Echo: hello from sam')) && !document.querySelector('.send.stop'))
+    const samChat = (await call(sam, 'sessions:list')).value[0].id
+    if ((await call(page, 'sessions:list')).value.some((x) => x.id === samChat)) throw new Error("the admin sees sam's chat before it's shared")
+    // the admin has the app open while sam shares: the chat appears in their list without a reload
+    await page.goto(BASE + '/')
+    await page.waitForSelector('.side-new')
+    const adminId = (await call(page, 'web:session')).value.user.id
+    await sam.goto(`${BASE}/chats/${encodeURIComponent(samChat)}/share`)
+    await sam.waitForSelector('h1:has-text("Share")')
+    await sam.selectOption('form:has(input[name=action][value=add]) select[name=user]', adminId)
+    await sam.selectOption('form:has(input[name=action][value=add]) select[name=level]', 'view')
+    await sam.click('form:has(input[name=action][value=add]) button')
+    await sam.waitForSelector('.ok:has-text("Shared with")')
+    await sam.waitForSelector('tr[data-share="partha"] option[value=view][selected]', { state: 'attached' })
+    await page.waitForSelector('.session-item .shared-tag[data-shared=view]')
+    await page.click('.session-item:has(.shared-tag)')
+    await page.waitForSelector('.readonly-note:has-text("shared this chat with you to read")')
+    await page.waitForFunction(() => [...document.querySelectorAll('.turn')].some((t) => t.innerText.includes('Echo: hello from sam')))
+    if (await page.$('.composer-input')) throw new Error('a read-only chat has a message box')
+    const refused = await call(page, 'chat:send', { sessionId: samChat, text: 'x', attachments: [] })
+    if (refused.ok || !/read only/.test(refused.error)) throw new Error('send in a read-only chat: ' + JSON.stringify(refused))
+    const del = await call(page, 'sessions:delete', samChat)
+    if (del.ok) throw new Error('someone else deleted the chat')
+    // now to chat in
+    await sam.selectOption('tr[data-share="partha"] select[name=level]', 'chat')
+    await sam.click('tr[data-share="partha"] button:has-text("Save")')
+    await sam.waitForSelector('tr[data-share="partha"] option[value=chat][selected]', { state: 'attached' })
+    const sent = await call(page, 'chat:send', { sessionId: samChat, text: 'hi from the admin', attachments: [] })
+    if (!sent.ok) throw new Error('send in a shared chat: ' + JSON.stringify(sent))
+    // a read-only link, for someone without an account
+    await sam.selectOption('select[name=days]', '1')
+    await sam.click('form:has(input[name=action][value=link]) button')
+    const link = await sam.inputValue('#new-link')
+    if (!link.startsWith(BASE + '/s/')) throw new Error('link: ' + link)
+    const anon = await browser.newContext()
+    const ap = await anon.newPage()
+    const res = await ap.goto(link)
+    if (res.headers()['x-robots-tag'] !== 'noindex, nofollow') throw new Error('a shared page should not be indexed')
+    await ap.waitForSelector('.msg.user:has-text("hello from sam")')
+    await ap.waitForSelector('.msg.assistant:has-text("Echo: hello from sam")')
+    await ap.waitForSelector('p:has-text("read only")')
+    if (await ap.$('textarea, form')) throw new Error('the read-only page has a form')
+    await sam.goto(`${BASE}/chats/${encodeURIComponent(samChat)}/share`)
+    await sam.waitForSelector('tr[data-link]:has-text("Opened 1 time")')
+    await sam.click('tr[data-link] button:has-text("Revoke")')
+    await sam.waitForSelector('.ok:has-text("Link revoked")')
+    await ap.goto(link)
+    await ap.waitForSelector('h1:has-text("doesn\'t work any more")')
+    await anon.close()
+    // only the chat's owner has the share page
+    const notMine = await page.goto(`${BASE}/chats/${encodeURIComponent(samChat)}/share`)
+    if (notMine.status() !== 404) throw new Error('share page for someone else: ' + notMine.status())
+    // stop sharing: the chat leaves the admin's list
+    await sam.click('tr[data-share="partha"] button:has-text("Stop sharing")')
+    await sam.waitForSelector('.ok:has-text("no longer has this chat")')
+    if ((await call(page, 'sessions:list')).value.some((x) => x.id === samChat)) throw new Error('still shared')
+    // the activity log has it
+    await page.goto(BASE + '/admin/activity')
+    await page.waitForSelector('td:has-text("Made a read-only link")')
+    await page.waitForSelector('td:has-text("Shared a chat")')
+    // a member's theme and memory are their own
+    const adminTheme = (await call(page, 'settings:get')).value.theme
+    const theme = adminTheme === 'dark' ? 'light' : 'dark'
+    const mineSet = await call(sam, 'settings:set', { theme })
+    if (!mineSet.ok || mineSet.value.theme !== theme) throw new Error('a member’s own theme: ' + JSON.stringify(mineSet))
+    if ((await call(page, 'settings:get')).value.theme !== adminTheme) throw new Error("a member changed the admin's theme")
+    if ((await call(sam, 'settings:get')).value.theme !== theme) throw new Error('the theme was not kept')
+    const mem = await call(sam, 'memory:add', null, 'Sam writes firmware in C')
+    if (!mem.ok) throw new Error('memory:add: ' + JSON.stringify(mem))
+    if (!(await call(sam, 'memory:global')).value.some((m) => m.text === 'Sam writes firmware in C')) throw new Error("sam's memory was not kept")
+    if ((await call(page, 'memory:global')).value.some((m) => m.text === 'Sam writes firmware in C')) throw new Error("sam's memory reached the admin")
+    await call(sam, 'settings:set', { theme: adminTheme })
   })
 
   await step('turning an account off signs it out at once; there is always an admin', async () => {

@@ -378,7 +378,11 @@ export function Sidebar(props: {
         ) : (
           <>
             <span className="session-title">{s.title}</span>
-            {pend ? (
+            {s.shared && !pend ? (
+              <span className="item-icon shared-tag" title={`Shared by ${s.shared.by}${s.shared.level === 'view' ? ' (read only)' : ''}`} data-shared={s.shared.level}>
+                <Icon name={s.shared.level === 'view' ? 'eye' : 'comment'} size={14} />
+              </span>
+            ) : pend ? (
               <span className="badge warn">{pend}</span>
             ) : s.design ? (
               <span className="item-icon" title="Design">
@@ -394,7 +398,10 @@ export function Sidebar(props: {
                 title="Chat options"
                 align="right"
                 trigger={<span className="more-dots">⋯</span>}
-                entries={[
+                entries={s.shared ? [
+                  { section: `Shared by ${s.shared.by}` },
+                  { key: 'export', label: 'Export as Markdown…', onSelect: () => props.onExportChat(s.id) }
+                ] : [
                   { key: 'pin', label: s.pinned ? 'Unpin' : 'Pin', onSelect: () => props.onPin(s.id, !s.pinned) },
                   {
                     key: 'rename',
@@ -405,6 +412,7 @@ export function Sidebar(props: {
                     }
                   },
                   { key: 'export', label: 'Export as Markdown…', onSelect: () => props.onExportChat(s.id) },
+                  ...(api.isWeb && webUser ? [{ key: 'share', label: 'Share…', onSelect: () => location.assign(`/chats/${encodeURIComponent(s.id)}/share`) }] : []),
                   ...(proj && s.projectId ? [{ key: 'proj', label: `Open project “${proj}”`, onSelect: () => props.onOpenProject(s.projectId!) }] : []),
                   'divider',
                   {

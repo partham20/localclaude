@@ -157,6 +157,8 @@ export interface SessionMeta {
   titleSource?: 'auto' | 'ai' | 'user'
   /** a design from the Design page: Claude builds it on a canvas beside the chat */
   design?: DesignInfo
+  /** browser version: someone else's chat, shared with you (to read, or to read and chat in) */
+  shared?: { by: string; level: 'view' | 'chat' }
   createdAt: number
   updatedAt: number
   /** UUID of the last transcript entry of the latest finished turn (rewind fork point) */
@@ -322,7 +324,7 @@ export type AgentEvent =
   | { type: 'history-reset'; sessionId: string; history: ChatMessage[] }
   | { type: 'artifact'; sessionId: string; artifact: Artifact }
   | { type: 'project'; project: Project }
-  | { type: 'global-memory'; items: MemoryItem[] }
+  | { type: 'global-memory'; items: MemoryItem[]; /** the chat whose memory tool changed it (browser version: only its owner hears) */ sessionId?: string }
 
 export interface AuthStatus {
   loggedIn: boolean

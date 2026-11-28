@@ -32,7 +32,9 @@ import { notificationFor } from '../src/main/notify'
 import { cleanTitle } from '../src/main/titles'
 import { base32Decode, base32Encode, newTotpSecret, totpAt, verifyTotp } from '../src/main/server/totp'
 import { WebAuth, checkPassword, hashPassword, passwordProblem, usernameProblem } from '../src/main/server/auth'
-import { checkCall, filterResult, guestArgs, guestMaySee } from '../src/main/server/roles'
+import { checkCall, filterResult, guestArgs, maySee, type Scope } from '../src/main/server/roles'
+import { Workspaces } from '../src/main/server/workspaces'
+import { markdownHtml } from '../src/main/server/pages'
 import { ChatOwners } from '../src/main/server/owners'
 import { describeAgent } from '../src/main/server/devices'
 import { UsageLog, dayStart, limitFromForm, toCsv, type UsageEvent } from '../src/main/server/usage'
@@ -1920,30 +1922,101 @@ function serverMode() {
     rmSync(udir, { recursive: true, force: true })
   }
 
-  // what each role may call
-  const mine = (id: string): boolean => id === 'mine'
-  assert.equal(checkCall('admin', 'consoleKey:save', ['k'], mine), null)
-  assert.match(checkCall('member', 'consoleKey:save', ['k'], mine)!, /Only an admin/)
-  assert.match(checkCall('member', 'settings:set', [{}], mine)!, /Only an admin/)
-  assert.equal(checkCall('member', 'chat:send', [{ sessionId: 'theirs' }], mine), null, 'members share the chats')
-  assert.equal(checkCall('guest', 'chat:send', [{ sessionId: 'mine' }], mine), null)
-  assert.match(checkCall('guest', 'chat:send', [{ sessionId: 'theirs' }], mine)!, /someone else/)
-  assert.match(checkCall('guest', 'sessions:history', ['theirs'], mine)!, /someone else/)
-  assert.match(checkCall('guest', 'projects:create', [{}], mine)!, /only use their own chats/)
-  assert.match(checkCall('guest', 'web:listDir', ['/'], mine)!, /only use their own chats/)
-  assert.match(checkCall('guest', 'chat:setMode', ['mine', 'bypassPermissions'], mine)!, /without asking/)
-  assert.equal(checkCall('guest', 'chat:setMode', ['mine', 'plan'], mine), null)
-  assert.match(checkCall('guest', 'chat:respond', ['mine', 'r', { behavior: 'allow', switchMode: 'auto' }], mine)!, /without asking/)
-  assert.match(checkCall('guest', 'sessions:update', ['mine', { cwd: '/etc' }], mine)!, /rename or pin/)
-  assert.equal(checkCall('guest', 'sessions:update', ['mine', { title: 'x' }], mine), null)
-  assert.match(checkCall('member', 'admin:anything', [], mine)!, /Only an admin/)
+  // what each role may call: every chat and project has an owner, and others only reach what's shared with them
+  const scope: Scope = {
+    chat: (id) => (id === 'mine' ? 'owner' : id === 'readme' ? 'view' : id === 'talk' ? 'chat' : null),
+    project: (id) => id === 'my-project'
+  }
+  assert.equal(checkCall('admin', 'consoleKey:save', ['k'], scope), null)
+  assert.match(checkCall('member', 'consoleKey:save', ['k'], scope)!, /Only an admin/)
+  assert.match(checkCall('member', 'settings:set', [{}], scope)!, /Only an admin/)
+  for (const role of ['admin', 'member', 'guest'] as const) {
+    assert.match(checkCall(role, 'chat:send', [{ sessionId: 'theirs' }], scope)!, /someone else/, `${role}: chats are private`)
+    assert.match(checkCall(role, 'sessions:history', ['theirs'], scope)!, /someone else/)
+    assert.equal(checkCall(role, 'sessions:history', ['readme'], scope), null, `${role}: a chat shared to read can be read`)
+    assert.match(checkCall(role, 'chat:send', [{ sessionId: 'readme' }], scope)!, /read only/)
+    assert.equal(checkCall(role, 'chat:send', [{ sessionId: 'talk' }], scope), null, `${role}: shared to chat in`)
+    assert.match(checkCall(role, 'sessions:delete', ['talk'], scope)!, /Only the person who started/)
+    assert.match(checkCall(role, 'chat:setMode', ['talk', 'plan'], scope)!, /Only the person who started/)
+  }
+  assert.equal(checkCall('member', 'chat:send', [{ sessionId: 'mine' }], scope), null)
+  assert.match(checkCall('member', 'projects:update', ['their-project', { name: 'x' }], scope)!, /That project belongs to someone else/)
+  assert.match(checkCall('member', 'sessions:create', ['/x', 'their-project'], scope)!, /That project belongs to someone else/)
+  assert.equal(checkCall('member', 'sessions:create', ['/x', 'my-project'], scope), null)
+  assert.match(checkCall('guest', 'projects:create', [{}], scope)!, /only use their own chats/)
+  assert.match(checkCall('guest', 'web:listDir', ['/'], scope)!, /only use their own chats/)
+  assert.match(checkCall('guest', 'chat:setMode', ['mine', 'bypassPermissions'], scope)!, /without asking/)
+  assert.equal(checkCall('guest', 'chat:setMode', ['mine', 'plan'], scope), null)
+  assert.match(checkCall('guest', 'chat:respond', ['mine', 'r', { behavior: 'allow', switchMode: 'auto' }], scope)!, /without asking/)
+  assert.match(checkCall('guest', 'sessions:update', ['mine', { cwd: '/etc' }], scope)!, /rename or pin/)
+  assert.equal(checkCall('guest', 'sessions:update', ['mine', { title: 'x' }], scope), null)
+  assert.match(checkCall('member', 'admin:anything', [], scope)!, /Only an admin/)
   assert.deepEqual(guestArgs('sessions:create', ['/etc', 'project-1']), [], 'guests start chats in the default folder, outside projects')
-  assert.deepEqual(filterResult('guest', 'sessions:list', [{ id: 'mine' }, { id: 'theirs' }], mine), [{ id: 'mine' }])
-  assert.deepEqual(filterResult('guest', 'search:chats', [{ sessionId: 'mine' }, { sessionId: 'theirs' }], mine), [{ sessionId: 'mine' }])
-  assert.deepEqual(filterResult('guest', 'projects:list', [{ id: 'p' }], mine), [])
-  assert.deepEqual(filterResult('member', 'sessions:list', [{ id: 'theirs' }], mine), [{ id: 'theirs' }])
-  assert.ok(guestMaySee('agent:event', { sessionId: 'mine' }, mine) && !guestMaySee('agent:event', { sessionId: 'theirs' }, mine))
-  assert.ok(!guestMaySee('remote:changed', {}, mine) && guestMaySee('web:notice', {}, mine))
+  const listed = [{ id: 'mine' }, { id: 'theirs' }, { id: 'readme' }]
+  for (const role of ['admin', 'member', 'guest'] as const) assert.deepEqual(filterResult(role, 'sessions:list', listed, scope), [{ id: 'mine' }, { id: 'readme' }], role)
+  assert.deepEqual(filterResult('member', 'search:chats', [{ sessionId: 'mine' }, { sessionId: 'theirs' }], scope), [{ sessionId: 'mine' }])
+  assert.deepEqual(filterResult('member', 'projects:list', [{ id: 'my-project' }, { id: 'p' }], scope), [{ id: 'my-project' }])
+  assert.deepEqual(filterResult('guest', 'projects:list', [{ id: 'my-project' }], scope), [])
+  assert.ok(maySee('agent:event', { type: 'text', sessionId: 'mine' }, scope, 'member') && !maySee('agent:event', { type: 'text', sessionId: 'theirs' }, scope, 'admin'))
+  assert.ok(maySee('agent:event', { type: 'meta', meta: { id: 'readme' } }, scope, 'member'), 'a shared chat’s updates reach whoever it’s shared with')
+  assert.ok(!maySee('agent:event', { type: 'global-memory', sessionId: 'talk' }, scope, 'member'), 'someone’s memory stays theirs')
+  assert.ok(!maySee('agent:event', { type: 'project', project: { id: 'p' } }, scope, 'admin'))
+  assert.ok(!maySee('remote:changed', {}, scope, 'guest') && maySee('remote:changed', {}, scope, 'member') && maySee('web:notice', {}, scope, 'guest'))
+  assert.ok(maySee('app:open-session', 'mine', scope, 'member') && !maySee('app:open-session', 'theirs', scope, 'admin'))
+
+  // sharing: with people at a level, and read-only links whose tokens are only kept as hashes
+  {
+    const wdir = mkdtempSync(join(tmpdir(), 'lc-shares-'))
+    const file = join(wdir, 'shares.json')
+    const w = new Workspaces(file)
+    w.share('c1', 'bob', 'view')
+    w.share('c1', 'cat', 'chat')
+    assert.equal(w.sharedLevel('c1', 'bob'), 'view')
+    assert.equal(w.sharedLevel('c1', 'dan'), undefined)
+    assert.equal(w.sharedLevel('__proto__', 'bob'), undefined)
+    assert.deepEqual(w.sharedWith('cat'), [{ chatId: 'c1', level: 'chat' }])
+    w.share('c1', 'bob', 'chat')
+    assert.equal(w.sharedLevel('c1', 'bob'), 'chat')
+    w.share('c1', 'bob', null)
+    assert.deepEqual(w.people('c1'), [{ userId: 'cat', level: 'chat' }])
+    const t0 = Date.UTC(2026, 10, 1)
+    const { token, link } = w.createLink('c1', 'ann', 7, t0)
+    assert.ok(token.length >= 32 && !JSON.stringify(w.links('c1', t0)).includes(token), 'the token itself isn’t kept')
+    assert.throws(() => w.createLink('c1', 'ann', 3, t0), /choices/)
+    assert.equal(w.openLink(token, t0 + 1000)?.chatId, 'c1')
+    assert.equal(w.openLink(token, t0 + 2000)?.link.views, 2)
+    assert.equal(w.openLink('made-up-token', t0), undefined)
+    assert.equal(w.openLink(token, t0 + 8 * 86_400_000), undefined, 'expired after 7 days')
+    const forever = w.createLink('c1', 'ann', 0, t0)
+    assert.equal(w.openLink(forever.token, t0 + 400 * 86_400_000)?.chatId, 'c1', 'until revoked')
+    assert.ok(w.revokeLink('c1', forever.link.id))
+    assert.equal(w.openLink(forever.token, t0), undefined, 'revoked')
+    assert.ok(!w.revokeLink('c1', link.id + 'x'))
+    for (let i = 0; i < 9; i++) w.createLink('c1', 'ann', 1, t0)
+    assert.throws(() => w.createLink('c1', 'ann', 1, t0), /10 links/)
+    // kept on disk; a deleted chat or removed account takes its shares along
+    w.setProjectOwner('p1', 'cat')
+    w.flush()
+    const again = new Workspaces(file)
+    assert.equal(again.sharedLevel('c1', 'cat'), 'chat')
+    assert.equal(again.projectOwner('p1'), 'cat')
+    again.forgetUser('cat', 'ann')
+    assert.equal(again.sharedLevel('c1', 'cat'), undefined)
+    assert.equal(again.projectOwner('p1'), 'ann')
+    again.forgetChat('c1')
+    assert.deepEqual(again.links('c1'), [])
+    again.flush()
+    rmSync(wdir, { recursive: true, force: true })
+  }
+
+  // a shared chat's page: Markdown without any way to run script
+  {
+    const out = markdownHtml('# Hi\n\nSome **bold** and `code` <script>alert(1)</script>\n\n- one\n- two\n\n```c\nint x = 1 < 2;\n```\n[ok](https://example.com) [bad](javascript:alert(1))')
+    assert.ok(out.includes('<h3>Hi</h3>') && out.includes('<b>bold</b>') && out.includes('<code>code</code>'), out)
+    assert.ok(!out.includes('<script>') && out.includes('&lt;script&gt;'), out)
+    assert.ok(out.includes('<ul><li>one</li><li>two</li></ul>') && out.includes('int x = 1 &lt; 2;'), out)
+    assert.ok(out.includes('href="https://example.com"') && !out.includes('href="javascript'), out)
+  }
 
   // the audit log: a chain of keyed hashes shows an edited or removed entry
   {
@@ -2123,7 +2196,7 @@ function serverMode() {
   assert.equal(back.args[0], undefined)
   assert.equal(back.args[1], 'id')
   assert.deepEqual(back.args[2], { b: 1 })
-  console.log('✓ server mode: 2FA codes, passwords, accounts, roles, invite and reset links, devices, approval, timeouts, usage and limits, audit log, passkeys, request limits, sessions, lockout, undefined over the wire')
+  console.log('✓ server mode: 2FA codes, passwords, accounts, roles, invite and reset links, devices, approval, timeouts, usage and limits, audit log, passkeys, request limits, private chats and sharing, sessions, lockout, undefined over the wire')
 }
 
 function streamingJson() {

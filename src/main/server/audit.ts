@@ -64,6 +64,10 @@ export const ACTIONS: Record<string, { label: string; cat: AuditCategory; bad?: 
   'rates.changed': { label: 'Changed cost rates', cat: 'admin' },
   'server.changed': { label: 'Changed a server setting', cat: 'server' },
   'chat.deleted': { label: 'Deleted a chat', cat: 'chat' },
+  'chat.shared': { label: 'Shared a chat', cat: 'chat' },
+  'chat.unshared': { label: 'Stopped sharing a chat', cat: 'chat' },
+  'link.created': { label: 'Made a read-only link', cat: 'chat' },
+  'link.revoked': { label: 'Revoked a read-only link', cat: 'chat' },
   'limit.reached': { label: 'Message refused: usage limit reached', cat: 'refused', bad: true },
   'call.refused': { label: 'Refused: not allowed for their role', cat: 'refused', bad: true },
   'rate.limited': { label: 'Slowed down: too many requests', cat: 'refused', bad: true }

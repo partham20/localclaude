@@ -124,10 +124,11 @@ export function when(t: number): string {
   return `${d.getUTCDate()} ${mon} ${d.getUTCFullYear()}, ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')} UTC`
 }
 
-/** "in 3 days", "in 5 hours", "2 days ago" */
+/** "in 3 days", "in 5 hours", "2 days ago", "just now" */
 export function relative(t: number, now = Date.now()): string {
   const diff = t - now
   const abs = Math.abs(diff)
+  if (diff <= 0 && abs < 60_000) return 'just now'
   const unit = abs >= 86_400_000 ? ['day', 86_400_000] : abs >= 3_600_000 ? ['hour', 3_600_000] : ['minute', 60_000]
   const n = Math.max(1, Math.round(abs / (unit[1] as number)))
   const s = `${n} ${unit[0]}${n === 1 ? '' : 's'}`
@@ -786,6 +787,161 @@ ${chain}
 ${activityTable(o.rows, true, now)}
 ${o.pages > 1 ? `<div class="pager">${o.page > 1 ? `<a href="${esc(qs(o.page - 1))}">Newer</a>` : '<span></span>'}<span class="muted">Page ${o.page} of ${o.pages}</span>${o.page < o.pages ? `<a href="${esc(qs(o.page + 1))}">Older</a>` : '<span></span>'}</div>` : ''}
 <p style="margin-top:24px"><a href="/account">Your account</a> · <a href="/">Back to LocalClaude</a></p>`,
+    true
+  )
+}
+
+// ---------------------------------------------------------------- sharing a chat
+export interface ShareRow {
+  userId: string
+  username: string
+  name: string
+  level: 'view' | 'chat'
+}
+
+export interface LinkRow {
+  id: string
+  createdAt: number
+  expiresAt?: number
+  views: number
+  lastViewedAt?: number
+}
+
+const LEVEL_LABEL = { view: 'Can read', chat: 'Can read and chat' } as const
+
+export function sharePage(o: {
+  chat: { id: string; title: string }
+  people: ShareRow[]
+  candidates: { id: string; username: string; name: string }[]
+  links: LinkRow[]
+  newLink?: string
+  notice?: string
+  error?: string
+  now?: number
+}): string {
+  const now = o.now ?? Date.now()
+  const action = `/chats/${encodeURIComponent(o.chat.id)}/share`
+  const levelSelect = (cur: string, label: string): string =>
+    `<select name="level" aria-label="${esc(label)}">${(['view', 'chat'] as const).map((l) => `<option value="${l}"${l === cur ? ' selected' : ''}>${LEVEL_LABEL[l]}</option>`).join('')}</select>`
+  const people = o.people.length
+    ? `<table class="people">${o.people
+        .map(
+          (p) => `<tr data-share="${esc(p.username)}"><td><b>${esc(p.name)}</b><br><small class="muted">${esc(p.username)}</small></td>
+<td><div class="row">
+<form method="post" action="${action}" class="row">${hidden('action', 'level')}${hidden('user', p.userId)}${levelSelect(p.level, 'Access for ' + p.username)}<button type="submit" class="secondary btn-sm">Save</button></form>
+<form method="post" action="${action}">${hidden('action', 'remove')}${hidden('user', p.userId)}<button type="submit" class="btn-danger btn-sm">Stop sharing</button></form>
+</div></td></tr>`
+        )
+        .join('')}</table>`
+    : '<p class="muted">Not shared with anyone yet.</p>'
+  const links = o.links.length
+    ? `<table class="links">${o.links
+        .map(
+          (l) => `<tr data-link="${esc(l.id)}"><td>Made ${relative(l.createdAt, now)} · ${l.expiresAt ? 'works until ' + esc(when(l.expiresAt)) : 'works until you revoke it'}<br><small class="muted">${l.views ? `Opened ${l.views} time${l.views === 1 ? '' : 's'}, last ${relative(l.lastViewedAt!, now)}` : 'Not opened yet'}</small></td>
+<td><form method="post" action="${action}">${hidden('action', 'revoke')}${hidden('link', l.id)}<button type="submit" class="btn-danger btn-sm">Revoke</button></form></td></tr>`
+        )
+        .join('')}</table>`
+    : ''
+  return page(
+    'Share',
+    `<h1>Share “${esc(o.chat.title || 'Untitled chat')}”</h1>
+<p>Chats are private: only you see this one unless you share it.</p>
+${notice(o.notice)}${err(o.error)}
+${o.newLink ? `<div class="ok" role="status">Here's the link. Copy it now: it isn't shown again.<input id="new-link" type="text" readonly value="${esc(o.newLink)}" aria-label="Read-only link"></div>` : ''}
+<h2>People</h2>
+<p>People with an account here. “Can read” shows them the chat; “Can read and chat” also lets them send messages in it, which run as yours.</p>
+${people}
+${
+  o.candidates.length
+    ? `<form method="post" action="${action}" class="row" style="margin-top:12px">${hidden('action', 'add')}<select name="user" aria-label="Person">${o.candidates
+        .map((c) => `<option value="${esc(c.id)}">${esc(c.name)} (${esc(c.username)})</option>`)
+        .join('')}</select>${levelSelect('view', 'Access')}<button type="submit" class="secondary btn-sm">Share</button></form>`
+    : '<p class="muted small">Everyone with an account here already has it.</p>'
+}
+<h2>Read-only link</h2>
+<p>Anyone with the link can read the chat, without signing in. They don't see attached files, images or artifacts, and they can't send anything.</p>
+${links}
+<form method="post" action="${action}" class="row" style="margin-top:12px">${hidden('action', 'link')}<select name="days" aria-label="How long the link works"><option value="1">Works for 1 day</option><option value="7" selected>Works for 7 days</option><option value="30">Works for 30 days</option><option value="0">Works until revoked</option></select><button type="submit" class="secondary btn-sm">Make a link</button></form>
+<p style="margin-top:24px"><a href="/">Back to LocalClaude</a></p>`,
+    true
+  )
+}
+
+/** A small, safe subset of Markdown for shared chats: code, headings, lists, bold, italics, links. */
+export function markdownHtml(md: string): string {
+  const inline = (t: string): string =>
+    esc(t)
+      .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
+      .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?:;]|$)/g, '$1<i>$2</i>')
+      .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)"]+)\)/g, '<a href="$2" rel="noopener noreferrer nofollow" target="_blank">$1</a>')
+  const out: string[] = []
+  const lines = md.replace(/\r\n?/g, '\n').split('\n')
+  let i = 0
+  let para: string[] = []
+  const flush = (): void => {
+    if (para.length) out.push(`<p>${para.map(inline).join('<br>')}</p>`)
+    para = []
+  }
+  while (i < lines.length) {
+    const line = lines[i]
+    const fence = /^```(\S*)/.exec(line)
+    if (fence) {
+      flush()
+      const code: string[] = []
+      i++
+      while (i < lines.length && !/^```/.test(lines[i])) code.push(lines[i++])
+      i++
+      out.push(`<pre><code>${esc(code.join('\n'))}</code></pre>`)
+      continue
+    }
+    const h = /^(#{1,4})\s+(.*)$/.exec(line)
+    if (h) {
+      flush()
+      out.push(`<h${h[1].length + 2}>${inline(h[2])}</h${h[1].length + 2}>`)
+      i++
+      continue
+    }
+    if (/^\s*([-*]|\d+\.)\s+/.test(line)) {
+      flush()
+      const ordered = /^\s*\d+\./.test(line)
+      const items: string[] = []
+      while (i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i])) items.push(lines[i++].replace(/^\s*([-*]|\d+\.)\s+/, ''))
+      out.push(`<${ordered ? 'ol' : 'ul'}>${items.map((x) => `<li>${inline(x)}</li>`).join('')}</${ordered ? 'ol' : 'ul'}>`)
+      continue
+    }
+    if (!line.trim()) flush()
+    else para.push(line)
+    i++
+  }
+  flush()
+  return out.join('\n')
+}
+
+export function sharedChatPage(o: { title: string; owner: string; updatedAt?: number; messages: { role: 'user' | 'assistant'; text: string; tools: string[] }[] }): string {
+  const body = o.messages
+    .map((m) =>
+      m.role === 'user'
+        ? `<div class="msg user">${markdownHtml(m.text)}</div>`
+        : `<div class="msg assistant">${m.tools.length ? `<div class="tools muted small">${m.tools.map(esc).join(' · ')}</div>` : ''}${markdownHtml(m.text)}</div>`
+    )
+    .join('\n')
+  return page(
+    o.title || 'Shared chat',
+    `<style>
+.msg{margin:14px 0;line-height:1.6}
+.msg.user{background:rgba(128,128,128,.1);border-radius:14px;padding:10px 14px;margin-left:15%}
+.msg.assistant{font-family:"Source Serif 4",Georgia,serif;font-size:16px}
+.msg pre{background:rgba(128,128,128,.12);padding:10px;border-radius:8px;overflow-x:auto;font-size:13px}
+.msg code{font:13px ui-monospace,monospace}
+.msg p{color:inherit;margin:0 0 10px}
+.tools{margin-bottom:6px;font-family:system-ui,sans-serif}
+@media (max-width:520px){.msg.user{margin-left:8%}}
+</style>
+<h1>${esc(o.title || 'Untitled chat')}</h1>
+<p class="small">Shared by ${esc(o.owner)}${o.updatedAt ? ` · last message ${esc(when(o.updatedAt))}` : ''} · read only</p>
+${body || '<p class="muted">This chat has no messages yet.</p>'}
+<p class="muted small" style="margin-top:24px">Files, images and artifacts in the chat aren't shown here.</p>`,
     true
   )
 }
