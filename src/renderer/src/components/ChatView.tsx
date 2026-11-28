@@ -316,11 +316,21 @@ export function ChatView(props: {
     }
     if ((!t && !attachments.length) || busy) return
     stick.current = true
+    const sent = attachments
     setText('')
     setAttachments([])
+    setSendError(null)
     if (taRef.current) taRef.current.style.height = 'auto'
-    await api.send({ sessionId: meta.id, text: t, attachments })
+    try {
+      await api.send({ sessionId: meta.id, text: t, attachments: sent })
+    } catch (e) {
+      // not sent (e.g. a usage limit in the browser version): give the message back and say why
+      setText((cur) => cur || t)
+      setAttachments((cur) => (cur.length ? cur : sent))
+      setSendError(e instanceof Error ? e.message : String(e))
+    }
   }
+  const [sendError, setSendError] = useState<string | null>(null)
 
   const addPaths = async (paths: string[]): Promise<void> => {
     const imgs = await api.readImages(paths)
@@ -769,6 +779,14 @@ export function ChatView(props: {
           {lightbox && <Lightbox sessionId={meta.id} images={lightbox.images} index={lightbox.index} onClose={() => setLightbox(null)} />}
 
           <div className="composer-wrap">
+            {sendError && (
+              <div className="send-error" role="alert">
+                <span>{sendError}</span>
+                <button className="icon-btn" onClick={() => setSendError(null)} aria-label="Dismiss">
+                  <Icon name="x" size={14} />
+                </button>
+              </div>
+            )}
             {!atBottom && (
               <button className="to-bottom" onClick={scrollToBottom} title="Scroll to bottom">
                 <Icon name="arrowDown" size={16} />

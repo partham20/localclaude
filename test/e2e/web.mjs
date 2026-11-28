@@ -4,7 +4,7 @@
 // (an invited member and guest, what each may do), sign-out, wrong-code lockout and sign-in again. Run with `npm run test:web` (after `npm run build`).
 import { spawn } from 'node:child_process'
 import { createHmac } from 'node:crypto'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -412,6 +412,51 @@ try {
     await page.waitForSelector('.side-new')
     await kim.c.close()
     await k2.close()
+  })
+
+  // ---- usage: counted per person, limits warn at 80% and stop at 100%, dashboard and CSV
+  await step('usage is counted per person; a limit warns, then stops messages', async () => {
+    const lee = await signUp(await invite('member'), 'lee')
+    await page.goto(BASE + '/admin/usage')
+    // each scripted reply is 12 + 6 tokens: one reply is 90% of a 20-token limit, two are over it
+    const id = (await call(lee.p, 'web:session')).value.user.id
+    await page.goto(BASE + '/admin/usage')
+    await page.fill(`form:has(input[name=scope][value="user:${id}"]) input[name=dailyTokens]`, '20')
+    await page.click(`form:has(input[name=scope][value="user:${id}"]) button:has-text("Save")`)
+    await page.waitForSelector('.ok:has-text("Limits saved for lee")')
+    const p = lee.p
+    await p.goto(BASE + '/')
+    await p.click('.side-new')
+    const say = async (text) => {
+      await p.waitForSelector('.composer-input')
+      await p.fill('.composer-input', text)
+      await p.press('.composer-input', 'Enter')
+    }
+    await say('first')
+    await p.waitForFunction(() => [...document.querySelectorAll('.turn')].some((t) => t.innerText.includes('Echo: first')) && !document.querySelector('.send.stop'))
+    await say('second')
+    await p.waitForSelector('text=/used 90% of today’s token limit/')
+    await p.waitForFunction(() => [...document.querySelectorAll('.turn')].some((t) => t.innerText.includes('Echo: second')) && !document.querySelector('.send.stop'))
+    const sid = (await call(p, 'sessions:list')).value[0].id
+    const r = await call(p, 'chat:send', { sessionId: sid, text: 'third', attachments: [] })
+    if (r.ok || !/reached today’s token limit/.test(r.error)) throw new Error('over the limit: ' + JSON.stringify(r))
+    // in the app: the message stays in the box and the reason shows above it
+    await say('third from the box')
+    await p.waitForSelector('.send-error:has-text("reached today’s token limit")')
+    if ((await p.inputValue('.composer-input')) !== 'third from the box') throw new Error('the unsent message was lost')
+    // their account page shows it
+    await p.goto(BASE + '/account')
+    await p.waitForSelector('.qbar:has-text("Tokens today"):has-text("36 of 20")')
+    // the dashboard and the CSV
+    await page.goto(BASE + '/admin/usage?days=7')
+    await page.waitForSelector('tr[data-row="lee"]:has-text("36")')
+    await page.waitForSelector('svg.chart rect.bar')
+    const download = page.waitForEvent('download')
+    await page.click('a:has-text("Download CSV")')
+    const csv = readFileSync(await (await download).path(), 'utf8')
+    const lines = csv.trim().split(/\r?\n/).filter((l) => l.includes(',lee,'))
+    if (lines.length !== 4 || !lines.some((l) => l.startsWith('20') && l.includes(',turn,lee,') && l.includes(',12,6,'))) throw new Error('CSV:\n' + csv)
+    await lee.c.close()
   })
 
   await step('on a phone-sized screen, Settings is a full-screen list, then one section with a back button', async () => {

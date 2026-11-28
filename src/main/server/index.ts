@@ -13,8 +13,9 @@ import { decodeWire, encodeWire } from '../../shared/wire'
 import { log } from '../log'
 import { cleanUsername, passwordProblem, publicUser, SETTING_CHOICES, usernameProblem, WebAuth, type WebUser } from './auth'
 import { ChatOwners } from './owners'
+import { dayStart, limitFromForm, monthStart, toCsv, UsageLog, type Quota } from './usage'
 import { describeAgent } from './devices'
-import { accountPage, adminDevicesPage, adminPage, invitePage, pendingPage, type DeviceRow, linkGonePage, loginPage, removeUserPage, setupPage, setupTotpPage, type AdminInviteRow } from './pages'
+import { accountPage, adminDevicesPage, adminPage, adminUsagePage, type QuotaForm, type UsageRow, invitePage, pendingPage, type DeviceRow, linkGonePage, loginPage, removeUserPage, setupPage, setupTotpPage, type AdminInviteRow } from './pages'
 import { checkCall, filterResult, GUEST_QUIET, guestArgs, guestMaySee, isUnattendedMode, ROLES, type Role } from './roles'
 import { newTotpSecret, otpauthUrl, verifyTotp } from './totp'
 
@@ -96,6 +97,13 @@ const MAX_UPLOAD = 512 * 1024 * 1024
 export class WebServer {
   readonly auth: WebAuth
   readonly owners: ChatOwners
+  readonly usage: UsageLog
+  /** who sent the last message in each chat, so its reply's tokens count for them */
+  private lastSender = new Map<string, { userId: string; deviceId?: string; engine: string; model: string }>()
+  /** the model each chat runs on, as its engine reports it */
+  private chatModel = new Map<string, string>()
+  /** quota warnings already shown today: user + limit + day */
+  private warned = new Set<string>()
   private clients = new Map<string, Client>()
   private picks = new Map<string, { resolve: (paths: string[] | null) => void; clientId?: string }>()
   private downloads = new Map<string, { path: string; name: string; expires: number }>()
@@ -108,6 +116,7 @@ export class WebServer {
   constructor(private o: WebServerOptions) {
     this.auth = new WebAuth(join(o.dataDir, 'web'), o.secret)
     this.owners = new ChatOwners(join(o.dataDir, 'web', 'owners.json'))
+    this.usage = new UsageLog(join(o.dataDir, 'web', 'usage.jsonl'))
     // a session that ends (sign-out, removed account, role change) loses its live updates at once
     this.auth.onSessionsEnded = (hashes) => {
       const ended = new Set(hashes)
@@ -129,6 +138,7 @@ export class WebServer {
 
   // ---------------------------------------------------------------- events to browsers
   broadcast(channel: string, payload: unknown): void {
+    if (channel === 'agent:event') this.track(payload as { type?: string; sessionId?: string; info?: { model?: string }; stats?: { costUsd?: number; inputTokens?: number; outputTokens?: number } })
     const data = `data: ${encodeWire({ ch: channel, payload })}\n\n`
     for (const c of this.clients.values()) {
       // guests only hear about their own chats
@@ -143,6 +153,56 @@ export class WebServer {
     const c = id ? this.clients.get(id) : undefined
     if (c) c.res.write(`data: ${encodeWire({ ch: channel, payload })}\n\n`)
     else this.broadcast(channel, payload)
+  }
+
+  /** Count a finished reply for whoever sent the message; remember each chat's model. */
+  private track(e: { type?: string; sessionId?: string; info?: { model?: string }; stats?: { costUsd?: number; inputTokens?: number; outputTokens?: number } }): void {
+    if (!e?.sessionId) return
+    if (e.type === 'init' && e.info?.model) this.chatModel.set(e.sessionId, e.info.model)
+    if (e.type !== 'turn-done' || !e.stats) return
+    const sender = this.lastSender.get(e.sessionId)
+    const userId = sender?.userId ?? this.owners.owner(e.sessionId)
+    if (!userId) return
+    const engine = sender?.engine ?? 'claude'
+    const inTok = Math.max(0, Number(e.stats.inputTokens) || 0)
+    const outTok = Math.max(0, Number(e.stats.outputTokens) || 0)
+    this.usage.add({
+      t: Date.now(),
+      kind: 'turn',
+      userId,
+      deviceId: sender?.deviceId,
+      chatId: e.sessionId,
+      engine,
+      model: this.chatModel.get(e.sessionId) || sender?.model || 'default',
+      in: inTok,
+      out: outTok,
+      cost: this.usage.cost(engine, Math.max(0, Number(e.stats.costUsd) || 0), inTok, outTok)
+    })
+  }
+
+  /** Before a message is sent: refuse it over a limit, warn once a day near one, and count it. */
+  private async beforeSend(user: WebUser, deviceId: string, args: unknown[]): Promise<string | null> {
+    const chatId = (args[0] as { sessionId?: string } | undefined)?.sessionId
+    if (typeof chatId !== 'string') return null
+    const q = this.usage.check(user.id, user.role)
+    if (q.state === 'blocked') {
+      log('info', `web: ${user.username} reached ${q.what}`)
+      return `You've reached ${q.what}. Ask an admin to raise it, or try again ${q.what.includes('month') ? 'next month (months start on the 1st, UTC)' : 'tomorrow (days start at midnight UTC)'}.`
+    }
+    if (q.state === 'warn') {
+      const key = `${user.id}|${q.what}|${dayStart(Date.now())}`
+      if (!this.warned.has(key)) {
+        this.warned.add(key)
+        this.toCaller('web:notice', { text: `You've used ${Math.floor(q.pct * 100)}% of ${q.what}.`, link: { href: '/account', label: 'See usage' } })
+      }
+    }
+    const metas = (await this.o.handlers.get('sessions:list')?.()) as { id: string; engine?: string; model?: string }[] | undefined
+    const meta = metas?.find((m) => m.id === chatId)
+    const engine = meta?.engine || 'claude'
+    const model = this.chatModel.get(chatId) || meta?.model || 'default'
+    this.lastSender.set(chatId, { userId: user.id, deviceId, engine, model })
+    this.usage.add({ t: Date.now(), kind: 'message', userId: user.id, deviceId, chatId, engine, model, in: 0, out: 0, cost: 0 })
+    return null
   }
 
   /** To admins' open pages only. */
@@ -414,7 +474,7 @@ export class WebServer {
     if (path.startsWith('/api/')) {
       if (method === 'POST' && (req.headers['x-localclaude'] !== '1' || !this.sameOrigin(req))) return send(res, 403, 'text/plain', 'Forbidden')
       if (path === '/api/events' && method === 'GET') return this.events(req, res, user, signed.hash, deviceId)
-      if (path === '/api/invoke' && method === 'POST') return this.invoke(req, res, user)
+      if (path === '/api/invoke' && method === 'POST') return this.invoke(req, res, user, deviceId)
       if (path === '/api/upload' && method === 'POST') return this.upload(req, res, url)
       if (path.startsWith('/api/download/') && method === 'GET') return this.download(res, path.slice('/api/download/'.length))
       return send(res, 404, 'text/plain', 'Not found')
@@ -425,7 +485,13 @@ export class WebServer {
   }
 
   private accountHtml(user: WebUser, currentDevice: string, notice?: string, error?: string): string {
-    return accountPage({ user, devices: this.deviceRows(user.id, currentDevice), notice, error })
+    const now = Date.now()
+    const usage = {
+      today: this.usage.totals(this.usage.since(dayStart(now), user.id)),
+      month: this.usage.totals(this.usage.since(monthStart(now), user.id)),
+      bars: this.usage.progress(user.id, user.role, now)
+    }
+    return accountPage({ user, devices: this.deviceRows(user.id, currentDevice), usage, notice, error })
   }
 
   /** Devices for a list: one person's, or everyone's (with whose they are). */
@@ -486,11 +552,82 @@ export class WebServer {
     return adminDevicesPage({ devices: this.deviceRows(undefined, currentDevice), rules: { ...this.auth.settings, choices: SETTING_CHOICES }, ...extra })
   }
 
+  private usageHtml(days: number, extra: { notice?: string; error?: string } = {}): string {
+    const now = Date.now()
+    const from = dayStart(now) - (days - 1) * 86_400_000
+    const events = this.usage.since(from)
+    const users = this.auth.listUsers()
+    const devices = new Map(this.auth.listDevices().map((d) => [d.id, d]))
+    const byDay = this.usage.groupBy(events, (e) => String(dayStart(e.t)))
+    const chart = Array.from({ length: days }, (_, i) => {
+      const day = from + i * 86_400_000
+      const t = byDay.get(String(day))
+      return { day, tokens: t ? t.in + t.out : 0, cost: t?.cost ?? 0, messages: t?.messages ?? 0 }
+    })
+    const byUser = this.usage.groupBy(events, (e) => e.userId)
+    const people = users
+      .map((u) => {
+        const own = this.usage.settings.users[u.id]
+        const quota: QuotaForm = { scope: 'user:' + u.id, label: u.name, quota: own ?? this.usage.quotaFor(u.id, u.role), inherited: !own }
+        return { key: u.username, label: u.name, detail: `${u.username} · ${u.role}`, totals: byUser.get(u.id) ?? this.usage.totals([]), bars: this.usage.progress(u.id, u.role, now), quota }
+      })
+      .sort((a, b) => b.totals.in + b.totals.out - (a.totals.in + a.totals.out) || b.totals.messages - a.totals.messages)
+    const deviceRows: UsageRow[] = [...this.usage.groupBy(events, (e) => e.deviceId ?? '')]
+      .map(([id, t]) => {
+        const d = devices.get(id)
+        return { key: id || 'none', label: d ? this.auth.deviceName(d) : id ? 'A forgotten device' : 'Unknown device', detail: d ? (this.auth.getUser(d.userId)?.username ?? '') : undefined, totals: t }
+      })
+      .sort((a, b) => b.totals.in + b.totals.out - (a.totals.in + a.totals.out))
+    const engineLabel: Record<string, string> = { claude: 'Claude Code', deepseek: 'DeepSeek', opencode: 'OpenCode' }
+    const models: UsageRow[] = [...this.usage.groupBy(events, (e) => `${e.engine}\u0000${e.model}`)]
+      .map(([k, t]) => {
+        const [engine, model] = k.split('\u0000')
+        return { key: k, label: model, detail: engineLabel[engine] ?? engine, totals: t }
+      })
+      .sort((a, b) => b.totals.in + b.totals.out - (a.totals.in + a.totals.out))
+    const roleQuotas: QuotaForm[] = (['member', 'guest', 'admin'] as const).map((r) => ({ scope: 'role:' + r, label: `Every ${r} (default)`, quota: this.usage.settings.roles[r] ?? {} }))
+    const rates = (['deepseek', 'opencode'] as const).map((e) => ({ engine: e, label: engineLabel[e], in: this.usage.settings.rates[e]?.in ?? 0, out: this.usage.settings.rates[e]?.out ?? 0 }))
+    return adminUsagePage({
+      days,
+      pendingDevices: this.auth.listDevices().filter((d) => d.status === 'pending').length,
+      totals: {
+        today: this.usage.totals(this.usage.since(dayStart(now))),
+        week: this.usage.totals(this.usage.since(dayStart(now) - 6 * 86_400_000)),
+        range: this.usage.totals(events)
+      },
+      chart,
+      people,
+      devices: deviceRows,
+      models,
+      roleQuotas,
+      rates,
+      ...extra
+    })
+  }
+
   private async admin(req: IncomingMessage, res: ServerResponse, url: URL, user: WebUser, currentDevice: string, sessionHash: string): Promise<void> {
     const path = url.pathname
     if (req.method === 'GET') {
       if (path === '/admin') return html(res, 200, this.adminHtml(user))
       if (path === '/admin/devices') return html(res, 200, this.devicesHtml(user, currentDevice))
+      const days = [7, 30, 90].includes(Number(url.searchParams.get('days'))) ? Number(url.searchParams.get('days')) : 30
+      if (path === '/admin/usage') return html(res, 200, this.usageHtml(days))
+      if (path === '/admin/usage.csv') {
+        const devices = new Map(this.auth.listDevices().map((d) => [d.id, d]))
+        const csv = toCsv(this.usage.since(dayStart(Date.now()) - (days - 1) * 86_400_000), {
+          user: (id) => this.auth.getUser(id)?.username ?? 'removed',
+          device: (id) => {
+            const d = id ? devices.get(id) : undefined
+            return d ? this.auth.deviceName(d) : ''
+          }
+        })
+        res.writeHead(200, {
+          'content-type': 'text/csv; charset=utf-8',
+          'content-disposition': `attachment; filename="localclaude-usage-${new Date().toISOString().slice(0, 10)}-${days}d.csv"`,
+          'cache-control': 'no-store'
+        })
+        return void res.end(csv)
+      }
       if (path === '/admin/remove') {
         const u = this.auth.getUser(url.searchParams.get('id') ?? '')
         return u ? html(res, 200, removeUserPage(u)) : redirect(res, '/admin')
@@ -563,6 +700,31 @@ export class WebServer {
       log('info', `web: ${user.username} signed out everyone else (${n} sessions)`)
       return html(res, 200, this.devicesHtml(user, currentDevice, { notice: `Signed out ${n} other session${n === 1 ? '' : 's'}.` }))
     }
+    if (path === '/admin/usage/quota') {
+      const scope = f.scope ?? ''
+      const q: Quota = { dailyTokens: limitFromForm(f.dailyTokens), dailyCost: limitFromForm(f.dailyCost), monthlyCost: limitFromForm(f.monthlyCost) }
+      for (const k of Object.keys(q) as (keyof Quota)[]) if (q[k] === undefined) delete q[k]
+      const role = /^role:(admin|member|guest)$/.exec(scope)?.[1] as Role | undefined
+      const target = scope.startsWith('user:') ? this.auth.getUser(scope.slice(5)) : undefined
+      if (role) this.usage.settings.roles[role] = q
+      else if (target) {
+        if (f.inherit === '1') delete this.usage.settings.users[target.id]
+        else this.usage.settings.users[target.id] = q
+      } else return html(res, 400, this.usageHtml(30, { error: 'Unknown limit' }))
+      this.usage.saveSettings()
+      const who = role ? `every ${role}` : target!.username
+      log('info', `web: ${user.username} set limits for ${who}: ${JSON.stringify(f.inherit === '1' ? 'role default' : q)}`)
+      return html(res, 200, this.usageHtml(30, { notice: `Limits saved for ${who}.` }))
+    }
+    if (path === '/admin/usage/rates') {
+      for (const e of ['deepseek', 'opencode']) {
+        const r = { in: limitFromForm(f[`${e}_in`]) ?? 0, out: limitFromForm(f[`${e}_out`]) ?? 0 }
+        if (r.in || r.out) this.usage.settings.rates[e] = r
+        else delete this.usage.settings.rates[e]
+      }
+      this.usage.saveSettings()
+      return html(res, 200, this.usageHtml(30, { notice: 'Rates saved. They apply to replies from now on.' }))
+    }
     if (path === '/admin/invite/revoke') {
       this.auth.revokeInvite(f.id ?? '')
       return html(res, 200, this.adminHtml(user, { notice: 'Link revoked. It no longer works.' }))
@@ -607,7 +769,10 @@ export class WebServer {
           break
         case 'remove':
           problem = this.auth.deleteUser(user.id, target.id)
-          if (!problem) this.owners.forgetUser(target.id)
+          if (!problem) {
+            this.owners.forgetUser(target.id)
+            this.usage.forgetUser(target.id)
+          }
           done = `${target.username} was removed.`
           break
         default:
@@ -792,7 +957,7 @@ export class WebServer {
     })
   }
 
-  private async invoke(req: IncomingMessage, res: ServerResponse, user: WebUser): Promise<void> {
+  private async invoke(req: IncomingMessage, res: ServerResponse, user: WebUser, deviceId: string): Promise<void> {
     const body = await readBody(req, 64 * 1024 * 1024)
     let ch = ''
     let args: unknown[] = []
@@ -815,6 +980,10 @@ export class WebServer {
     if (user.role === 'guest') args = guestArgs(ch, args)
     const clientId = typeof req.headers['x-localclaude-client'] === 'string' ? req.headers['x-localclaude-client'] : undefined
     const call: CallContext = { clientId, downloads: [], user }
+    if (ch === 'chat:send') {
+      const over = await ctx.run(call, () => this.beforeSend(user, deviceId, args))
+      if (over) return json(res, 200, { ok: false, error: over })
+    }
     let out: { ok: boolean; value?: unknown; error?: string }
     try {
       let value = await ctx.run(call, () => fn(...args))

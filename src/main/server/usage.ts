@@ -1,0 +1,207 @@
+// Usage in the browser version: who sent how many messages, how many tokens the replies took, an
+// estimated cost, and on which engine and model, per person and per device. Kept as one JSON line per
+// event in the server's data folder (web/usage.jsonl); quotas are checked against it before a message
+// is sent.
+import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import type { Role } from './roles'
+
+export interface UsageEvent {
+  /** when */
+  t: number
+  /** message: someone sent a message; turn: a reply finished (with its tokens and cost) */
+  kind: 'message' | 'turn'
+  userId: string
+  deviceId?: string
+  chatId: string
+  engine: string
+  model: string
+  in: number
+  out: number
+  /** US dollars, estimated */
+  cost: number
+}
+
+/** Limits for one person (or a role's default). Unset = no limit. */
+export interface Quota {
+  dailyTokens?: number
+  dailyCost?: number
+  monthlyCost?: number
+}
+
+export interface UsageSettings {
+  /** per role: everyone with that role gets these unless they have their own */
+  roles: Partial<Record<Role, Quota>>
+  /** per user id: replaces the role's limits */
+  users: Record<string, Quota>
+  /** USD per million tokens, for engines that don't report a cost (DeepSeek, OpenCode) */
+  rates: Record<string, { in: number; out: number }>
+}
+
+export interface Totals {
+  messages: number
+  turns: number
+  in: number
+  out: number
+  cost: number
+}
+
+export const emptyTotals = (): Totals => ({ messages: 0, turns: 0, in: 0, out: 0, cost: 0 })
+
+const KEEP_MS = 400 * 86_400_000
+const DAY = 86_400_000
+
+/** Midnight UTC of the day `t` is in (days and months are counted in UTC on the server). */
+export const dayStart = (t: number): number => Math.floor(t / DAY) * DAY
+export const monthStart = (t: number): number => {
+  const d = new Date(t)
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1)
+}
+
+export type QuotaCheck =
+  | { state: 'ok' }
+  | { state: 'warn'; what: string; pct: number }
+  | { state: 'blocked'; what: string }
+
+export class UsageLog {
+  private events: UsageEvent[] = []
+  private settingsFile: string
+  settings: UsageSettings = { roles: {}, users: {}, rates: {} }
+
+  constructor(private file: string) {
+    this.settingsFile = file.replace(/\.jsonl$/, '') + '-settings.json'
+    if (existsSync(this.settingsFile)) {
+      try {
+        this.settings = { roles: {}, users: {}, rates: {}, ...JSON.parse(readFileSync(this.settingsFile, 'utf8')) }
+      } catch {
+        /* defaults */
+      }
+    }
+    if (existsSync(file)) {
+      const cutoff = Date.now() - KEEP_MS
+      for (const line of readFileSync(file, 'utf8').split('\n')) {
+        if (!line) continue
+        try {
+          const e = JSON.parse(line) as UsageEvent
+          if (e.t >= cutoff) this.events.push(e)
+        } catch {
+          /* a line cut off by a crash */
+        }
+      }
+      // drop what's too old from the file too, now and then
+      if (this.events.length && this.events[0].t > cutoff && readFileSync(file, 'utf8').split('\n').length > this.events.length * 1.2 + 100) this.rewrite()
+    }
+  }
+
+  private rewrite(): void {
+    const tmp = this.file + '.tmp'
+    writeFileSync(tmp, this.events.map((e) => JSON.stringify(e)).join('\n') + (this.events.length ? '\n' : ''), { mode: 0o600 })
+    renameSync(tmp, this.file)
+  }
+
+  saveSettings(): void {
+    const tmp = this.settingsFile + '.tmp'
+    writeFileSync(tmp, JSON.stringify(this.settings, null, 2), { mode: 0o600 })
+    renameSync(tmp, this.settingsFile)
+  }
+
+  add(e: UsageEvent): void {
+    this.events.push(e)
+    appendFileSync(this.file, JSON.stringify(e) + '\n', { mode: 0o600 })
+  }
+
+  /** The estimated cost of a reply: what the engine reported, or the admin's rate for it. */
+  cost(engine: string, reported: number, inTok: number, outTok: number): number {
+    if (reported > 0) return reported
+    const r = this.settings.rates[engine]
+    return r ? (inTok * r.in + outTok * r.out) / 1e6 : 0
+  }
+
+  /** Events since `from` (optionally only one person's). */
+  since(from: number, userId?: string): UsageEvent[] {
+    return this.events.filter((e) => e.t >= from && (!userId || e.userId === userId))
+  }
+
+  totals(events: UsageEvent[]): Totals {
+    const t = emptyTotals()
+    for (const e of events) add(t, e)
+    return t
+  }
+
+  /** Totals per key (user, device, engine/model, day). */
+  groupBy(events: UsageEvent[], key: (e: UsageEvent) => string): Map<string, Totals> {
+    const out = new Map<string, Totals>()
+    for (const e of events) {
+      const k = key(e)
+      let t = out.get(k)
+      if (!t) out.set(k, (t = emptyTotals()))
+      add(t, e)
+    }
+    return out
+  }
+
+  /** The limits that apply to someone: their own, else their role's. */
+  quotaFor(userId: string, role: Role): Quota {
+    return this.settings.users[userId] ?? this.settings.roles[role] ?? {}
+  }
+
+  /** Before a message: over a limit (blocked), close to one (warn at 80%), or fine. */
+  check(userId: string, role: Role, now = Date.now()): QuotaCheck {
+    const q = this.quotaFor(userId, role)
+    const today = this.totals(this.since(dayStart(now), userId))
+    const month = q.monthlyCost ? this.totals(this.since(monthStart(now), userId)) : emptyTotals()
+    const checks: [string, number, number | undefined][] = [
+      ['today’s token limit', today.in + today.out, q.dailyTokens],
+      ['today’s spending limit', today.cost, q.dailyCost],
+      ['this month’s spending limit', month.cost, q.monthlyCost]
+    ]
+    let warn: QuotaCheck = { state: 'ok' }
+    for (const [what, used, limit] of checks) {
+      if (!limit || limit <= 0) continue
+      const pct = used / limit
+      if (pct >= 1) return { state: 'blocked', what }
+      if (pct >= 0.8 && (warn.state !== 'warn' || pct > warn.pct)) warn = { state: 'warn', what, pct }
+    }
+    return warn
+  }
+
+  /** How much of each limit someone has used (for their account page and the dashboard). */
+  progress(userId: string, role: Role, now = Date.now()): { label: string; used: number; limit: number; unit: 'tokens' | 'usd' }[] {
+    const q = this.quotaFor(userId, role)
+    const today = this.totals(this.since(dayStart(now), userId))
+    const out: { label: string; used: number; limit: number; unit: 'tokens' | 'usd' }[] = []
+    if (q.dailyTokens) out.push({ label: 'Tokens today', used: today.in + today.out, limit: q.dailyTokens, unit: 'tokens' })
+    if (q.dailyCost) out.push({ label: 'Spent today', used: today.cost, limit: q.dailyCost, unit: 'usd' })
+    if (q.monthlyCost) out.push({ label: 'Spent this month', used: this.totals(this.since(monthStart(now), userId)).cost, limit: q.monthlyCost, unit: 'usd' })
+    return out
+  }
+
+  forgetUser(userId: string): void {
+    delete this.settings.users[userId]
+    this.saveSettings()
+  }
+}
+
+function add(t: Totals, e: UsageEvent): void {
+  if (e.kind === 'message') t.messages++
+  else {
+    t.turns++
+    t.in += e.in
+    t.out += e.out
+    t.cost += e.cost
+  }
+}
+
+/** A number from a form field: blank or 0 means no limit. */
+export function limitFromForm(v: string | undefined): number | undefined {
+  const n = Number(String(v ?? '').replace(/[,\s$]/g, ''))
+  return Number.isFinite(n) && n > 0 ? n : undefined
+}
+
+/** One row per event, for a spreadsheet. */
+export function toCsv(events: UsageEvent[], names: { user: (id: string) => string; device: (id?: string) => string }): string {
+  const q = (s: string): string => (/[",\n\r]/.test(s) || /^[=+\-@\t]/.test(s) ? '"' + (/^[=+\-@\t]/.test(s) ? "'" : '') + s.replace(/"/g, '""') + '"' : s)
+  const rows = ['time_utc,kind,user,device,chat,engine,model,input_tokens,output_tokens,estimated_cost_usd']
+  for (const e of events)
+    rows.push([new Date(e.t).toISOString(), e.kind, q(names.user(e.userId)), q(names.device(e.deviceId)), q(e.chatId), q(e.engine), q(e.model), e.in, e.out, e.cost.toFixed(6)].join(','))
+  return rows.join('\r\n') + '\r\n'
+}

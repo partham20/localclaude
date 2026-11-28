@@ -35,6 +35,7 @@ import { WebAuth, checkPassword, hashPassword, passwordProblem, usernameProblem 
 import { checkCall, filterResult, guestArgs, guestMaySee } from '../src/main/server/roles'
 import { ChatOwners } from '../src/main/server/owners'
 import { describeAgent } from '../src/main/server/devices'
+import { UsageLog, dayStart, limitFromForm, toCsv, type UsageEvent } from '../src/main/server/usage'
 import { decodeWire, encodeWire } from '../src/shared/wire'
 import { projectDirName, transcriptExists } from '../src/main/transcripts'
 import { mapUsage } from '../src/main/usage'
@@ -1874,6 +1875,47 @@ function serverMode() {
   assert.equal(describeAgent('Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0').label, 'Firefox on Linux')
   assert.equal(describeAgent('').label, 'Unknown browser')
 
+  // usage: per person, device and model; limits with a warning at 80%; CSV
+  {
+    const udir = mkdtempSync(join(tmpdir(), 'lc-usage-'))
+    const log = new UsageLog(join(udir, 'usage.jsonl'))
+    const now = Date.UTC(2026, 10, 28, 12)
+    const ev = (o: Partial<UsageEvent>): UsageEvent => ({ t: now, kind: 'turn', userId: 'u1', deviceId: 'd1', chatId: 'c1', engine: 'claude', model: 'opus', in: 0, out: 0, cost: 0, ...o })
+    log.add(ev({ kind: 'message' }))
+    log.add(ev({ in: 600, out: 200, cost: 0.5 }))
+    log.add(ev({ userId: 'u2', deviceId: 'd2', engine: 'deepseek', model: 'v4', in: 1000, out: 0 }))
+    log.add(ev({ t: now - 40 * 86_400_000, in: 5, out: 5, cost: 9 }))
+    const again = new UsageLog(join(udir, 'usage.jsonl'))
+    assert.deepEqual(again.totals(again.since(dayStart(now), 'u1')), { messages: 1, turns: 1, in: 600, out: 200, cost: 0.5 }, 'kept on disk')
+    assert.equal(again.groupBy(again.since(dayStart(now)), (e) => e.deviceId!).get('d2')!.in, 1000)
+    // a cost for engines that don't report one
+    assert.equal(log.cost('deepseek', 0, 1_000_000, 500_000), 0)
+    log.settings.rates.deepseek = { in: 0.5, out: 2 }
+    assert.equal(log.cost('deepseek', 0, 1_000_000, 500_000), 1.5)
+    assert.equal(log.cost('claude', 0.25, 1_000_000, 0), 0.25, 'a reported cost wins')
+    // limits: role defaults, a person's own, warn at 80%, refuse at 100%
+    assert.deepEqual(log.check('u1', 'member', now), { state: 'ok' })
+    log.settings.roles.member = { dailyTokens: 1000 }
+    assert.equal(log.check('u1', 'member', now).state, 'warn', '800 of 1000 tokens is 80%')
+    assert.equal(log.check('u1', 'admin', now).state, 'ok', "another role's limits don't apply")
+    log.settings.users.u1 = { dailyTokens: 800 }
+    assert.deepEqual(log.check('u1', 'member', now), { state: 'blocked', what: 'today’s token limit' })
+    assert.equal(log.check('u1', 'member', now + 86_400_000).state, 'ok', 'a new day starts again')
+    log.settings.users.u1 = { monthlyCost: 0.6 }
+    assert.equal(log.check('u1', 'member', now).state, 'warn')
+    assert.deepEqual(log.progress('u1', 'member', now), [{ label: 'Spent this month', used: 0.5, limit: 0.6, unit: 'usd' }])
+    assert.equal(limitFromForm(''), undefined)
+    assert.equal(limitFromForm('0'), undefined)
+    assert.equal(limitFromForm('$1,000'), 1000)
+    log.saveSettings()
+    assert.equal(new UsageLog(join(udir, 'usage.jsonl')).settings.users.u1.monthlyCost, 0.6)
+    // CSV: one row per event; values that a spreadsheet would run as formulas are quoted
+    const csv = toCsv([ev({ in: 1, out: 2, cost: 0.1 })], { user: () => '=HYPERLINK("x")', device: () => 'Chrome, laptop' })
+    assert.match(csv, /^time_utc,kind,user,device,chat,engine,model,input_tokens,output_tokens,estimated_cost_usd\r\n/)
+    assert.ok(csv.includes(`"'=HYPERLINK(""x"")","Chrome, laptop",c1,claude,opus,1,2,0.100000`), csv)
+    rmSync(udir, { recursive: true, force: true })
+  }
+
   // what each role may call
   const mine = (id: string): boolean => id === 'mine'
   assert.equal(checkCall('admin', 'consoleKey:save', ['k'], mine), null)
@@ -1918,7 +1960,7 @@ function serverMode() {
   assert.equal(back.args[0], undefined)
   assert.equal(back.args[1], 'id')
   assert.deepEqual(back.args[2], { b: 1 })
-  console.log('✓ server mode: 2FA codes, passwords, accounts, roles, invite and reset links, devices, approval, timeouts, sessions, lockout, undefined over the wire')
+  console.log('✓ server mode: 2FA codes, passwords, accounts, roles, invite and reset links, devices, approval, timeouts, usage and limits, sessions, lockout, undefined over the wire')
 }
 
 function streamingJson() {
