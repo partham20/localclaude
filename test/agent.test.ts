@@ -30,13 +30,16 @@ import { VaultSync, appFolder, detectVaults, obsidianUri } from '../src/main/obs
 import { contextMenuTemplate } from '../src/main/contextMenu'
 import { notificationFor } from '../src/main/notify'
 import { cleanTitle } from '../src/main/titles'
-import { base32Decode, base32Encode, totpAt, verifyTotp } from '../src/main/server/totp'
+import { base32Decode, base32Encode, newTotpSecret, totpAt, verifyTotp } from '../src/main/server/totp'
 import { WebAuth, checkPassword, hashPassword, passwordProblem, usernameProblem } from '../src/main/server/auth'
 import { checkCall, filterResult, guestArgs, guestMaySee } from '../src/main/server/roles'
 import { ChatOwners } from '../src/main/server/owners'
 import { describeAgent } from '../src/main/server/devices'
 import { UsageLog, dayStart, limitFromForm, toCsv, type UsageEvent } from '../src/main/server/usage'
 import { AuditLog, auditCsv, describeCall } from '../src/main/server/audit'
+import { cborDecode, coseToJwk, rpIdFor, verifyAssertion, verifyRegistration } from '../src/main/server/webauthn'
+import { RateLimiter } from '../src/main/server/ratelimit'
+import { generateKeyPairSync, randomBytes, sign as cryptoSign, type KeyObject } from 'node:crypto'
 import { decodeWire, encodeWire } from '../src/shared/wire'
 import { projectDirName, transcriptExists } from '../src/main/transcripts'
 import { mapUsage } from '../src/main/usage'
@@ -2001,6 +2004,106 @@ function serverMode() {
     rmSync(adir, { recursive: true, force: true })
   }
 
+  // passkeys: a made-up authenticator signs as a browser's would
+  {
+    const cbor = (v: unknown): Buffer => {
+      const head = (major: number, n: number): Buffer =>
+        n < 24 ? Buffer.from([(major << 5) | n]) : n < 256 ? Buffer.from([(major << 5) | 24, n]) : n < 65536 ? Buffer.from([(major << 5) | 25, n >> 8, n & 255]) : Buffer.concat([Buffer.from([(major << 5) | 26]), Buffer.from([n >>> 24, (n >> 16) & 255, (n >> 8) & 255, n & 255])])
+      if (typeof v === 'number') return v >= 0 ? head(0, v) : head(1, -1 - v)
+      if (typeof v === 'string') return Buffer.concat([head(3, Buffer.byteLength(v)), Buffer.from(v)])
+      if (Buffer.isBuffer(v)) return Buffer.concat([head(2, v.length), v])
+      if (v instanceof Map) return Buffer.concat([head(5, v.size), ...[...v].flatMap(([k, x]) => [cbor(k), cbor(x)])])
+      throw new Error('cbor: ' + typeof v)
+    }
+    assert.deepEqual(cborDecode(cbor(new Map<unknown, unknown>([[1, 2], [-7, 'x'], ['b', Buffer.from([1, 2, 3])]]))), new Map<unknown, unknown>([[1, 2], [-7, 'x'], ['b', Buffer.from([1, 2, 3])]]))
+    assert.throws(() => cborDecode(Buffer.from([0x5f])), /indefinite/)
+    assert.throws(() => cborDecode(Buffer.from([0x45, 1])), /ends early/)
+    const ORIGIN = 'https://lc.example.com'
+    const RP = rpIdFor('lc.example.com:443')
+    assert.equal(RP, 'lc.example.com')
+    assert.equal(rpIdFor('localhost:8787'), 'localhost')
+    const sha = (b: Buffer | string): Buffer => createHash('sha256').update(b).digest()
+    const b64 = (b: Buffer | string): string => Buffer.from(b).toString('base64url')
+    const authData = (o: { flags?: number; count?: number; cred?: { id: Buffer; cose: Buffer }; rp?: string }): Buffer => {
+      const count = Buffer.alloc(4)
+      count.writeUInt32BE(o.count ?? 0)
+      const parts = [sha(o.rp ?? RP), Buffer.from([(o.flags ?? 0x05) | (o.cred ? 0x40 : 0)]), count]
+      if (o.cred) {
+        const len = Buffer.alloc(2)
+        len.writeUInt16BE(o.cred.id.length)
+        parts.push(Buffer.alloc(16), len, o.cred.id, o.cred.cose)
+      }
+      return Buffer.concat(parts)
+    }
+    const coseOf = (pub: KeyObject): Buffer => {
+      const j = pub.export({ format: 'jwk' }) as { kty: string; crv?: string; x?: string; y?: string; n?: string; e?: string }
+      const d = (v?: string): Buffer => Buffer.from(v!, 'base64url')
+      if (j.kty === 'EC') return cbor(new Map<number, unknown>([[1, 2], [3, -7], [-1, 1], [-2, d(j.x)], [-3, d(j.y)]]))
+      if (j.kty === 'OKP') return cbor(new Map<number, unknown>([[1, 1], [3, -8], [-1, 6], [-2, d(j.x)]]))
+      return cbor(new Map<number, unknown>([[1, 3], [3, -257], [-1, d(j.n)], [-2, d(j.e)]]))
+    }
+    for (const [kind, opts] of [['ec', { namedCurve: 'P-256' }], ['ed25519', {}], ['rsa', { modulusLength: 2048 }]] as const) {
+      const { publicKey, privateKey } = generateKeyPairSync(kind as 'ec', opts as { namedCurve: string })
+      const credId = randomBytes(16)
+      const regClient = Buffer.from(JSON.stringify({ type: 'webauthn.create', challenge: 'reg-challenge', origin: ORIGIN }))
+      const att = (ad: Buffer): string => b64(cbor(new Map<string, unknown>([['fmt', 'none'], ['attStmt', new Map()], ['authData', ad]])))
+      const reg = { clientDataJSON: b64(regClient), attestationObject: att(authData({ cred: { id: credId, cose: coseOf(publicKey) } })), challenge: 'reg-challenge', origin: ORIGIN, rpId: RP }
+      const k = verifyRegistration(reg)
+      assert.equal(k.credentialId, b64(credId), kind)
+      assert.throws(() => verifyRegistration({ ...reg, challenge: 'other' }), /expired/)
+      assert.throws(() => verifyRegistration({ ...reg, origin: 'https://evil.example' }), /another address/)
+      assert.throws(() => verifyRegistration({ ...reg, rpId: 'evil.example' }), /made for another address/)
+      assert.throws(() => verifyRegistration({ ...reg, attestationObject: att(authData({ flags: 0x01, cred: { id: credId, cose: coseOf(publicKey) } })) }), /check it was you/)
+      // signing in: a signature over the authenticator data and the hash of the client data
+      const login = (count: number, o: { key?: KeyObject; origin?: string; type?: string; flags?: number } = {}) => {
+        const cd = Buffer.from(JSON.stringify({ type: o.type ?? 'webauthn.get', challenge: 'login-challenge', origin: o.origin ?? ORIGIN }))
+        const ad = authData({ count, flags: o.flags })
+        const sig = cryptoSign(kind === 'ed25519' ? null : 'sha256', Buffer.concat([ad, sha(cd)]), o.key ?? privateKey)
+        return { clientDataJSON: b64(cd), authenticatorData: b64(ad), signature: b64(sig), challenge: 'login-challenge', origin: ORIGIN, rpId: RP, key: { alg: k.alg, jwk: k.jwk, signCount: k.signCount } }
+      }
+      assert.equal(verifyAssertion(login(1)), 1, kind)
+      assert.throws(() => verifyAssertion(login(1, { key: generateKeyPairSync(kind as 'ec', opts as { namedCurve: string }).privateKey })), /isn’t right/, 'another key')
+      assert.throws(() => verifyAssertion(login(1, { origin: 'https://lc.example.com.evil.example' })), /another address/)
+      assert.throws(() => verifyAssertion(login(1, { type: 'webauthn.create' })), /something else/)
+      assert.throws(() => verifyAssertion(login(1, { flags: 0x01 })), /check it was you/)
+      assert.throws(() => verifyAssertion({ ...login(3), key: { alg: k.alg, jwk: k.jwk, signCount: 5 } }), /copied/, 'a counter that went back')
+      assert.equal(verifyAssertion({ ...login(0), key: { alg: k.alg, jwk: k.jwk, signCount: 0 } }), 0, 'synced passkeys send 0 every time')
+    }
+    assert.throws(() => coseToJwk(new Map<unknown, unknown>([[1, 2], [3, -35]])), /doesn’t support/)
+
+    // stored with the account; a reset or removal takes them away
+    const pdir = mkdtempSync(join(tmpdir(), 'lc-pk-'))
+    const pa = new WebAuth(pdir, 'secret')
+    const owner = pa.createUser({ username: 'owner', name: 'Owner', role: 'admin', password: 'correct horse battery staple', totpSecret: newTotpSecret(), step: 0 })
+    const jwk = { kty: 'EC', crv: 'P-256', x: 'x', y: 'y' }
+    const added = pa.addPasskey(owner.id, { id: 'cred-1', alg: -7, jwk, signCount: 0, name: '  Laptop  ' })
+    assert.equal(typeof added === 'object' && added.name, 'Laptop')
+    assert.equal(pa.addPasskey(owner.id, { id: 'cred-1', alg: -7, jwk, signCount: 0, name: 'x' }), 'That passkey is already added.')
+    const r = pa.signInWithPasskey('cred-1', 4)
+    assert.ok(r.ok && r.user.id === owner.id)
+    assert.equal(pa.findPasskey('cred-1')!.signCount, 4)
+    assert.equal(new WebAuth(pdir, 'secret').listPasskeys(owner.id).length, 1, 'kept in users.json')
+    assert.equal(pa.signInWithPasskey('nope', 1).ok, false)
+    assert.ok(!pa.removePasskey('someone else', 'cred-1'), "only the owner's own")
+    const { token } = pa.createResetLink(owner.id, owner.id)
+    pa.redeemInvite(token, { username: 'owner', password: 'another long password!', totpSecret: newTotpSecret(), step: 0 })
+    assert.equal(pa.listPasskeys(owner.id).length, 0, 'a reset removes passkeys')
+    // ten wrong tries for one username lock it for 15 minutes, from any address, account or not
+    const t = Date.now()
+    for (let i = 0; i < 9; i++) pa.recordNameFailure('Ghost', t)
+    assert.equal(pa.nameLockedFor('ghost', t), 0)
+    pa.recordNameFailure('ghost', t)
+    assert.equal(pa.nameLockedFor('GHOST', t + 1000), 899)
+    assert.equal(pa.nameLockedFor('ghost', t + 15 * 60_000), 0)
+    rmSync(pdir, { recursive: true, force: true })
+
+    // request limits: a sliding window per key
+    const rl = new RateLimiter(3, 60_000)
+    assert.deepEqual([rl.hit('a', 0), rl.hit('a', 1), rl.hit('a', 2), rl.hit('a', 3)], [0, 0, 0, 60])
+    assert.equal(rl.hit('b', 3), 0, 'another key has its own count')
+    assert.equal(rl.hit('a', 60_001), 0, 'the oldest left the window')
+  }
+
   // who started which chat
   const odir = mkdtempSync(join(tmpdir(), 'lc-owners-'))
   const owners = new ChatOwners(join(odir, 'owners.json'))
@@ -2020,7 +2123,7 @@ function serverMode() {
   assert.equal(back.args[0], undefined)
   assert.equal(back.args[1], 'id')
   assert.deepEqual(back.args[2], { b: 1 })
-  console.log('✓ server mode: 2FA codes, passwords, accounts, roles, invite and reset links, devices, approval, timeouts, usage and limits, audit log, sessions, lockout, undefined over the wire')
+  console.log('✓ server mode: 2FA codes, passwords, accounts, roles, invite and reset links, devices, approval, timeouts, usage and limits, audit log, passkeys, request limits, sessions, lockout, undefined over the wire')
 }
 
 function streamingJson() {

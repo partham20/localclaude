@@ -16,6 +16,9 @@ import { ChatOwners } from './owners'
 import { AuditLog, auditCsv, CATEGORY_LABEL, describe, describeCall, type AuditCategory, type AuditEntry, type AuditTarget } from './audit'
 import { dayStart, limitFromForm, monthStart, toCsv, UsageLog, type Quota } from './usage'
 import { describeAgent } from './devices'
+import { PASSKEY_SCRIPT } from './passkeyScript'
+import { LIMITS, RateLimiter } from './ratelimit'
+import { PASSKEY_ALGS, rpIdFor, verifyAssertion, verifyRegistration } from './webauthn'
 import { accountPage, adminActivityPage, type AuditRow, adminDevicesPage, adminPage, adminUsagePage, type QuotaForm, type UsageRow, invitePage, pendingPage, type DeviceRow, linkGonePage, loginPage, removeUserPage, setupPage, setupTotpPage, type AdminInviteRow } from './pages'
 import { checkCall, filterResult, GUEST_QUIET, guestArgs, guestMaySee, isAdminOnly, isUnattendedMode, ROLES, type Role } from './roles'
 import { newTotpSecret, otpauthUrl, verifyTotp } from './totp'
@@ -86,13 +89,16 @@ const MIME: Record<string, string> = {
 
 const APP_CSP =
   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'"
-const PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data: 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+// the sign-in and account pages run one script of the server's own (/auth.js, for passkeys) and nothing inline
+const PAGE_CSP = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src data: 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
 const COOKIE = 'lc_session'
 const SETUP_COOKIE = 'lc_setup'
 /** names the browser across sign-ins (a device), so it can be listed, approved or blocked */
 const DEVICE_COOKIE = 'lc_device'
 const DEVICE_COOKIE_AGE = 400 * 86_400
+/** a passkey sign-in in progress (its challenge) */
+const PASSKEY_COOKIE = 'lc_pk'
 const MAX_UPLOAD = 512 * 1024 * 1024
 
 export class WebServer {
@@ -102,6 +108,14 @@ export class WebServer {
   readonly auditLog: AuditLog
   /** wrong sign-ins for someone's account since they last signed in: told on their next page */
   private signinAlerts = new Map<string, number>()
+  /** passkey challenges waiting for the browser's answer: sign-ins by cookie, new passkeys by session */
+  private pkChallenges = new Map<string, { challenge: string; expires: number; origin: string; rpId: string; userId?: string }>()
+  private limits = {
+    signIn: new RateLimiter(LIMITS.signIn.max, LIMITS.signIn.windowMs),
+    api: new RateLimiter(LIMITS.api.max, LIMITS.api.windowMs),
+    messages: new RateLimiter(LIMITS.messages.max, LIMITS.messages.windowMs),
+    uploads: new RateLimiter(LIMITS.uploads.max, LIMITS.uploads.windowMs)
+  }
   /** who sent the last message in each chat, so its reply's tokens count for them */
   private lastSender = new Map<string, { userId: string; deviceId?: string; engine: string; model: string }>()
   /** the model each chat runs on, as its engine reports it */
@@ -336,6 +350,7 @@ export class WebServer {
       const now = Date.now()
       for (const [t, d] of this.downloads) if (d.expires < now) this.downloads.delete(t)
       for (const [t, s] of this.pendingSetup) if (s.expires < now) this.pendingSetup.delete(t)
+      for (const [t, c] of this.pkChallenges) if (c.expires < now) this.pkChallenges.delete(t)
     }, 25_000).unref()
     return new Promise((ok, fail) => {
       server.once('error', fail)
@@ -395,6 +410,20 @@ export class WebServer {
     if (path === '/robots.txt') return send(res, 200, 'text/plain', 'User-agent: *\nDisallow: /\n')
     // the home-screen icon and app manifest, which browsers fetch without the session cookie
     if (path === '/manifest.webmanifest' || path === '/icon.png') return this.static(res, path)
+    if (path === '/auth.js') {
+      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' })
+      return void res.end(PASSKEY_SCRIPT)
+    }
+    // sign-in, setup and invite posts: so many a minute from one address
+    if (method === 'POST' && (path === '/login' || path.startsWith('/login/') || path.startsWith('/setup') || path.startsWith('/invite/'))) {
+      const wait = this.limits.signIn.hit(this.ip(req))
+      if (wait) {
+        this.record('rate.limited', { req, detail: 'sign-in pages', dedupe: `rate|signin|${this.ip(req)}` })
+        const text = `Too many requests from this address. Wait ${wait} seconds and try again.`
+        res.setHeader('Retry-After', String(wait))
+        return path.startsWith('/login/') ? json(res, 429, { error: text }) : html(res, 429, loginPage(text))
+      }
+    }
 
     const cookies = parseCookies(req.headers.cookie)
     const token = cookies[COOKIE]
@@ -418,6 +447,8 @@ export class WebServer {
 
     // ---- sign-in
     if (path === '/login' && method === 'POST') return this.loginPost(req, res)
+    if (path === '/login/passkey/options' && method === 'POST') return this.passkeyOptions(req, res)
+    if (path === '/login/passkey' && method === 'POST') return this.passkeyLogin(req, res, cookies[PASSKEY_COOKIE])
     if (path === '/login') return this.auth.check(token) ? redirect(res, '/') : html(res, 200, loginPage())
     if (path === '/logout' && method === 'POST') {
       if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
@@ -459,7 +490,26 @@ export class WebServer {
       res.setHeader('Set-Cookie', this.cookie(COOKIE, '', 0))
       return redirect(res, '/login')
     }
-    if (path === '/account' && method === 'GET') return html(res, 200, this.accountHtml(user, deviceId))
+    if (path === '/account' && method === 'GET') return html(res, 200, this.accountHtml(user, deviceId, url.searchParams.get('passkey') === 'added' ? 'Passkey added. Next time you can use “Sign in with a passkey”.' : undefined))
+    if (path === '/account/passkey/options' && method === 'POST') return this.passkeyRegisterOptions(req, res, user, signed.hash)
+    if (path === '/account/passkey/register' && method === 'POST') return this.passkeyRegister(req, res, user, deviceId, signed.hash)
+    if (path === '/account/passkey' && method === 'POST') {
+      if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
+      const f = await readForm(req)
+      const k = this.auth.findPasskey(f.id ?? '')
+      if (!k || k.userId !== user.id) return html(res, 404, this.accountHtml(user, deviceId, undefined, 'That passkey no longer exists.'))
+      if (f.action === 'rename' && (f.name ?? '').trim()) {
+        this.auth.renamePasskey(user.id, k.id, f.name!)
+        this.record('passkey.renamed', { req, user, deviceId, detail: `${k.name} → ${(f.name ?? '').trim().slice(0, 60)}` })
+        return html(res, 200, this.accountHtml(user, deviceId, 'Passkey renamed.'))
+      }
+      if (f.action === 'remove') {
+        this.auth.removePasskey(user.id, k.id)
+        this.record('passkey.removed', { req, user, deviceId, detail: k.name })
+        return html(res, 200, this.accountHtml(user, deviceId, `${k.name} is removed. Also delete it from your device or password manager.`))
+      }
+      return redirect(res, '/account')
+    }
     if (path === '/account/device' && method === 'POST') {
       if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
       const f = await readForm(req)
@@ -516,6 +566,14 @@ export class WebServer {
     if (path.startsWith('/api/')) {
       if (method === 'POST' && (req.headers['x-localclaude'] !== '1' || !this.sameOrigin(req))) return send(res, 403, 'text/plain', 'Forbidden')
       if (path === '/api/events' && method === 'GET') return this.events(req, res, user, signed.hash, deviceId)
+      if (method === 'POST' && (path === '/api/invoke' || path === '/api/upload')) {
+        const wait = (path === '/api/upload' ? this.limits.uploads : this.limits.api).hit(user.id)
+        if (wait) {
+          this.record('rate.limited', { req, user, deviceId, detail: path === '/api/upload' ? 'uploads' : 'API calls', dedupe: `rate|${path}|${user.id}` })
+          res.setHeader('Retry-After', String(wait))
+          return path === '/api/upload' ? send(res, 429, 'text/plain', 'Too many uploads') : json(res, 200, { ok: false, error: `Too many requests. Wait ${wait} seconds.` })
+        }
+      }
       if (path === '/api/invoke' && method === 'POST') return this.invoke(req, res, user, deviceId)
       if (path === '/api/upload' && method === 'POST') return this.upload(req, res, url)
       if (path.startsWith('/api/download/') && method === 'GET') return this.download(res, path.slice('/api/download/'.length))
@@ -533,7 +591,7 @@ export class WebServer {
       month: this.usage.totals(this.usage.since(monthStart(now), user.id)),
       bars: this.usage.progress(user.id, user.role, now)
     }
-    return accountPage({ user, devices: this.deviceRows(user.id, currentDevice), usage, activity: this.auditRows(this.auditLog.forUser(user.id)), notice, error })
+    return accountPage({ user, devices: this.deviceRows(user.id, currentDevice), usage, activity: this.auditRows(this.auditLog.forUser(user.id)), passkeys: this.auth.listPasskeys(user.id), notice, error })
   }
 
   private auditRows(entries: AuditEntry[]): AuditRow[] {
@@ -620,7 +678,7 @@ export class WebServer {
     }))
     return adminPage({
       pendingDevices: this.auth.listDevices().filter((d) => d.status === 'pending').length,
-      users: this.auth.listUsers().map((u) => ({ ...u, sessions: counts.get(u.id) ?? 0, isYou: u.id === user.id })),
+      users: this.auth.listUsers().map((u) => ({ ...u, sessions: counts.get(u.id) ?? 0, passkeys: this.auth.listPasskeys(u.id).length, isYou: u.id === user.id })),
       invites,
       ...extra
     })
@@ -988,10 +1046,13 @@ export class WebServer {
     const ip = this.ip(req)
     const f = await readForm(req)
     const username = (f.username ?? '').slice(0, 64)
-    const wait = this.auth.lockedFor(ip)
+    // too many wrong tries from this address, or for this username from anywhere (the same answer
+    // whether or not the username is an account)
+    const wait = Math.max(this.auth.lockedFor(ip), this.auth.nameLockedFor(username))
     if (wait) {
       log('warn', `web: sign-in refused, locked (${ip})`)
-      this.record('signin.locked', { req, byName: this.auth.findByUsername(cleanUsername(username))?.username, dedupe: `locked|${ip}` })
+      const known = this.auth.findByUsername(cleanUsername(username))
+      this.record('signin.locked', { req, user: known, byName: known ? undefined : '(unknown username)', detail: this.auth.lockedFor(ip) ? 'this address' : 'this username', dedupe: `locked|${ip}|${known?.id ?? ''}` })
       return html(res, 429, loginPage(`Too many wrong tries. Wait ${wait > 90 ? Math.ceil(wait / 60) + ' minutes' : wait + ' seconds'} and try again.`, username))
     }
     const r = this.auth.signIn(username, f.password ?? '', f.code ?? '')
@@ -1000,38 +1061,161 @@ export class WebServer {
       const known = this.auth.findByUsername(cleanUsername(username))
       if (r.reason === 'wrong') {
         this.auth.recordFailure(ip)
+        this.auth.recordNameFailure(username)
         this.record('signin.wrong', { req, user: known, byName: known ? undefined : '(unknown username)', deviceId: this.knownDevice(req, known?.id) })
         log('warn', `web: failed sign-in from ${ip}`)
         return html(res, 401, loginPage('The username, password or code is wrong.', username))
       }
       log('warn', `web: sign-in refused for ${cleanUsername(username)} (${r.reason})`)
       this.record(r.reason === 'disabled' ? 'signin.off' : 'signin.expired', { req, user: known, deviceId: this.knownDevice(req, known?.id) })
-      return html(res, 403, loginPage(r.reason === 'disabled' ? 'This account is turned off. Ask an admin to turn it back on.' : 'This guest account has expired. Ask an admin for a new invite.', username))
+      return html(res, 403, loginPage(refusedText(r.reason), username))
     }
+    this.auth.clearNameFailures(username)
+    const done = this.finishSignIn(req, res, r.user, f.shared === '1', r.previousLoginAt, 'signin.ok')
+    if ('error' in done) return html(res, 403, loginPage(done.error, username))
+    return redirect(res, done.redirect)
+  }
+
+  /** After the password and code, or a passkey: the device, the session and its cookies. */
+  private finishSignIn(req: IncomingMessage, res: ServerResponse, user: WebUser, shared: boolean, previousLoginAt: number | undefined, action: 'signin.ok' | 'signin.passkey'): { redirect: string } | { error: string } {
+    const ip = this.ip(req)
     this.auth.clearFailures(ip)
-    const shared = f.shared === '1'
     const agent = String(req.headers['user-agent'] ?? '')
-    const d = this.auth.deviceFor(r.user.id, parseCookies(req.headers.cookie)[DEVICE_COOKIE], agent, ip)
+    const d = this.auth.deviceFor(user.id, parseCookies(req.headers.cookie)[DEVICE_COOKIE], agent, ip)
     if (d.device.status === 'blocked') {
-      log('warn', `web: sign-in refused for ${r.user.username}, blocked device (${ip})`)
-      this.record('signin.blocked', { req, user: r.user, deviceId: d.device.id })
-      return html(res, 403, loginPage('This device is blocked. Ask an admin to unblock it.', username))
+      log('warn', `web: sign-in refused for ${user.username}, blocked device (${ip})`)
+      this.record('signin.blocked', { req, user, deviceId: d.device.id })
+      return { error: 'This device is blocked. Ask an admin to unblock it.' }
     }
     // wrong tries for this account since its last good sign-in: told once the app opens
-    const failed = this.auditLog.failuresSince(r.user.id, r.previousLoginAt ?? 0)
-    if (failed) this.signinAlerts.set(r.user.id, failed)
-    const token = this.auth.createSession(r.user.id, shared, ip, agent, d.device.id)
+    const failed = this.auditLog.failuresSince(user.id, previousLoginAt ?? 0)
+    if (failed) this.signinAlerts.set(user.id, failed)
+    const token = this.auth.createSession(user.id, shared, ip, agent, d.device.id)
     const name = this.auth.deviceName(d.device)
-    this.record(d.device.status === 'pending' ? 'device.waiting' : 'signin.ok', { req, user: r.user, deviceId: d.device.id, detail: shared ? 'shared computer' : undefined })
-    log('info', `web: ${r.user.username} signed in from ${ip} on ${name}${shared ? ' (shared computer)' : ''}${d.device.status === 'pending' ? ', waiting for approval' : ''}`)
+    this.record(d.device.status === 'pending' ? 'device.waiting' : action, { req, user, deviceId: d.device.id, detail: [action === 'signin.passkey' && d.device.status === 'pending' ? 'with a passkey' : '', shared ? 'shared computer' : ''].filter(Boolean).join(', ') || undefined })
+    log('info', `web: ${user.username} signed in${action === 'signin.passkey' ? ' with a passkey' : ''} from ${ip} on ${name}${shared ? ' (shared computer)' : ''}${d.device.status === 'pending' ? ', waiting for approval' : ''}`)
     const cookies = [this.cookie(COOKIE, token, this.auth.sessionMaxAge(shared))]
     if (d.token) cookies.push(this.cookie(DEVICE_COOKIE, d.token, DEVICE_COOKIE_AGE))
+    if (action === 'signin.passkey') cookies.push(this.cookie(PASSKEY_COOKIE, '', 0))
     res.setHeader('Set-Cookie', cookies)
     if (d.device.status === 'pending') {
-      this.toAdmins('web:notice', { text: `${r.user.name} (${r.user.username}) is waiting for approval on ${name}.`, link: { href: '/admin/devices', label: 'Review' } })
-      return redirect(res, '/pending')
+      this.toAdmins('web:notice', { text: `${user.name} (${user.username}) is waiting for approval on ${name}.`, link: { href: '/admin/devices', label: 'Review' } })
+      return { redirect: '/pending' }
     }
-    return redirect(res, '/')
+    return { redirect: '/' }
+  }
+
+  // ---------------------------------------------------------------- passkeys
+  /** Posts from the sign-in and account pages' script: same site, with the header a form can't send. */
+  private scriptPost(req: IncomingMessage): boolean {
+    return req.headers['x-localclaude'] === '1' && this.sameOrigin(req)
+  }
+
+  private async readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+    try {
+      const v = JSON.parse((await readBody(req, 64 * 1024)).toString('utf8')) as unknown
+      return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {}
+    } catch {
+      return {}
+    }
+  }
+
+  private newChallenge(req: IncomingMessage, key: string, userId?: string): { challenge: string; rpId: string } {
+    const challenge = randomBytes(32).toString('base64url')
+    const rpId = rpIdFor(req.headers.host ?? 'localhost')
+    this.pkChallenges.set(key, { challenge, expires: Date.now() + 5 * 60_000, origin: this.origin(req), rpId, userId })
+    return { challenge, rpId }
+  }
+
+  /** Start a passkey sign-in: a challenge, remembered by a short cookie. */
+  private passkeyOptions(req: IncomingMessage, res: ServerResponse): void {
+    if (!this.scriptPost(req)) return send(res, 403, 'text/plain', 'Forbidden')
+    const wait = this.auth.lockedFor(this.ip(req))
+    if (wait) return json(res, 429, { error: `Too many wrong tries. Wait ${wait > 90 ? Math.ceil(wait / 60) + ' minutes' : wait + ' seconds'} and try again.` })
+    const id = randomBytes(18).toString('base64url')
+    const { challenge, rpId } = this.newChallenge(req, 'login:' + id)
+    res.setHeader('Set-Cookie', this.cookie(PASSKEY_COOKIE, id, 5 * 60))
+    return json(res, 200, { challenge, rpId, timeout: 120_000 })
+  }
+
+  private async passkeyLogin(req: IncomingMessage, res: ServerResponse, cookie: string | undefined): Promise<void> {
+    if (!this.scriptPost(req)) return send(res, 403, 'text/plain', 'Forbidden')
+    const ip = this.ip(req)
+    const body = await this.readJson(req)
+    const c = cookie ? this.pkChallenges.get('login:' + cookie) : undefined
+    if (cookie) this.pkChallenges.delete('login:' + cookie)
+    if (!c || c.expires < Date.now()) return json(res, 400, { error: 'This passkey request has expired. Try again.' })
+    const wait = this.auth.lockedFor(ip)
+    if (wait) return json(res, 429, { error: `Too many wrong tries. Wait ${wait > 90 ? Math.ceil(wait / 60) + ' minutes' : wait + ' seconds'} and try again.` })
+    const str = (k: string): string => (typeof body[k] === 'string' ? (body[k] as string).slice(0, 16_384) : '')
+    const key = this.auth.findPasskey(str('id'))
+    const owner = key ? this.auth.getUser(key.userId) : undefined
+    const fail = (why: string): void => {
+      this.auth.recordFailure(ip)
+      this.record('signin.passkey-bad', { req, user: owner, byName: owner ? undefined : '(unknown passkey)', detail: why, deviceId: this.knownDevice(req, owner?.id) })
+      log('warn', `web: passkey sign-in refused from ${ip}: ${why}`)
+    }
+    if (!key || !owner) {
+      fail('not a passkey of any account')
+      return json(res, 401, { error: 'That passkey isn’t for an account on this LocalClaude. It may have been removed.' })
+    }
+    let count: number
+    try {
+      count = verifyAssertion({ clientDataJSON: str('clientDataJSON'), authenticatorData: str('authenticatorData'), signature: str('signature'), challenge: c.challenge, origin: c.origin, rpId: c.rpId, key })
+    } catch (e) {
+      fail((e as Error).message)
+      return json(res, 401, { error: (e as Error).message })
+    }
+    const r = this.auth.signInWithPasskey(key.id, count)
+    if (!r.ok) {
+      this.record(r.reason === 'disabled' ? 'signin.off' : 'signin.expired', { req, user: owner, detail: 'with a passkey' })
+      return json(res, 403, { error: refusedText(r.reason) })
+    }
+    const done = this.finishSignIn(req, res, r.user, body.shared === true, r.previousLoginAt, 'signin.passkey')
+    return 'error' in done ? json(res, 403, { error: done.error }) : json(res, 200, done)
+  }
+
+  /** Start adding a passkey: needs the authenticator code, so a borrowed open browser can't add one. */
+  private async passkeyRegisterOptions(req: IncomingMessage, res: ServerResponse, user: WebUser, session: string): Promise<void> {
+    if (!this.scriptPost(req)) return send(res, 403, 'text/plain', 'Forbidden')
+    const ip = this.ip(req)
+    const wait = this.auth.lockedFor(ip)
+    if (wait) return json(res, 429, { error: `Too many wrong tries. Wait ${Math.ceil(wait / 60)} minutes.` })
+    const body = await this.readJson(req)
+    if (!this.auth.verifyCode(user.id, String(body.code ?? ''))) {
+      this.auth.recordFailure(ip)
+      return json(res, 400, { error: 'That authenticator code is wrong. Try the newest one.' })
+    }
+    const { challenge, rpId } = this.newChallenge(req, 'add:' + session, user.id)
+    return json(res, 200, {
+      challenge,
+      rp: { name: 'LocalClaude', id: rpId },
+      user: { id: Buffer.from(user.id).toString('base64url'), name: user.username, displayName: user.name },
+      algs: PASSKEY_ALGS,
+      timeout: 300_000,
+      exclude: this.auth.listPasskeys(user.id).map((k) => k.id)
+    })
+  }
+
+  private async passkeyRegister(req: IncomingMessage, res: ServerResponse, user: WebUser, deviceId: string, session: string): Promise<void> {
+    if (!this.scriptPost(req)) return send(res, 403, 'text/plain', 'Forbidden')
+    const body = await this.readJson(req)
+    const c = this.pkChallenges.get('add:' + session)
+    this.pkChallenges.delete('add:' + session)
+    if (!c || c.expires < Date.now() || c.userId !== user.id) return json(res, 400, { error: 'This request has expired. Enter a new code and try again.' })
+    let k
+    try {
+      k = verifyRegistration({ clientDataJSON: String(body.clientDataJSON ?? ''), attestationObject: String(body.attestationObject ?? ''), challenge: c.challenge, origin: c.origin, rpId: c.rpId })
+    } catch (e) {
+      return json(res, 400, { error: (e as Error).message })
+    }
+    const d = this.auth.getDevice(deviceId)
+    const name = String(body.name ?? '').trim() || (d ? this.auth.deviceName(d) : 'Passkey')
+    const added = this.auth.addPasskey(user.id, { id: k.credentialId, alg: k.alg, jwk: k.jwk, signCount: k.signCount, name })
+    if (typeof added === 'string') return json(res, 400, { error: added })
+    this.record('passkey.added', { req, user, deviceId, detail: added.name })
+    log('info', `web: ${user.username} added a passkey (${added.name})`)
+    return json(res, 200, { ok: true })
   }
 
   /**
@@ -1104,6 +1288,11 @@ export class WebServer {
     const clientId = typeof req.headers['x-localclaude-client'] === 'string' ? req.headers['x-localclaude-client'] : undefined
     const call: CallContext = { clientId, downloads: [], user }
     if (ch === 'chat:send') {
+      const wait = this.limits.messages.hit(user.id)
+      if (wait) {
+        this.record('rate.limited', { req, user, deviceId, detail: 'messages', dedupe: `rate|send|${user.id}` })
+        return json(res, 200, { ok: false, error: `That's a lot of messages in a minute. Wait ${wait} seconds and send it again.` })
+      }
       const over = await ctx.run(call, () => this.beforeSend(user, deviceId, args))
       if (over) return json(res, 200, { ok: false, error: over })
     }
@@ -1246,6 +1435,10 @@ export class WebServer {
     })
     createReadStream(file).pipe(res)
   }
+}
+
+function refusedText(reason: 'wrong' | 'disabled' | 'expired'): string {
+  return reason === 'disabled' ? 'This account is turned off. Ask an admin to turn it back on.' : reason === 'expired' ? 'This guest account has expired. Ask an admin for a new invite.' : 'That didn’t work.'
 }
 
 // ---------------------------------------------------------------- helpers

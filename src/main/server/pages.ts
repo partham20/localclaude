@@ -33,6 +33,10 @@ input:focus{outline:2px solid var(--accent);outline-offset:1px}
 button{width:100%;margin-top:20px;padding:11px;border:0;border-radius:10px;background:var(--accent);color:#fff;font:inherit;font-weight:600;cursor:pointer}
 button.secondary{background:transparent;color:var(--text);border:1px solid var(--border)}
 .err{color:var(--err);font-size:14px;margin:12px 0 0}
+.err:empty{display:none}
+.or{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:13px;margin:18px 0 -8px}
+.or::before,.or::after{content:"";flex:1;border-top:1px solid var(--border)}
+[hidden]{display:none!important}
 .qr{display:flex;justify-content:center;margin:12px 0;background:#fff;border-radius:12px;padding:8px}
 .qr svg{width:200px;height:200px}
 .secret{font:13px ui-monospace,monospace;word-break:break-all;background:rgba(128,128,128,.12);padding:8px;border-radius:8px}
@@ -145,10 +149,12 @@ export function loginPage(error?: string, username = ''): string {
 <label for="pw">Password</label>
 <input id="pw" name="password" type="password" autocomplete="current-password" required${username ? ' autofocus' : ''}>
 ${codeField()}
-<label class="check"><input type="checkbox" name="shared" value="1"> This is a shared or public computer (sign out after 30 minutes idle, or when the browser closes)</label>
+<label class="check"><input type="checkbox" id="shared" name="shared" value="1"> This is a shared or public computer (sign out after 30 minutes idle, or when the browser closes)</label>
 ${err(error)}
 <button type="submit">Sign in</button>
 </form>
+<div id="passkey" hidden><div class="or">or</div><button type="button" class="secondary" id="pk-signin">Sign in with a passkey</button><div class="err" id="pk-err" role="alert"></div></div>
+<script src="/auth.js" defer></script>
 <p style="margin-top:18px;font-size:13px">Set up LocalClaude before it had usernames? Yours is <b>admin</b>.</p>`
   )
 }
@@ -244,6 +250,7 @@ export function accountPage(o: {
   devices: DeviceRow[]
   usage?: { today: UsageTotalsView; month: UsageTotalsView; bars: QuotaBar[] }
   activity?: AuditRow[]
+  passkeys?: PasskeyRow[]
   notice?: string
   error?: string
   now?: number
@@ -259,6 +266,7 @@ ${u.role === 'admin' ? '<p><a href="/admin">Accounts and invite links</a></p>' :
 <h2>Your devices</h2>
 <p>Browsers you've signed in from. Name them so you can tell them apart, and sign out any you don't use.</p>
 ${myDevices(o.devices, now)}
+${o.passkeys ? myPasskeys(o.passkeys, now) : ''}
 ${o.usage ? myUsage(o.usage) : ''}
 ${
   o.activity
@@ -292,6 +300,42 @@ ${err(o.error)}
   )
 }
 
+// ---------------------------------------------------------------- passkeys
+export interface PasskeyRow {
+  id: string
+  name: string
+  createdAt: number
+  lastUsedAt?: number
+}
+
+function myPasskeys(keys: PasskeyRow[], now: number): string {
+  const list = keys.length
+    ? `<table class="passkeys">${keys
+        .map(
+          (k) => `<tr data-passkey="${esc(k.name)}"><td><b>${esc(k.name)}</b><br><small class="muted">Added ${relative(k.createdAt, now)} · ${k.lastUsedAt ? 'last used ' + relative(k.lastUsedAt, now) : 'not used yet'}</small></td>
+<td><div class="row">
+<form method="post" action="/account/passkey" class="row">${hidden('id', k.id)}${hidden('action', 'rename')}<input type="text" name="name" class="plain small-input" maxlength="60" placeholder="New name" aria-label="New name for ${esc(k.name)}"><button type="submit" class="secondary btn-sm">Rename</button></form>
+<form method="post" action="/account/passkey">${hidden('id', k.id)}${hidden('action', 'remove')}<button type="submit" class="btn-danger btn-sm">Remove</button></form>
+</div></td></tr>`
+        )
+        .join('')}</table>`
+    : ''
+  return `<h2>Passkeys</h2>
+<p>Sign in with your fingerprint, face or device PIN instead of a password and code. A passkey stays on your device (or in your password manager) and only works on this address.</p>
+${list}
+<form id="pk-add" class="narrow" autocomplete="off">
+<label for="pk-name">Name</label>
+<input id="pk-name" type="text" class="plain" maxlength="60" placeholder="For example: Work laptop">
+<label for="pk-code">Authenticator code</label>
+<input id="pk-code" class="code" type="text" inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7" autocomplete="one-time-code" required>
+<div class="err" id="pk-add-err" role="alert"></div>
+<button type="submit" class="secondary">Add a passkey</button>
+</form>
+<p id="pk-unsupported" class="muted" hidden>This browser can't make passkeys.</p>
+<noscript><p class="muted">Adding a passkey needs JavaScript.</p></noscript>
+<script src="/auth.js" defer></script>`
+}
+
 // ---------------------------------------------------------------- admin: accounts and invite links
 export interface AdminUserRow {
   id: string
@@ -303,6 +347,7 @@ export interface AdminUserRow {
   disabled: boolean
   expiresAt?: number
   sessions: number
+  passkeys?: number
   isYou: boolean
 }
 
@@ -340,7 +385,7 @@ export function adminPage(o: { users: AdminUserRow[]; invites: AdminInviteRow[];
       (u) => `<tr data-user="${esc(u.username)}">
 <td><b>${esc(u.name)}</b>${u.isYou ? ' <span class="muted">(you)</span>' : ''}<br><small class="muted">${esc(u.username)}</small></td>
 <td><span class="badge ${u.role === 'admin' ? 'admin' : ''}">${ROLE_LABEL[u.role]}</span><br>${status(u, now)}</td>
-<td><small class="muted">${u.lastLoginAt ? 'signed in ' + relative(u.lastLoginAt, now) : 'never signed in'}<br>${u.sessions} browser${u.sessions === 1 ? '' : 's'}</small></td>
+<td><small class="muted">${u.lastLoginAt ? 'signed in ' + relative(u.lastLoginAt, now) : 'never signed in'}<br>${u.sessions} browser${u.sessions === 1 ? '' : 's'}${u.passkeys ? ` · ${u.passkeys} passkey${u.passkeys === 1 ? '' : 's'}` : ''}</small></td>
 <td><div class="row">
 <form method="post" action="/admin/user" class="row"><input type="hidden" name="id" value="${esc(u.id)}"><input type="hidden" name="action" value="role">
 <select name="role" aria-label="Role for ${esc(u.username)}">${option('admin', u.role)}${option('member', u.role)}${option('guest', u.role)}</select>
