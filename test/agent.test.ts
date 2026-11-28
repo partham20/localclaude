@@ -34,6 +34,7 @@ import { base32Decode, base32Encode, totpAt, verifyTotp } from '../src/main/serv
 import { WebAuth, checkPassword, hashPassword, passwordProblem, usernameProblem } from '../src/main/server/auth'
 import { checkCall, filterResult, guestArgs, guestMaySee } from '../src/main/server/roles'
 import { ChatOwners } from '../src/main/server/owners'
+import { describeAgent } from '../src/main/server/devices'
 import { decodeWire, encodeWire } from '../src/shared/wire'
 import { projectDirName, transcriptExists } from '../src/main/transcripts'
 import { mapUsage } from '../src/main/usage'
@@ -1806,6 +1807,73 @@ function serverMode() {
   assert.ok(auth.lockedFor('8.8.8.8', t0) > 0)
   rmSync(dir, { recursive: true, force: true })
 
+  // devices: remembered by a cookie, approved or blocked by an admin; sign-in rules
+  {
+    const ddir = mkdtempSync(join(tmpdir(), 'lc-devices-'))
+    const da = new WebAuth(ddir, 'test-secret-0123456789')
+    const ds = base32Encode(Buffer.from('devicedevicedevicede'))
+    const boss = da.createUser({ username: 'boss', role: 'admin', password: 'admin password long', totpSecret: ds, step: 0 })
+    const inv2 = da.createInvite(boss.id, { role: 'member', ttlMs: 3600_000 }).token
+    const mem = da.redeemInvite(inv2, { username: 'mem', password: 'member password long', totpSecret: ds, step: 0 })
+    const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36'
+    const first = da.deviceFor(mem.id, undefined, ua, '5.5.5.5')
+    assert.ok(first.token && first.device.status === 'approved', 'without the rule, new devices are let in')
+    assert.equal(da.deviceName(first.device), 'Chrome on Windows')
+    assert.equal(da.deviceFor(mem.id, first.token, ua, '6.6.6.6').device.id, first.device.id, 'the same browser is the same device')
+    assert.equal(da.getDevice(first.device.id)!.ip, '6.6.6.6')
+    assert.notEqual(da.deviceFor(boss.id, first.token, ua, '6.6.6.6').device.id, first.device.id, "another person's sign-in on that browser is their own device")
+    // approval
+    assert.match(da.updateSettings(mem.id, { approveNewDevices: true })!, /Only an admin/)
+    assert.equal(da.updateSettings(boss.id, { approveNewDevices: true }), null)
+    const phone = da.deviceFor(mem.id, undefined, 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1', '7.7.7.7')
+    assert.equal(phone.device.status, 'pending')
+    assert.equal(da.deviceName(phone.device), 'Safari on iPhone')
+    assert.equal(da.deviceFor(mem.id, first.token, ua, '5.5.5.5').device.status, 'approved', 'devices approved before stay approved')
+    assert.equal(da.deviceFor(boss.id, undefined, ua, '1.1.1.1').device.status, 'approved', "admins' new devices are let in")
+    assert.equal(da.deviceFor(mem.id, undefined, ua, '1.1.1.1', true).device.status, 'approved', 'a device vouched for by an invite is let in')
+    const pTok = da.createSession(mem.id, false, '7.7.7.7', 'phone', phone.device.id)
+    assert.equal(da.check(pTok)?.pending, true)
+    assert.match(da.setDeviceStatus(mem.id, phone.device.id, 'approved')!, /Only an admin/)
+    assert.equal(da.setDeviceStatus(boss.id, phone.device.id, 'approved'), null)
+    assert.equal(da.check(pTok)?.pending, false, 'approval lets the waiting session in')
+    da.renameDevice(mem.id, phone.device.id, '  My phone  ')
+    assert.equal(da.deviceName(da.getDevice(phone.device.id)!), 'My phone')
+    // block: its sessions end and it stays blocked
+    assert.equal(da.setDeviceStatus(boss.id, phone.device.id, 'blocked'), null)
+    assert.equal(da.check(pTok), null)
+    assert.equal(da.deviceFor(mem.id, phone.token, 'phone', '7.7.7.7').device.status, 'blocked')
+    // sign out one device, forget one, sign out everyone else
+    const a1 = da.createSession(mem.id, false, 'x', 'x', first.device.id)
+    const bossDev = da.deviceFor(boss.id, undefined, ua, '1.1.1.1').device
+    const b1 = da.createSession(boss.id, false, 'x', 'x', bossDev.id)
+    da.endDeviceSessions(first.device.id)
+    assert.equal(da.check(a1), null)
+    assert.ok(da.check(b1))
+    const a2 = da.createSession(mem.id, false, 'x', 'x', first.device.id)
+    da.forgetDevice(first.device.id)
+    assert.equal(da.check(a2), null)
+    assert.equal(da.getDevice(first.device.id), undefined)
+    const a3 = da.createSession(mem.id, false, 'x', 'x')
+    assert.equal(da.endAllSessionsExcept(createHash('sha256').update(b1).digest('hex')), 1)
+    assert.equal(da.check(a3), null)
+    assert.ok(da.check(b1))
+    // session timeouts
+    assert.match(da.updateSettings(boss.id, { idleHours: 5 })!, /choices/)
+    assert.match(da.updateSettings(boss.id, { idleHours: 30 * 24, maxDays: 7 })!, /idle longer/)
+    assert.equal(da.updateSettings(boss.id, { idleHours: 1, maxDays: 7, sharedIdleMinutes: 10 }), null)
+    const t5 = da.createSession(boss.id, false, 'x', 'x', bossDev.id)
+    assert.ok(da.check(t5, Date.now() + 59 * 60_000))
+    assert.equal(da.check(t5, Date.now() + 2 * 3600_000 + 61 * 60_000), null, 'an hour unused ends it')
+    const t6 = da.createSession(boss.id, true, 'x', 'x', bossDev.id)
+    assert.equal(da.check(t6, Date.now() + 11 * 60_000), null, 'shared computers use their own, shorter timeout')
+    assert.equal(da.sessionMaxAge(false), 7 * 86_400, 'the cookie lasts as long as a sign-in can')
+    rmSync(ddir, { recursive: true, force: true })
+  }
+  assert.equal(describeAgent('Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15').label, 'Safari on macOS')
+  assert.equal(describeAgent('Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Mobile Safari/537.36 EdgA/140.0').label, 'Edge on Android')
+  assert.equal(describeAgent('Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0').label, 'Firefox on Linux')
+  assert.equal(describeAgent('').label, 'Unknown browser')
+
   // what each role may call
   const mine = (id: string): boolean => id === 'mine'
   assert.equal(checkCall('admin', 'consoleKey:save', ['k'], mine), null)
@@ -1850,7 +1918,7 @@ function serverMode() {
   assert.equal(back.args[0], undefined)
   assert.equal(back.args[1], 'id')
   assert.deepEqual(back.args[2], { b: 1 })
-  console.log('✓ server mode: 2FA codes, passwords, accounts, roles, invite and reset links, sessions, lockout, undefined over the wire')
+  console.log('✓ server mode: 2FA codes, passwords, accounts, roles, invite and reset links, devices, approval, timeouts, sessions, lockout, undefined over the wire')
 }
 
 function streamingJson() {

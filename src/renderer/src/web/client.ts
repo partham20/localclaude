@@ -247,7 +247,9 @@ async function handleWebEvent(ch: string, payload: unknown): Promise<void> {
     a.remove()
     toast(`Downloading ${name}`)
   } else if (ch === 'web:notice') {
-    toast((payload as { text: string }).text)
+    const n = payload as { text: string; link?: { href: string; label: string } }
+    // only links within this site (the admin pages)
+    toast(n.text, n.link && n.link.href.startsWith('/') && !n.link.href.startsWith('//') ? n.link : undefined)
   } else if (ch === 'web:pick') {
     const p = payload as Pick
     let result: string[] | null = null

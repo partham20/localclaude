@@ -350,6 +350,70 @@ try {
     await guest.c.close()
   })
 
+  // ---- devices: approval, naming, signing one out, blocking
+  let kim, k2
+  await step('with the rule on, a new device waits for an admin; the invite device is let in', async () => {
+    await page.goto(BASE + '/admin/devices')
+    await page.check('input[name=approveNewDevices]')
+    await page.selectOption('#idleHours', '24')
+    await page.click('form[action="/admin/rules"] button[type=submit]')
+    await page.waitForSelector('.ok:has-text("Sign-in rules saved")')
+    if ((await page.inputValue('#idleHours')) !== '24') throw new Error('idle timeout not saved')
+    kim = await signUp(await invite('member'), 'kim')
+    k2 = await browser.newContext()
+    const p = await k2.newPage()
+    p.setDefaultTimeout(15000)
+    await p.goto(BASE + '/login')
+    await p.fill('#user', 'kim')
+    await p.fill('#pw', PASSWORD + ' kim')
+    await p.fill('#code', totp(kim.secret, 1))
+    await p.click('button[type=submit]')
+    await p.waitForURL(/\/pending$/)
+    const api = await p.evaluate(async () => (await fetch('/api/invoke', { method: 'POST', headers: { 'x-localclaude': '1' }, body: '{"ch":"sessions:list","args":[]}' }).catch(() => ({ status: 0 }))).status)
+    if (api === 200) throw new Error('a waiting device could call the API')
+    await page.goto(BASE + '/admin')
+    await page.waitForSelector('.tabs a:has-text("1 waiting")')
+    await page.goto(BASE + '/admin/devices')
+    await page.click('table.pending tr[data-owner="kim"] button:has-text("Approve")')
+    await page.waitForSelector('.ok:has-text("is approved")')
+    // the waiting page notices by itself
+    await p.waitForSelector('.side-new', { timeout: 20000 })
+    k2.page = p
+  })
+
+  await step('people name their devices and sign one out; an admin can block one', async () => {
+    const p = k2.page
+    await p.goto(BASE + '/account')
+    await p.fill('tr:has-text("(this one)") input[name=name]', 'Second browser')
+    await p.click('tr:has-text("(this one)") button:has-text("Rename")')
+    await p.waitForSelector('.ok:has-text("Device renamed")')
+    await p.goto(BASE + '/')
+    await p.waitForSelector('.side-new')
+    await kim.p.goto(BASE + '/account')
+    await kim.p.waitForSelector('tr:has-text("Second browser"):has-text("Online now")')
+    await kim.p.click('tr:has-text("Second browser") button:has-text("Sign out")')
+    await kim.p.waitForSelector('.ok:has-text("Second browser is signed out")')
+    await p.waitForURL(/\/login$/, { timeout: 10000 })
+    // block kim's first browser: it's signed out at once
+    await kim.p.goto(BASE + '/')
+    await kim.p.waitForSelector('.side-new')
+    await page.goto(BASE + '/admin/devices')
+    await page.click('tr[data-owner="kim"]:not(:has-text("Second browser")) button:has-text("Block")')
+    await page.waitForSelector('.ok:has-text("is blocked")')
+    await kim.p.waitForURL(/\/login$/, { timeout: 10000 })
+    await page.waitForSelector('tr[data-owner="kim"]:has-text("Blocked")')
+    // and the rule goes off again
+    await page.uncheck('input[name=approveNewDevices]')
+    await page.click('form[action="/admin/rules"] button[type=submit]')
+    await page.waitForSelector('.ok:has-text("Sign-in rules saved")')
+    await page.click('form[action="/admin/signout-others"] button')
+    await page.waitForSelector('.ok:has-text("other session")')
+    await page.goto(BASE + '/')
+    await page.waitForSelector('.side-new')
+    await kim.c.close()
+    await k2.close()
+  })
+
   await step('on a phone-sized screen, Settings is a full-screen list, then one section with a back button', async () => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(BASE + '/')

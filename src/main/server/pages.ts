@@ -41,6 +41,7 @@ table{width:100%;font-size:13px;border-collapse:collapse;margin-top:8px}
 td{padding:6px 4px;border-top:1px solid var(--border);vertical-align:top}
 a{color:var(--accent)}
 main.wide{max-width:880px}
+.narrow{max-width:440px}
 h2{font-size:16px;margin:28px 0 6px}
 select{padding:8px 10px;border-radius:10px;border:1px solid var(--border);background:var(--card);color:inherit;font:inherit;font-size:14px}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
@@ -50,6 +51,13 @@ select{padding:8px 10px;border-radius:10px;border:1px solid var(--border);backgr
 .badge{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.03em;text-transform:uppercase;padding:2px 7px;border-radius:999px;background:rgba(128,128,128,.14);color:var(--muted)}
 .badge.admin{background:rgba(194,96,62,.14);color:var(--accent)}
 .badge.off{background:rgba(179,38,30,.12);color:var(--err)}
+.badge.on{background:rgba(46,125,50,.14);color:#2e7d32}
+.tabs{display:flex;gap:4px;margin:4px 0 8px;border-bottom:1px solid var(--border)}
+.tabs a{padding:8px 12px;text-decoration:none;color:var(--muted);font-weight:600;border-bottom:2px solid transparent;margin-bottom:-1px}
+.tabs a[aria-current]{color:var(--text);border-bottom-color:var(--accent)}
+input.small-input{width:150px;padding:6px 10px;font-size:14px;border-radius:8px}
+button.primary{background:var(--accent);color:#fff}
+table.pending{background:rgba(194,96,62,.06);border-radius:10px}
 .muted{color:var(--muted)}
 .ok{background:rgba(46,125,50,.1);border:1px solid rgba(46,125,50,.35);border-radius:12px;padding:12px;margin:12px 0}
 .ok input{width:100%;margin-top:8px;font:13px ui-monospace,monospace;padding:8px;border-radius:8px;border:1px solid var(--border);background:var(--card);color:inherit}
@@ -199,23 +207,8 @@ export function linkGonePage(): string {
   )
 }
 
-export interface AccountSession {
-  id: string
-  created: number
-  lastSeen: number
-  shared: boolean
-  ip: string
-  agent: string
-  current: boolean
-}
-
-export function accountPage(o: { user: { username: string; name: string; role: RoleName; expiresAt?: number }; sessions: AccountSession[]; notice?: string; error?: string }): string {
-  const rows = o.sessions
-    .map(
-      (s) =>
-        `<tr><td>${esc(s.agent.slice(0, 70) || 'Unknown browser')}${s.current ? ' <b>(this one)</b>' : ''}${s.shared ? ' · shared' : ''}<br><small>${esc(s.ip)}</small></td><td><small>last used<br>${when(s.lastSeen)}</small></td></tr>`
-    )
-    .join('')
+export function accountPage(o: { user: { username: string; name: string; role: RoleName; expiresAt?: number }; devices: DeviceRow[]; notice?: string; error?: string; now?: number }): string {
+  const now = o.now ?? Date.now()
   const u = o.user
   return page(
     'Account',
@@ -223,8 +216,10 @@ export function accountPage(o: { user: { username: string; name: string; role: R
 <p><b>${esc(u.username)}</b> · <span class="badge ${u.role === 'admin' ? 'admin' : ''}">${ROLE_LABEL[u.role]}</span>${u.expiresAt ? ` · works until ${when(u.expiresAt)}` : ''}</p>
 ${notice(o.notice)}
 ${u.role === 'admin' ? '<p><a href="/admin">Accounts and invite links</a></p>' : ''}
-<h2>Where you're signed in</h2>
-<table>${rows}</table>
+<h2>Your devices</h2>
+<p>Browsers you've signed in from. Name them so you can tell them apart, and sign out any you don't use.</p>
+${myDevices(o.devices, now)}
+<div class="narrow">
 <form method="post" action="/logout-all"><button type="submit" class="secondary">Sign out everywhere</button></form>
 <form method="post" action="/logout"><button type="submit" class="secondary">Sign out</button></form>
 <h2>Your name</h2>
@@ -243,7 +238,9 @@ ${codeField()}
 ${err(o.error)}
 <button type="submit">Change password</button>
 </form>
-<p style="margin-top:20px"><a href="/">Back to LocalClaude</a></p>`
+</div>
+<p style="margin-top:20px"><a href="/">Back to LocalClaude</a></p>`,
+    true
   )
 }
 
@@ -287,7 +284,7 @@ function status(u: AdminUserRow, now: number): string {
   return '<span class="muted">Active</span>'
 }
 
-export function adminPage(o: { users: AdminUserRow[]; invites: AdminInviteRow[]; newLink?: { url: string; label: string }; notice?: string; error?: string; now?: number }): string {
+export function adminPage(o: { users: AdminUserRow[]; invites: AdminInviteRow[]; pendingDevices?: number; newLink?: { url: string; label: string }; notice?: string; error?: string; now?: number }): string {
   const now = o.now ?? Date.now()
   const option = (r: RoleName, cur: RoleName): string => `<option value="${r}"${r === cur ? ' selected' : ''}>${ROLE_LABEL[r]}</option>`
   const users = o.users
@@ -305,6 +302,7 @@ ${
     ? ''
     : `<form method="post" action="/admin/user"><input type="hidden" name="id" value="${esc(u.id)}"><input type="hidden" name="action" value="${u.disabled ? 'enable' : 'disable'}"><button type="submit" class="secondary btn-sm">${u.disabled ? 'Turn on' : 'Turn off'}</button></form>`
 }
+${u.sessions && !u.isYou ? `<form method="post" action="/admin/user"><input type="hidden" name="id" value="${esc(u.id)}"><input type="hidden" name="action" value="signout"><button type="submit" class="secondary btn-sm">Sign out</button></form>` : ''}
 <form method="post" action="/admin/user"><input type="hidden" name="id" value="${esc(u.id)}"><input type="hidden" name="action" value="reset"><button type="submit" class="secondary btn-sm" title="A one-time link to choose a new password and authenticator">Reset link</button></form>
 ${u.isYou ? '' : `<a class="btn-sm" href="/admin/remove?id=${encodeURIComponent(u.id)}">Remove…</a>`}
 </div></td></tr>`
@@ -326,6 +324,7 @@ ${u.isYou ? '' : `<a class="btn-sm" href="/admin/remove?id=${encodeURIComponent(
   return page(
     'Accounts',
     `<h1>Accounts</h1>
+${adminNav('people', o.pendingDevices ?? 0)}
 <p>Everyone who can sign in to this LocalClaude. Each person gets their own username, password and authenticator.</p>
 ${notice(o.notice)}${err(o.error)}
 ${
@@ -365,5 +364,119 @@ export function removeUserPage(u: { id: string; username: string; name: string }
 <form method="post" action="/admin/user"><input type="hidden" name="id" value="${esc(u.id)}"><input type="hidden" name="action" value="remove">
 <button type="submit" style="background:var(--err)">Remove account</button></form>
 <form method="get" action="/admin"><button type="submit" class="secondary">Cancel</button></form>`
+  )
+}
+
+// ---------------------------------------------------------------- devices
+export interface DeviceRow {
+  id: string
+  name: string
+  /** "Chrome on Windows" when the owner renamed it */
+  detail: string
+  ip: string
+  firstSeen: number
+  lastSeen: number
+  status: 'approved' | 'pending' | 'blocked'
+  sessions: number
+  online: boolean
+  current: boolean
+  /** admin list: whose it is */
+  owner?: string
+}
+
+function deviceStatus(d: DeviceRow, now: number): string {
+  if (d.status === 'pending') return '<span class="badge admin">Waiting for approval</span>'
+  if (d.status === 'blocked') return '<span class="badge off">Blocked</span>'
+  if (d.online) return '<span class="badge on">Online now</span>'
+  return `<span class="muted">${d.sessions ? 'Signed in' : 'Signed out'} · last used ${relative(d.lastSeen, now)}</span>`
+}
+
+const hidden = (name: string, value: string): string => `<input type="hidden" name="${name}" value="${esc(value)}">`
+
+/** Your own devices, on the account page. */
+function myDevices(devices: DeviceRow[], now: number): string {
+  if (!devices.length) return '<p class="muted">No devices yet.</p>'
+  return `<table class="devices">${devices
+    .map(
+      (d) => `<tr data-device="${esc(d.id)}"><td><b>${esc(d.name)}</b>${d.current ? ' <span class="muted">(this one)</span>' : ''}<br><small class="muted">${d.name === d.detail ? '' : esc(d.detail) + ' · '}${esc(d.ip)}</small><br><small>${deviceStatus(d, now)}</small></td>
+<td><div class="row">
+<form method="post" action="/account/device" class="row">${hidden('id', d.id)}${hidden('action', 'rename')}<input type="text" name="name" class="plain small-input" maxlength="60" placeholder="Name it" aria-label="Name for ${esc(d.name)}" value="${esc(d.name === d.detail ? '' : d.name)}"><button type="submit" class="secondary btn-sm">Rename</button></form>
+${d.sessions && !d.current ? `<form method="post" action="/account/device">${hidden('id', d.id)}${hidden('action', 'signout')}<button type="submit" class="secondary btn-sm">Sign out</button></form>` : ''}
+</div></td></tr>`
+    )
+    .join('')}</table>`
+}
+
+export function pendingPage(o: { device: string; username: string }): string {
+  return page(
+    'Waiting for approval',
+    `<meta http-equiv="refresh" content="10">
+<h1>Waiting for approval</h1>
+<p>This LocalClaude lets new devices in only after an admin approves them. An admin can see <b>${esc(o.device)}</b> (signed in as <b>${esc(o.username)}</b>) under Accounts, Devices.</p>
+<p>This page checks again every 10 seconds and opens LocalClaude once you're approved.</p>
+<form method="post" action="/logout"><button type="submit" class="secondary">Cancel and sign out</button></form>`
+  )
+}
+
+const adminNav = (cur: 'people' | 'devices', pending: number): string =>
+  `<nav class="tabs"><a href="/admin"${cur === 'people' ? ' aria-current="page"' : ''}>People</a><a href="/admin/devices"${cur === 'devices' ? ' aria-current="page"' : ''}>Devices${pending ? ` <span class="badge admin">${pending} waiting</span>` : ''}</a></nav>`
+
+export interface RulesView {
+  approveNewDevices: boolean
+  idleHours: number
+  maxDays: number
+  sharedIdleMinutes: number
+  choices: { idleHours: number[]; maxDays: number[]; sharedIdleMinutes: number[] }
+}
+
+const hoursLabel = (h: number): string => (h % 24 === 0 ? `${h / 24} day${h === 24 ? '' : 's'}` : `${h} hour${h === 1 ? '' : 's'}`)
+const minutesLabel = (m: number): string => (m % 60 === 0 ? `${m / 60} hour${m === 60 ? '' : 's'}` : `${m} minutes`)
+
+export function adminDevicesPage(o: { devices: DeviceRow[]; rules: RulesView; notice?: string; error?: string; now?: number }): string {
+  const now = o.now ?? Date.now()
+  const pending = o.devices.filter((d) => d.status === 'pending')
+  const btn = (d: DeviceRow, action: string, label: string, cls = 'secondary'): string =>
+    `<form method="post" action="/admin/device">${hidden('id', d.id)}${hidden('action', action)}<button type="submit" class="${cls} btn-sm">${label}</button></form>`
+  const row = (d: DeviceRow): string => `<tr data-device="${esc(d.id)}" data-owner="${esc(d.owner ?? '')}">
+<td><b>${esc(d.name)}</b>${d.current ? ' <span class="muted">(this one)</span>' : ''}${d.name === d.detail ? '' : `<br><small class="muted">${esc(d.detail)}</small>`}</td>
+<td>${esc(d.owner ?? '')}</td>
+<td><small>${esc(d.ip)}<br><span class="muted">first seen ${relative(d.firstSeen, now)}</span></small></td>
+<td><small>${deviceStatus(d, now)}</small></td>
+<td><div class="row">
+${d.status === 'pending' ? btn(d, 'approve', 'Approve', 'primary') : ''}
+${d.status === 'blocked' ? btn(d, 'unblock', 'Unblock') : d.current ? '' : btn(d, 'block', 'Block', 'btn-danger')}
+${d.sessions && !d.current && d.status !== 'blocked' ? btn(d, 'signout', 'Sign out') : ''}
+${d.current ? '' : btn(d, 'forget', 'Forget')}
+</div></td></tr>`
+  const sel = (name: string, values: number[], cur: number, label: (v: number) => string): string =>
+    `<select id="${name}" name="${name}">${values.map((v) => `<option value="${v}"${v === cur ? ' selected' : ''}>${label(v)}</option>`).join('')}</select>`
+  const r = o.rules
+  return page(
+    'Devices',
+    `<h1>Accounts</h1>
+${adminNav('devices', pending.length)}
+${notice(o.notice)}${err(o.error)}
+${
+  pending.length
+    ? `<h2>Waiting for approval</h2><p>These devices signed in with the right password and code, and wait for you before they can use LocalClaude.</p><table class="pending">${pending.map(row).join('')}</table>`
+    : ''
+}
+<h2>All devices</h2>
+<p>Every browser someone has signed in from. <b>Sign out</b> ends its sessions; <b>Forget</b> also makes it count as a new device next time; <b>Block</b> stops it signing in again.</p>
+<table><tr><th>Device</th><th>Person</th><th>Address</th><th>Status</th><th></th></tr>${o.devices.filter((d) => d.status !== 'pending').map(row).join('')}</table>
+<form method="post" action="/admin/signout-others"><button type="submit" class="secondary">Sign out everyone except this browser</button></form>
+
+<h2>Sign-in rules</h2>
+<form method="post" action="/admin/rules" autocomplete="off">
+<label class="check"><input type="checkbox" name="approveNewDevices" value="1"${r.approveNewDevices ? ' checked' : ''}> New devices need an admin's approval (admins' own devices are let in)</label>
+<div class="grid">
+<div><label for="idleHours">Sign out after unused for</label>${sel('idleHours', r.choices.idleHours, r.idleHours, hoursLabel)}</div>
+<div><label for="maxDays">Sign out after at most</label>${sel('maxDays', r.choices.maxDays, r.maxDays, (v) => hoursLabel(v * 24))}</div>
+<div><label for="sharedIdleMinutes">Shared computers: unused for</label>${sel('sharedIdleMinutes', r.choices.sharedIdleMinutes, r.sharedIdleMinutes, minutesLabel)}</div>
+</div>
+<button type="submit">Save rules</button>
+</form>
+<p style="margin-top:24px"><a href="/account">Your account</a> · <a href="/">Back to LocalClaude</a></p>`,
+    true
   )
 }

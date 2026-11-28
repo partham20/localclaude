@@ -21,7 +21,8 @@ browser ──HTTPS──▶ Cloudflare ──tunnel──▶ cloudflared ──
 - **Lockouts.** After 5 wrong tries from one address, that address waits 15 minutes, and the wait
   doubles after that. After 30 wrong tries from anywhere within an hour, sign-in pauses for everyone
   for up to an hour.
-- **Sessions** use `HttpOnly; Secure; SameSite=Strict` cookies and last up to 30 days (7 days idle).
+- **Sessions** use `HttpOnly; Secure; SameSite=Strict` cookies and last up to 30 days (7 days idle) by
+  default; an admin can shorten both under **Accounts → Devices → Sign-in rules**.
   Ticking **"This is a shared computer"** when you sign in makes the cookie end when the browser
   closes, after 30 idle minutes, or after 12 hours. The account page has **Sign out everywhere**, and
   changing your password signs out every other browser.
@@ -160,6 +161,24 @@ Each person (or each device, if you like) gets their own sign-in. The admin mana
   and browsers that were signed in stay signed in. The old `account.json` is kept as `account.json.v1-backup`.
 - Chats started from the browser remember who started them; chats from before have no owner and
   belong to the admins' and members' shared space.
+
+### Devices
+
+Each browser someone signs in from is a **device**, remembered with a long-lived cookie and named after
+the browser ("Chrome on Windows", "Safari on iPhone"). People see their own under **Your account and
+sign-ins…**, can rename them, and can sign out any device but the one they're using. Admins see
+everyone's under **Accounts → Devices**, with who it belongs to, its address, when it was last used and
+whether it's online now, and can:
+
+- **Approve** a waiting device (see below), **Sign out** a device, **Forget** it (signed out, and it counts
+  as new next time), or **Block** it (signed out, and signing in from it is refused until unblocked).
+- **Sign out everyone except this browser**, and **Sign out** one person everywhere from the People tab.
+- Set the **sign-in rules**: how long an unused sign-in lasts (1 hour to 30 days), the most any sign-in
+  lasts (1 to 90 days), and how long an unused shared-computer sign-in lasts (10 minutes to 4 hours).
+  Shorter limits apply to sessions that are already open.
+- Turn on **New devices need an admin's approval**. Someone who signs in from a new browser then
+  sees a waiting page until an admin approves it, and admins with LocalClaude open get a notice.
+  Admins' own devices, and the browser someone uses to accept an invite or reset link, are let in.
 
 Every role that can chat can ask Claude to read files or run commands in the container (Claude asks
 first unless the chat allows it). Only give accounts to people you'd trust with that.

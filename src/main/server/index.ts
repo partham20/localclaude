@@ -11,9 +11,10 @@ import { pipeline } from 'node:stream/promises'
 import qrcode from 'qrcode-generator'
 import { decodeWire, encodeWire } from '../../shared/wire'
 import { log } from '../log'
-import { cleanUsername, passwordProblem, publicUser, usernameProblem, WebAuth, type WebUser } from './auth'
+import { cleanUsername, passwordProblem, publicUser, SETTING_CHOICES, usernameProblem, WebAuth, type WebUser } from './auth'
 import { ChatOwners } from './owners'
-import { accountPage, adminPage, invitePage, linkGonePage, loginPage, removeUserPage, setupPage, setupTotpPage, type AdminInviteRow } from './pages'
+import { describeAgent } from './devices'
+import { accountPage, adminDevicesPage, adminPage, invitePage, pendingPage, type DeviceRow, linkGonePage, loginPage, removeUserPage, setupPage, setupTotpPage, type AdminInviteRow } from './pages'
 import { checkCall, filterResult, GUEST_QUIET, guestArgs, guestMaySee, isUnattendedMode, ROLES, type Role } from './roles'
 import { newTotpSecret, otpauthUrl, verifyTotp } from './totp'
 
@@ -48,6 +49,8 @@ interface Client {
   role: Role
   /** the session's token hash, so ending the session closes the stream */
   session: string
+  /** for "online now" in device lists */
+  deviceId?: string
 }
 
 /** A sign-up waiting for its authenticator code: first-time setup, or an invite or reset link. */
@@ -85,6 +88,9 @@ const PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data: '
 
 const COOKIE = 'lc_session'
 const SETUP_COOKIE = 'lc_setup'
+/** names the browser across sign-ins (a device), so it can be listed, approved or blocked */
+const DEVICE_COOKIE = 'lc_device'
+const DEVICE_COOKIE_AGE = 400 * 86_400
 const MAX_UPLOAD = 512 * 1024 * 1024
 
 export class WebServer {
@@ -137,6 +143,16 @@ export class WebServer {
     const c = id ? this.clients.get(id) : undefined
     if (c) c.res.write(`data: ${encodeWire({ ch: channel, payload })}\n\n`)
     else this.broadcast(channel, payload)
+  }
+
+  /** To admins' open pages only. */
+  private toAdmins(channel: string, payload: unknown): void {
+    const data = `data: ${encodeWire({ ch: channel, payload })}\n\n`
+    for (const c of this.clients.values()) if (c.role === 'admin') c.res.write(data)
+  }
+
+  private firstAdminId(): string {
+    return this.auth.listUsers().find((u) => u.role === 'admin')?.id ?? ''
   }
 
   /** Whether this user started this chat. */
@@ -325,6 +341,21 @@ export class WebServer {
       return redirect(res, '/login')
     }
     const { session, user } = signed
+    // sessions from before devices existed: this browser becomes a device now
+    if (!session.deviceId) {
+      const d = this.auth.deviceFor(user.id, cookies[DEVICE_COOKIE], String(req.headers['user-agent'] ?? ''), this.ip(req), true)
+      this.auth.attachDevice(session, d.device.id)
+      if (d.token) res.setHeader('Set-Cookie', this.cookie(DEVICE_COOKIE, d.token, DEVICE_COOKIE_AGE))
+    }
+    const deviceId = session.deviceId!
+
+    // ---- a new device waiting for an admin: only the waiting page
+    if (signed.pending) {
+      if (path === '/pending') return html(res, 200, pendingPage({ device: signed.device ? this.auth.deviceName(signed.device) : 'This browser', username: user.username }))
+      if (path.startsWith('/api/') || path.startsWith('/proto/')) return send(res, 403, 'application/json', '{"error":"pending"}')
+      return redirect(res, '/pending')
+    }
+    if (path === '/pending') return redirect(res, '/')
 
     // ---- signed in
     if (path === '/api/session') return json(res, 200, { ok: true, shared: session.shared, version: this.o.version, user: publicUser(user) })
@@ -334,39 +365,55 @@ export class WebServer {
       res.setHeader('Set-Cookie', this.cookie(COOKIE, '', 0))
       return redirect(res, '/login')
     }
-    if (path === '/account' && method === 'GET') return html(res, 200, this.accountHtml(user, session.id))
+    if (path === '/account' && method === 'GET') return html(res, 200, this.accountHtml(user, deviceId))
+    if (path === '/account/device' && method === 'POST') {
+      if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
+      const f = await readForm(req)
+      const d = this.auth.getDevice(f.id)
+      if (!d || d.userId !== user.id) return html(res, 404, this.accountHtml(user, deviceId, undefined, 'That device no longer exists.'))
+      if (f.action === 'rename') {
+        this.auth.renameDevice(user.id, d.id, f.name ?? '')
+        return html(res, 200, this.accountHtml(user, deviceId, 'Device renamed.'))
+      }
+      if (f.action === 'signout' && d.id !== deviceId) {
+        this.auth.endDeviceSessions(d.id)
+        log('info', `web: ${user.username} signed out ${this.auth.deviceName(d)}`)
+        return html(res, 200, this.accountHtml(user, deviceId, `${this.auth.deviceName(d)} is signed out.`))
+      }
+      return redirect(res, '/account')
+    }
     if (path === '/account/name' && method === 'POST') {
       if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
       const f = await readForm(req)
       this.auth.setName(user.id, f.name ?? '')
-      return html(res, 200, this.accountHtml(user, session.id, 'Name saved.'))
+      return html(res, 200, this.accountHtml(user, deviceId, 'Name saved.'))
     }
     if (path === '/account/password' && method === 'POST') {
       if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
       const f = await readForm(req)
       const ip = this.ip(req)
       const wait = this.auth.lockedFor(ip)
-      if (wait) return html(res, 429, this.accountHtml(user, session.id, undefined, `Too many tries. Wait ${Math.ceil(wait / 60)} minutes.`))
+      if (wait) return html(res, 429, this.accountHtml(user, deviceId, undefined, `Too many tries. Wait ${Math.ceil(wait / 60)} minutes.`))
       const problem = this.auth.changePassword(user.id, f.current ?? '', f.code ?? '', f.password ?? '')
       if (problem) {
         if (problem.startsWith('The current')) this.auth.recordFailure(ip)
-        return html(res, 400, this.accountHtml(user, session.id, undefined, problem))
+        return html(res, 400, this.accountHtml(user, deviceId, undefined, problem))
       }
       // every session of this user ended with the change; keep this browser signed in
-      const fresh = this.auth.createSession(user.id, session.shared, ip, String(req.headers['user-agent'] ?? ''))
+      const fresh = this.auth.createSession(user.id, session.shared, ip, String(req.headers['user-agent'] ?? ''), deviceId)
       res.setHeader('Set-Cookie', this.cookie(COOKIE, fresh, this.auth.sessionMaxAge(session.shared)))
-      return html(res, 200, this.accountHtml(user, '', 'Password changed. Your other browsers are signed out.'))
+      return html(res, 200, this.accountHtml(user, deviceId, 'Password changed. Your other browsers are signed out.'))
     }
 
     // ---- admin: accounts and invite links
     if (path === '/admin' || path.startsWith('/admin/')) {
-      if (user.role !== 'admin') return html(res, 403, this.accountHtml(user, session.id, undefined, 'Only an admin can manage accounts.'))
-      return this.admin(req, res, url, user)
+      if (user.role !== 'admin') return html(res, 403, this.accountHtml(user, deviceId, undefined, 'Only an admin can manage accounts.'))
+      return this.admin(req, res, url, user, deviceId, signed.hash)
     }
 
     if (path.startsWith('/api/')) {
       if (method === 'POST' && (req.headers['x-localclaude'] !== '1' || !this.sameOrigin(req))) return send(res, 403, 'text/plain', 'Forbidden')
-      if (path === '/api/events' && method === 'GET') return this.events(req, res, user, signed.hash)
+      if (path === '/api/events' && method === 'GET') return this.events(req, res, user, signed.hash, deviceId)
       if (path === '/api/invoke' && method === 'POST') return this.invoke(req, res, user)
       if (path === '/api/upload' && method === 'POST') return this.upload(req, res, url)
       if (path.startsWith('/api/download/') && method === 'GET') return this.download(res, path.slice('/api/download/'.length))
@@ -377,13 +424,28 @@ export class WebServer {
     return this.static(res, path)
   }
 
-  private accountHtml(user: WebUser, currentId: string, notice?: string, error?: string): string {
-    return accountPage({
-      user,
-      sessions: this.auth.listSessions(user.id).map((s) => ({ ...s, current: s.id === currentId })),
-      notice,
-      error
-    })
+  private accountHtml(user: WebUser, currentDevice: string, notice?: string, error?: string): string {
+    return accountPage({ user, devices: this.deviceRows(user.id, currentDevice), notice, error })
+  }
+
+  /** Devices for a list: one person's, or everyone's (with whose they are). */
+  private deviceRows(userId: string | undefined, currentDevice: string): DeviceRow[] {
+    const online = new Set([...this.clients.values()].map((c) => c.deviceId))
+    const sessions = new Map<string, number>()
+    for (const s of this.auth.listSessions(userId)) if (s.deviceId) sessions.set(s.deviceId, (sessions.get(s.deviceId) ?? 0) + 1)
+    return this.auth.listDevices(userId).map((d) => ({
+      id: d.id,
+      name: this.auth.deviceName(d),
+      detail: describeAgent(d.agent).label,
+      ip: d.ip,
+      firstSeen: d.firstSeen,
+      lastSeen: d.lastSeen,
+      status: d.status,
+      sessions: sessions.get(d.id) ?? 0,
+      online: online.has(d.id) && (sessions.get(d.id) ?? 0) > 0,
+      current: d.id === currentDevice,
+      owner: userId ? undefined : (this.auth.getUser(d.userId)?.username ?? '?')
+    }))
   }
 
   // ---------------------------------------------------------------- admin pages
@@ -413,16 +475,22 @@ export class WebServer {
       resetFor: i.resetUserId ? nameOf(i.resetUserId) : undefined
     }))
     return adminPage({
+      pendingDevices: this.auth.listDevices().filter((d) => d.status === 'pending').length,
       users: this.auth.listUsers().map((u) => ({ ...u, sessions: counts.get(u.id) ?? 0, isYou: u.id === user.id })),
       invites,
       ...extra
     })
   }
 
-  private async admin(req: IncomingMessage, res: ServerResponse, url: URL, user: WebUser): Promise<void> {
+  private devicesHtml(user: WebUser, currentDevice: string, extra: { notice?: string; error?: string } = {}): string {
+    return adminDevicesPage({ devices: this.deviceRows(undefined, currentDevice), rules: { ...this.auth.settings, choices: SETTING_CHOICES }, ...extra })
+  }
+
+  private async admin(req: IncomingMessage, res: ServerResponse, url: URL, user: WebUser, currentDevice: string, sessionHash: string): Promise<void> {
     const path = url.pathname
     if (req.method === 'GET') {
       if (path === '/admin') return html(res, 200, this.adminHtml(user))
+      if (path === '/admin/devices') return html(res, 200, this.devicesHtml(user, currentDevice))
       if (path === '/admin/remove') {
         const u = this.auth.getUser(url.searchParams.get('id') ?? '')
         return u ? html(res, 200, removeUserPage(u)) : redirect(res, '/admin')
@@ -442,6 +510,58 @@ export class WebServer {
       } catch (e) {
         return html(res, 400, this.adminHtml(user, { error: (e as Error).message }))
       }
+    }
+    if (path === '/admin/device') {
+      const d = this.auth.getDevice(f.id)
+      if (!d) return html(res, 404, this.devicesHtml(user, currentDevice, { error: 'That device no longer exists.' }))
+      const name = `${this.auth.deviceName(d)} (${this.auth.getUser(d.userId)?.username ?? '?'})`
+      if (d.id === currentDevice && f.action !== 'approve') return html(res, 400, this.devicesHtml(user, currentDevice, { error: 'That’s the browser you’re using. Use Sign out instead.' }))
+      let problem: string | null = null
+      let done = ''
+      switch (f.action) {
+        case 'approve':
+          problem = this.auth.setDeviceStatus(user.id, d.id, 'approved')
+          done = `${name} is approved.`
+          break
+        case 'unblock':
+          problem = this.auth.setDeviceStatus(user.id, d.id, 'approved')
+          done = `${name} is unblocked.`
+          break
+        case 'block':
+          problem = this.auth.setDeviceStatus(user.id, d.id, 'blocked')
+          done = `${name} is blocked and signed out.`
+          break
+        case 'signout':
+          this.auth.endDeviceSessions(d.id)
+          done = `${name} is signed out.`
+          break
+        case 'forget':
+          this.auth.forgetDevice(d.id)
+          done = `${name} is forgotten and signed out.`
+          break
+        default:
+          problem = 'Unknown action'
+      }
+      if (problem) return html(res, 400, this.devicesHtml(user, currentDevice, { error: problem }))
+      log('info', `web: ${user.username}: ${done}`)
+      return html(res, 200, this.devicesHtml(user, currentDevice, { notice: done }))
+    }
+    if (path === '/admin/rules') {
+      const num = (v: string | undefined): number | undefined => (v === undefined ? undefined : Number(v))
+      const problem = this.auth.updateSettings(user.id, {
+        approveNewDevices: f.approveNewDevices === '1',
+        idleHours: num(f.idleHours),
+        maxDays: num(f.maxDays),
+        sharedIdleMinutes: num(f.sharedIdleMinutes)
+      })
+      if (problem) return html(res, 400, this.devicesHtml(user, currentDevice, { error: problem }))
+      log('info', `web: ${user.username} changed the sign-in rules: ${JSON.stringify(this.auth.settings)}`)
+      return html(res, 200, this.devicesHtml(user, currentDevice, { notice: 'Sign-in rules saved.' }))
+    }
+    if (path === '/admin/signout-others') {
+      const n = this.auth.endAllSessionsExcept(sessionHash)
+      log('info', `web: ${user.username} signed out everyone else (${n} sessions)`)
+      return html(res, 200, this.devicesHtml(user, currentDevice, { notice: `Signed out ${n} other session${n === 1 ? '' : 's'}.` }))
     }
     if (path === '/admin/invite/revoke') {
       this.auth.revokeInvite(f.id ?? '')
@@ -481,6 +601,10 @@ export class WebServer {
           }
           break
         }
+        case 'signout':
+          this.auth.endUserSessions(target.id)
+          done = `${target.username} is signed out everywhere.`
+          break
         case 'remove':
           problem = this.auth.deleteUser(user.id, target.id)
           if (!problem) this.owners.forgetUser(target.id)
@@ -579,8 +703,12 @@ export class WebServer {
     }
     this.pendingSetup.delete(t!)
     log('info', `web: account ready for ${user.username} (${user.role})`)
-    const token = this.auth.createSession(user.id, false, this.ip(req), String(req.headers['user-agent'] ?? ''))
-    res.setHeader('Set-Cookie', [this.cookie(SETUP_COOKIE, '', 0), this.cookie(COOKIE, token, this.auth.sessionMaxAge(false))])
+    const agent = String(req.headers['user-agent'] ?? '')
+    // the admin's link (or setup code) vouches for this browser
+    const d = this.auth.deviceFor(user.id, parseCookies(req.headers.cookie)[DEVICE_COOKIE], agent, this.ip(req), true)
+    if (d.device.status === 'pending') this.auth.setDeviceStatus(this.firstAdminId(), d.device.id, 'approved')
+    const token = this.auth.createSession(user.id, false, this.ip(req), agent, d.device.id)
+    res.setHeader('Set-Cookie', [this.cookie(SETUP_COOKIE, '', 0), this.cookie(COOKIE, token, this.auth.sessionMaxAge(false)), ...(d.token ? [this.cookie(DEVICE_COOKIE, d.token, DEVICE_COOKIE_AGE)] : [])])
     return redirect(res, '/')
   }
 
@@ -606,9 +734,22 @@ export class WebServer {
     }
     this.auth.clearFailures(ip)
     const shared = f.shared === '1'
-    const token = this.auth.createSession(r.user.id, shared, ip, String(req.headers['user-agent'] ?? ''))
-    log('info', `web: ${r.user.username} signed in from ${ip}${shared ? ' (shared computer)' : ''}`)
-    res.setHeader('Set-Cookie', this.cookie(COOKIE, token, this.auth.sessionMaxAge(shared)))
+    const agent = String(req.headers['user-agent'] ?? '')
+    const d = this.auth.deviceFor(r.user.id, parseCookies(req.headers.cookie)[DEVICE_COOKIE], agent, ip)
+    if (d.device.status === 'blocked') {
+      log('warn', `web: sign-in refused for ${r.user.username}, blocked device (${ip})`)
+      return html(res, 403, loginPage('This device is blocked. Ask an admin to unblock it.', username))
+    }
+    const token = this.auth.createSession(r.user.id, shared, ip, agent, d.device.id)
+    const name = this.auth.deviceName(d.device)
+    log('info', `web: ${r.user.username} signed in from ${ip} on ${name}${shared ? ' (shared computer)' : ''}${d.device.status === 'pending' ? ', waiting for approval' : ''}`)
+    const cookies = [this.cookie(COOKIE, token, this.auth.sessionMaxAge(shared))]
+    if (d.token) cookies.push(this.cookie(DEVICE_COOKIE, d.token, DEVICE_COOKIE_AGE))
+    res.setHeader('Set-Cookie', cookies)
+    if (d.device.status === 'pending') {
+      this.toAdmins('web:notice', { text: `${r.user.name} (${r.user.username}) is waiting for approval on ${name}.`, link: { href: '/admin/devices', label: 'Review' } })
+      return redirect(res, '/pending')
+    }
     return redirect(res, '/')
   }
 
@@ -634,7 +775,7 @@ export class WebServer {
   }
 
   // ---------------------------------------------------------------- API
-  private events(req: IncomingMessage, res: ServerResponse, user: WebUser, session: string): void {
+  private events(req: IncomingMessage, res: ServerResponse, user: WebUser, session: string, deviceId: string): void {
     const id = randomBytes(8).toString('hex')
     res.writeHead(200, {
       'content-type': 'text/event-stream; charset=utf-8',
@@ -643,7 +784,7 @@ export class WebServer {
       'x-accel-buffering': 'no'
     })
     res.write(`retry: 3000\n\ndata: ${encodeWire({ ch: 'web:hello', payload: { clientId: id } })}\n\n`)
-    this.clients.set(id, { res, userId: user.id, role: user.role, session })
+    this.clients.set(id, { res, userId: user.id, role: user.role, session, deviceId })
     req.on('close', () => {
       this.clients.delete(id)
       // a pick this tab was answering won't be answered now
