@@ -14,6 +14,11 @@ export interface ServerConfig {
   machineId: string
   trustProxy: boolean
   insecureCookies: boolean
+  /** /metrics answers only with this bearer token (off when unset) */
+  metricsToken?: string
+  /** the daily check for a newer release (off with LOCALCLAUDE_UPDATE_CHECK=0, and in tests unless a URL is given) */
+  updateCheck: boolean
+  updateUrl?: string
 }
 
 const on = (v: string | undefined): boolean => !!v && !/^(0|false|no|off)$/i.test(v)
@@ -44,6 +49,9 @@ export function serverConfig(): ServerConfig | null {
     secret,
     machineId: 'server:' + createHash('sha256').update('localclaude-machine:' + secret).digest('hex'),
     trustProxy: on(env.LOCALCLAUDE_TRUST_PROXY),
-    insecureCookies: on(env.LOCALCLAUDE_INSECURE_COOKIES)
+    insecureCookies: on(env.LOCALCLAUDE_INSECURE_COOKIES),
+    metricsToken: env.LOCALCLAUDE_METRICS_TOKEN?.trim() || undefined,
+    updateCheck: env.LOCALCLAUDE_UPDATE_CHECK === undefined ? !on(env.LOCALCLAUDE_TEST_MODE) || !!env.LOCALCLAUDE_UPDATE_URL : on(env.LOCALCLAUDE_UPDATE_CHECK),
+    updateUrl: env.LOCALCLAUDE_UPDATE_URL || undefined
   }
 }

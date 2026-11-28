@@ -65,6 +65,9 @@ Object.assign(env, {
   LOCALCLAUDE_WORKSPACE: workspace,
   LOCALCLAUDE_FAKE_AGENT: '1',
   LOCALCLAUDE_TEST_MODE: '1',
+  LOCALCLAUDE_METRICS_TOKEN: 'e2e-metrics-token',
+  // a pretend newer release, so the update notice shows
+  LOCALCLAUDE_UPDATE_URL: 'data:application/json,' + encodeURIComponent(JSON.stringify({ tag_name: 'v99.0.0', html_url: 'https://github.com/partham20/localclaude/releases/tag/v99.0.0' })),
   CLAUDE_CONFIG_DIR: join(work, 'claude-home'),
   LOCALCLAUDE_CLAUDE_CONFIG: join(work, 'claude-config.json'),
   LOCALCLAUDE_MODS_DIR: join(work, 'mods'),
@@ -590,6 +593,43 @@ try {
   })
 
   // ---- passkeys: added with the authenticator code, then sign-in with no password (a virtual authenticator)
+  await step('the Server page shows health and the update; a server backup is made and downloads only with the authenticator code; /metrics needs its token', async () => {
+    await page.goto(BASE + '/admin/server')
+    await page.waitForSelector('h2:has-text("Health")')
+    await page.waitForSelector('tr[data-row="update"]:has-text("99.0.0 is out")')
+    await page.waitForSelector('.warn:has-text("LocalClaude 99.0.0 is available")')
+    await page.waitForSelector('tr[data-row="online"]:has-text("on ")')
+    // the daily backup ran at start; one more by hand
+    const before = (await page.$$('tr[data-backup]')).length
+    await page.click('form:has(input[name=action][value=backup]) button')
+    await page.waitForSelector('.ok:has-text("Backed up")')
+    const rows = await page.$$('tr[data-backup]')
+    if (rows.length !== before + 1) throw new Error(`backups: ${before} then ${rows.length}`)
+    const name = await rows[0].getAttribute('data-backup')
+    await page.fill(`tr[data-backup="${name}"] input[name=code]`, '000000')
+    await page.click(`tr[data-backup="${name}"] button`)
+    await page.waitForSelector('.err:has-text("code isn’t right")')
+    // another admin downloads it with their code
+    const adm = await signUp(await invite('admin'), 'olu')
+    // admins are told about the release in the app (once, when they open it)
+    await adm.p.waitForSelector('text=/LocalClaude 99.0.0 is available/')
+    await adm.p.goto(BASE + '/admin/server')
+    await adm.p.fill(`tr[data-backup="${name}"] input[name=code]`, totp(adm.secret, 1))
+    const dl = adm.p.waitForEvent('download')
+    await adm.p.click(`tr[data-backup="${name}"] button`)
+    const zip = readFileSync(await (await dl).path())
+    if (zip.readUInt32LE(0) !== 0x04034b50 || !zip.includes('web/users.json') || !zip.includes('web/audit.jsonl')) throw new Error('not a server backup')
+    await adm.c.close()
+    await page.goto(BASE + '/admin/activity?days=1')
+    await page.waitForSelector('td:has-text("Downloaded a server backup")')
+    // metrics: off without the token
+    const no = await fetch(BASE + '/metrics')
+    if (no.status !== 401) throw new Error('metrics without a token: ' + no.status)
+    const m = await fetch(BASE + '/metrics', { headers: { authorization: 'Bearer e2e-metrics-token' } })
+    const text = await m.text()
+    if (m.status !== 200 || !/^localclaude_up 1$/m.test(text) || !/^localclaude_users\{role="admin"\} 2$/m.test(text) || !/^localclaude_update_available 1$/m.test(text)) throw new Error('metrics:\n' + text)
+  })
+
   await step('a passkey is added with the authenticator code, signs in without a password, and stops working once removed', async () => {
     // passkeys need a site name, and an IP address isn't one: this step uses localhost
     const LOCAL = `http://localhost:${PORT}`

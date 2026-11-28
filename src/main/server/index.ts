@@ -4,7 +4,7 @@
 // and every call is checked against the caller's role (see roles.ts).
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync } from 'node:fs'
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statfsSync, statSync, unlinkSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { basename, extname, join, normalize, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
@@ -19,7 +19,8 @@ import { describeAgent } from './devices'
 import { PASSKEY_SCRIPT } from './passkeyScript'
 import { LIMITS, RateLimiter } from './ratelimit'
 import { PASSKEY_ALGS, rpIdFor, verifyAssertion, verifyRegistration } from './webauthn'
-import { sharePage, sharedChatPage, type LinkRow, type ShareRow, accountPage, adminActivityPage, type AuditRow, adminDevicesPage, adminPage, adminUsagePage, type QuotaForm, type UsageRow, invitePage, pendingPage, type DeviceRow, linkGonePage, loginPage, removeUserPage, setupPage, setupTotpPage, type AdminInviteRow } from './pages'
+import { sharePage, sharedChatPage, type LinkRow, type ShareRow, accountPage, adminActivityPage, type AuditRow, adminDevicesPage, adminPage, adminUsagePage, type QuotaForm, type UsageRow, invitePage, pendingPage, type DeviceRow, linkGonePage, loginPage, removeUserPage, setupPage, setupTotpPage, type AdminInviteRow, adminServerPage, type HealthInfo } from './pages'
+import { ServerBackups, UpdateCheck, RELEASES_URL, folderSize, metricsText, type Metric } from './ops'
 import { checkCall, filterResult, GUEST_QUIET, guestArgs, isAdminOnly, isUnattendedMode, maySee, ROLES, type Role, type Scope } from './roles'
 import { Workspaces, type ChatAccess, type ShareLevel } from './workspaces'
 import { addMemory, editMemory, removeMemory, setMemory } from '../memory'
@@ -61,6 +62,12 @@ export interface WebServerOptions {
   /** cookies without the Secure flag (only for plain-http testing on a LAN) */
   insecureCookies: boolean
   version: string
+  /** a token for /metrics (Prometheus); /metrics is off without one */
+  metricsToken?: string
+  /** false turns off the daily check for a newer release */
+  updateCheck?: boolean
+  /** where to ask for the newest release (tests point it elsewhere) */
+  updateUrl?: string
 }
 
 interface CallContext {
@@ -133,6 +140,11 @@ export class WebServer {
   private permChat = new Map<string, string>()
   /** wrong sign-ins for someone's account since they last signed in: told on their next page */
   private signinAlerts = new Map<string, number>()
+  readonly backups: ServerBackups
+  readonly updates: UpdateCheck
+  private startedAt = Date.now()
+  /** admins told about this release already (once per server run) */
+  private updateTold = new Set<string>()
   /** passkey challenges waiting for the browser's answer: sign-ins by cookie, new passkeys by session */
   private pkChallenges = new Map<string, { challenge: string; expires: number; origin: string; rpId: string; userId?: string }>()
   private limits = {
@@ -162,6 +174,8 @@ export class WebServer {
     this.usage = new UsageLog(join(o.dataDir, 'web', 'usage.jsonl'))
     this.auditLog = new AuditLog(join(o.dataDir, 'web', 'audit.jsonl'), o.secret)
     this.workspaces = new Workspaces(join(o.dataDir, 'web', 'shares.json'))
+    this.backups = new ServerBackups(join(o.dataDir, 'web'), join(o.dataDir, 'backups', 'server'))
+    this.updates = new UpdateCheck(o.version, o.updateUrl || RELEASES_URL)
     if (!this.auditLog.startCheck.ok) log('warn', `web: the audit log was changed or cut off at entry ${this.auditLog.startCheck.at + 1}`)
     // a session that ends (sign-out, removed account, role change) loses its live updates at once
     this.auth.onSessionsEnded = (hashes) => {
@@ -396,6 +410,114 @@ export class WebServer {
     return undefined
   }
 
+  // ---------------------------------------------------------------- running the server
+  /** Write a server backup now (by someone, or on schedule). */
+  private backupNow(by?: WebUser, req?: IncomingMessage, deviceId?: string): { name: string } | null {
+    try {
+      const b = this.backups.run()
+      log('info', `web: server backup written (${b.name}, ${Math.round(b.size / 1024)} KB)`)
+      if (by) this.record('backup.server', { req, user: by, deviceId, target: { kind: 'server', name: b.name } })
+      return b
+    } catch (e) {
+      log('error', 'web: server backup failed:', e)
+      this.record('backup.failed', { req, user: by, byName: by ? undefined : 'LocalClaude', deviceId, detail: (e as Error).message, dedupe: 'backup.failed' })
+      return null
+    }
+  }
+
+  private async checkUpdate(): Promise<void> {
+    const before = this.updates.state.latest
+    const st = await this.updates.check()
+    if (st.error) log('warn', `web: couldn't check for a newer release: ${st.error}`)
+    else if (this.updates.available && st.latest !== before) {
+      log('info', `web: LocalClaude ${st.latest} is available (this server runs ${this.o.version})`)
+      this.updateTold.clear()
+      for (const c of this.clients.values())
+        if (c.role === 'admin') {
+          this.updateTold.add(c.userId)
+          c.res.write(`data: ${encodeWire({ ch: 'web:notice', payload: { text: `LocalClaude ${st.latest} is available. This server runs ${this.o.version}.`, link: { href: '/admin/server', label: 'How to update' } } })}\n\n`)
+        }
+    }
+  }
+
+  private async health(): Promise<HealthInfo> {
+    const mem = process.memoryUsage()
+    let disk: HealthInfo['disk']
+    try {
+      const st = statfsSync(this.o.dataDir)
+      disk = { free: st.bavail * st.bsize, total: st.blocks * st.bsize }
+    } catch {
+      disk = undefined
+    }
+    const ids = ((await this.o.handlers.get('sessions:list')?.()) ?? []) as { id: string }[]
+    const running = this.o.handlers.get('sessions:running')
+    let chatsRunning = 0
+    if (running) for (const m of ids) if (await running(m.id)) chatsRunning++
+    const online = new Set([...this.clients.values()].map((c) => c.userId))
+    const devices = new Set([...this.clients.values()].map((c) => c.deviceId ?? c.session))
+    const chain = this.auditLog.verify()
+    const chatBackups = (await this.o.handlers.get('backup:status')?.()) as HealthInfo['chatBackups'] | undefined
+    return {
+      version: this.o.version,
+      update: { ...this.updates.state, off: this.o.updateCheck === false, available: this.updates.available },
+      uptimeSec: Math.floor((Date.now() - this.startedAt) / 1000),
+      memory: { rss: mem.rss, heap: mem.heapUsed },
+      disk,
+      dataSize: folderSize(this.o.dataDir),
+      online: online.size,
+      devicesOnline: devices.size,
+      signedIn: this.auth.listSessions().length,
+      chatsRunning,
+      failures24h: this.auditLog.query({ from: Date.now() - 86_400_000, cat: 'problems' }).filter((e) => e.a.startsWith('signin.')).length,
+      chain: { ok: chain.ok, count: chain.count },
+      backups: this.backups.list(),
+      backupDir: this.backups.dir,
+      backupError: this.backups.lastError,
+      chatBackups: chatBackups ? { hasPassword: !!chatBackups.hasPassword, lastAt: chatBackups.lastAt, lastError: chatBackups.lastError } : undefined,
+      metrics: !!this.o.metricsToken
+    }
+  }
+
+  private async serverHtml(extra: { notice?: string; error?: string } = {}): Promise<string> {
+    return adminServerPage({ info: await this.health(), pendingDevices: this.auth.listDevices().filter((d) => d.status === 'pending').length, ...extra })
+  }
+
+  /** Numbers for Prometheus, behind a bearer token (off without one). */
+  private async metrics(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const token = this.o.metricsToken
+    if (!token) return send(res, 404, 'text/plain', 'Not found')
+    const given = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1] ?? ''
+    const a = createHash('sha256').update(given).digest()
+    const b = createHash('sha256').update(token).digest()
+    if (!timingSafeEqual(a, b)) {
+      res.setHeader('www-authenticate', 'Bearer')
+      return send(res, 401, 'text/plain', 'Unauthorized')
+    }
+    const h = await this.health()
+    const users = this.auth.listUsers()
+    const today = this.usage.since(Date.now() - 86_400_000)
+    const g = (name: string, help: string, value: number | { labels: Record<string, string>; value: number }[]): Metric => ({ name, help, type: 'gauge', values: typeof value === 'number' ? [{ value }] : value })
+    const body = metricsText([
+      g('localclaude_up', 'The server is running.', 1),
+      g('localclaude_info', 'Version of this server.', [{ labels: { version: h.version }, value: 1 }]),
+      g('localclaude_uptime_seconds', 'Seconds since the server started.', h.uptimeSec),
+      g('localclaude_resident_memory_bytes', 'Memory the server process uses.', h.memory.rss),
+      g('localclaude_disk_free_bytes', 'Free space where the data folder is.', h.disk?.free ?? 0),
+      g('localclaude_data_bytes', 'Size of the data folder.', h.dataSize),
+      g('localclaude_users', 'Accounts by role (turned-off accounts left out).', (['admin', 'member', 'guest'] as const).map((role) => ({ labels: { role }, value: users.filter((u) => u.role === role && !u.disabled).length }))),
+      g('localclaude_people_online', 'People with the app open now.', h.online),
+      g('localclaude_signed_in_browsers', 'Browser sessions that are signed in.', h.signedIn),
+      g('localclaude_chats_running', 'Chats where Claude is working now.', h.chatsRunning),
+      g('localclaude_signin_failures_24h', 'Wrong or refused sign-ins in the last 24 hours.', h.failures24h),
+      g('localclaude_tokens_24h', 'Tokens used in the last 24 hours.', today.reduce((n, e) => n + (e.in ?? 0) + (e.out ?? 0), 0)),
+      g('localclaude_audit_log_ok', '1 while the activity log is unchanged.', h.chain.ok ? 1 : 0),
+      g('localclaude_server_backup_last_timestamp_seconds', 'When the newest server backup was made.', h.backups[0] ? Math.floor(h.backups[0].at / 1000) : 0),
+      g('localclaude_update_available', '1 when a newer release is out.', h.update.available ? 1 : 0)
+    ])
+    res.writeHead(200, { 'content-type': 'text/plain; version=0.0.4; charset=utf-8', 'cache-control': 'no-store' })
+    res.end(body)
+  }
+
   // ---------------------------------------------------------------- sharing
   private async chatMeta(id: string): Promise<{ id: string; title: string; updatedAt?: number } | undefined> {
     const metas = (await this.o.handlers.get('sessions:list')?.()) as { id: string; title: string; updatedAt?: number }[] | undefined
@@ -596,6 +718,13 @@ export class WebServer {
       for (const [t, s] of this.pendingSetup) if (s.expires < now) this.pendingSetup.delete(t)
       for (const [t, c] of this.pkChallenges) if (c.expires < now) this.pkChallenges.delete(t)
     }, 25_000).unref()
+    // once an hour: the daily server backup and the daily check for a newer release
+    const hourly = (): void => {
+      if (this.auth.hasAccount && this.backups.due()) this.backupNow()
+      if (this.o.updateCheck !== false && (!this.updates.state.checkedAt || Date.now() - this.updates.state.checkedAt >= 86_400_000)) void this.checkUpdate()
+    }
+    setTimeout(hourly, 5_000).unref()
+    setInterval(hourly, 3_600_000).unref()
     return new Promise((ok, fail) => {
       server.once('error', fail)
       server.listen(this.o.port, this.o.host, () => {
@@ -651,6 +780,7 @@ export class WebServer {
     if (!this.o.insecureCookies) res.setHeader('Strict-Transport-Security', 'max-age=31536000')
 
     if (path === '/healthz') return send(res, 200, 'text/plain', 'ok')
+    if (path === '/metrics') return this.metrics(req, res)
     if (path === '/robots.txt') return send(res, 200, 'text/plain', 'User-agent: *\nDisallow: /\n')
     // the home-screen icon and app manifest, which browsers fetch without the session cookie
     if (path === '/manifest.webmanifest' || path === '/icon.png') return this.static(res, path)
@@ -1001,6 +1131,7 @@ export class WebServer {
       const days = [7, 30, 90].includes(Number(url.searchParams.get('days'))) ? Number(url.searchParams.get('days')) : 30
       if (path === '/admin/usage') return html(res, 200, this.usageHtml(days))
       if (path === '/admin/activity') return html(res, 200, this.activityHtml(url))
+      if (path === '/admin/server') return html(res, 200, await this.serverHtml())
       if (path === '/admin/activity.csv') {
         const q = this.activityQuery(url)
         res.writeHead(200, {
@@ -1035,6 +1166,28 @@ export class WebServer {
     if (req.method !== 'POST') return send(res, 405, 'text/plain', 'Method not allowed')
     if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
     const f = await readForm(req)
+    if (path === '/admin/server') {
+      if (f.action === 'backup') {
+        const b = this.backupNow(user, req, currentDevice)
+        return b ? html(res, 200, await this.serverHtml({ notice: `Backed up: ${b.name}.` })) : html(res, 500, await this.serverHtml({ error: `The backup failed: ${this.backups.lastError}` }))
+      }
+      if (f.action === 'check') {
+        await this.checkUpdate()
+        return redirect(res, '/admin/server')
+      }
+      if (f.action === 'download') {
+        const file = this.backups.path(f.file ?? '')
+        if (!file) return html(res, 404, await this.serverHtml({ error: 'That backup is no longer there.' }))
+        if (!this.auth.verifyCode(user.id, String(f.code ?? ''))) {
+          this.record('signin.wrong', { req, user, deviceId: currentDevice, detail: 'wrong authenticator code to download a server backup' })
+          return html(res, 400, await this.serverHtml({ error: 'That code isn’t right. Use the current code from your authenticator app.' }))
+        }
+        this.record('backup.downloaded', { req, user, deviceId: currentDevice, target: { kind: 'server', name: f.file! } })
+        res.writeHead(200, { 'content-type': 'application/zip', 'content-disposition': `attachment; filename="localclaude-${f.file}"`, 'cache-control': 'no-store', 'content-length': statSync(file).size })
+        return void createReadStream(file).pipe(res)
+      }
+      return redirect(res, '/admin/server')
+    }
     if (path === '/admin/invite') {
       const role = ROLES.includes(f.role as Role) ? (f.role as Role) : 'member'
       const ttl = { '1h': 3600_000, '1d': 86_400_000, '7d': 7 * 86_400_000, '30d': 30 * 86_400_000 }[f.ttl ?? '7d'] ?? 7 * 86_400_000
@@ -1510,6 +1663,10 @@ export class WebServer {
     if (failed) {
       this.signinAlerts.delete(user.id)
       res.write(`data: ${encodeWire({ ch: 'web:notice', payload: { text: `${failed} wrong sign-in ${failed === 1 ? 'try' : 'tries'} for your account since you last signed in.`, link: { href: '/account', label: 'See where from' } } })}\n\n`)
+    }
+    if (user.role === 'admin' && this.updates.available && !this.updateTold.has(user.id)) {
+      this.updateTold.add(user.id)
+      res.write(`data: ${encodeWire({ ch: 'web:notice', payload: { text: `LocalClaude ${this.updates.state.latest} is available. This server runs ${this.o.version}.`, link: { href: '/admin/server', label: 'How to update' } } })}\n\n`)
     }
     req.on('close', () => {
       this.clients.delete(id)

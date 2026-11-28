@@ -512,8 +512,8 @@ export function pendingPage(o: { device: string; username: string }): string {
   )
 }
 
-const adminNavFull = (cur: 'people' | 'devices' | 'usage' | 'activity', pending: number): string =>
-  `<nav class="tabs"><a href="/admin"${cur === 'people' ? ' aria-current="page"' : ''}>People</a><a href="/admin/devices"${cur === 'devices' ? ' aria-current="page"' : ''}>Devices${pending ? ` <span class="badge admin">${pending} waiting</span>` : ''}</a><a href="/admin/usage"${cur === 'usage' ? ' aria-current="page"' : ''}>Usage</a><a href="/admin/activity"${cur === 'activity' ? ' aria-current="page"' : ''}>Activity</a></nav>`
+const adminNavFull = (cur: 'people' | 'devices' | 'usage' | 'activity' | 'server', pending: number): string =>
+  `<nav class="tabs"><a href="/admin"${cur === 'people' ? ' aria-current="page"' : ''}>People</a><a href="/admin/devices"${cur === 'devices' ? ' aria-current="page"' : ''}>Devices${pending ? ` <span class="badge admin">${pending} waiting</span>` : ''}</a><a href="/admin/usage"${cur === 'usage' ? ' aria-current="page"' : ''}>Usage</a><a href="/admin/activity"${cur === 'activity' ? ' aria-current="page"' : ''}>Activity</a><a href="/admin/server"${cur === 'server' ? ' aria-current="page"' : ''}>Server</a></nav>`
 const adminNav = adminNavFull
 
 export interface RulesView {
@@ -942,6 +942,108 @@ export function sharedChatPage(o: { title: string; owner: string; updatedAt?: nu
 <p class="small">Shared by ${esc(o.owner)}${o.updatedAt ? ` · last message ${esc(when(o.updatedAt))}` : ''} · read only</p>
 ${body || '<p class="muted">This chat has no messages yet.</p>'}
 <p class="muted small" style="margin-top:24px">Files, images and artifacts in the chat aren't shown here.</p>`,
+    true
+  )
+}
+
+// ---------------------------------------------------------------- the server: health, backups, updates
+export interface HealthInfo {
+  version: string
+  update: { latest?: string; url?: string; checkedAt?: number; error?: string; off: boolean; available: boolean }
+  uptimeSec: number
+  memory: { rss: number; heap: number }
+  disk?: { free: number; total: number }
+  dataSize: number
+  online: number
+  devicesOnline: number
+  signedIn: number
+  chatsRunning: number
+  failures24h: number
+  chain: { ok: boolean; count: number }
+  backups: { name: string; size: number; at: number }[]
+  backupDir: string
+  backupError?: string
+  chatBackups?: { hasPassword: boolean; lastAt?: number; lastError?: string }
+  metrics: boolean
+}
+
+const fmtBytes = (n: number): string => {
+  if (n < 1024) return `${n} B`
+  const u = ['KB', 'MB', 'GB', 'TB']
+  let v = n
+  let i = -1
+  do {
+    v /= 1024
+    i++
+  } while (v >= 1024 && i < u.length - 1)
+  return `${v < 10 ? v.toFixed(1) : Math.round(v)} ${u[i]}`
+}
+
+const fmtUptime = (s: number): string => {
+  const d = Math.floor(s / 86400)
+  const h = Math.floor((s % 86400) / 3600)
+  const m = Math.floor((s % 3600) / 60)
+  return d ? `${d} day${d === 1 ? '' : 's'}, ${h} hour${h === 1 ? '' : 's'}` : h ? `${h} hour${h === 1 ? '' : 's'}, ${m} min` : `${Math.max(1, m)} min`
+}
+
+export function adminServerPage(o: { info: HealthInfo; pendingDevices: number; notice?: string; error?: string; now?: number }): string {
+  const now = o.now ?? Date.now()
+  const i = o.info
+  const up = i.update
+  const lowDisk = i.disk && i.disk.free < Math.min(2 * 1024 ** 3, i.disk.total * 0.05)
+  const update = up.off
+    ? '<span class="muted">Checking is turned off</span>'
+    : up.available
+      ? `<b>${esc(up.latest!)} is out</b>${up.url ? ` · <a href="${esc(up.url)}" target="_blank" rel="noopener noreferrer">What's new</a>` : ''}`
+      : up.latest
+        ? `Up to date <small class="muted">(checked ${relative(up.checkedAt!, now)})</small>`
+        : up.error
+          ? `<span class="muted">Couldn't check: ${esc(up.error)}</span>`
+          : '<span class="muted">Not checked yet</span>'
+  const row = (k: string, v: string, attr = ''): string => `<tr${attr}><td class="muted">${esc(k)}</td><td>${v}</td></tr>`
+  const backups = i.backups.length
+    ? `<table class="backups">${i.backups
+        .map(
+          (b) => `<tr data-backup="${esc(b.name)}"><td>${esc(when(b.at))}<br><small class="muted">${esc(b.name)} · ${fmtBytes(b.size)}</small></td>
+<td><form method="post" action="/admin/server" class="row">${hidden('action', 'download')}${hidden('file', b.name)}<input name="code" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="Code" aria-label="Authenticator code to download ${esc(b.name)}" required style="width:7em"><button type="submit" class="secondary btn-sm">Download</button></form></td></tr>`
+        )
+        .join('')}</table>`
+    : '<p class="muted">No server backup yet.</p>'
+  return page(
+    'Server',
+    `<h1>Accounts</h1>
+${adminNavFull('server', o.pendingDevices)}
+${notice(o.notice)}${err(o.error)}
+${up.available ? `<div class="warn" role="status"><b>LocalClaude ${esc(up.latest!)} is available.</b> This server runs ${esc(i.version)}. To update with Docker: <code>git pull</code>, then <code>docker compose up -d --build</code>. Back up first (below).</div>` : ''}
+${lowDisk ? `<div class="warn" role="alert"><b>The disk is nearly full:</b> ${fmtBytes(i.disk!.free)} left. Chats and backups stop being saved when it runs out.</div>` : ''}
+${i.chain.ok ? '' : '<div class="warn" role="alert"><b>The activity log was changed.</b> See <a href="/admin/activity">Activity</a>.</div>'}
+<h2>Health</h2>
+<table class="health">
+${row('Version', esc(i.version))}
+${row('Updates', update, ' data-row="update"')}
+${row('Running for', esc(fmtUptime(i.uptimeSec)))}
+${row('Memory', `${fmtBytes(i.memory.rss)} <small class="muted">(${fmtBytes(i.memory.heap)} in use by the app)</small>`)}
+${row('Disk', i.disk ? `${fmtBytes(i.disk.free)} free of ${fmtBytes(i.disk.total)}` : '<span class="muted">Unknown</span>')}
+${row('Data folder', fmtBytes(i.dataSize))}
+${row('Online now', `${i.online} ${i.online === 1 ? 'person' : 'people'} on ${i.devicesOnline} device${i.devicesOnline === 1 ? '' : 's'} <small class="muted">· ${i.signedIn} signed-in browser${i.signedIn === 1 ? '' : 's'}</small>`, ' data-row="online"')}
+${row('Chats working now', String(i.chatsRunning))}
+${row('Wrong sign-ins, last 24 hours', i.failures24h ? `<a href="/admin/activity?kind=problems&amp;days=1">${i.failures24h}</a>` : '0')}
+${row('Activity log', i.chain.ok ? `${i.chain.count} entries, unchanged` : '<b>changed</b>')}
+</table>
+<p class="muted small">For a monitor such as Uptime Kuma, <code>/healthz</code> answers <code>ok</code> without signing in.${i.metrics ? ' <code>/metrics</code> gives these numbers to Prometheus, with the token you set.' : ' Set <code>LOCALCLAUDE_METRICS_TOKEN</code> to have <code>/metrics</code> give these numbers to Prometheus.'}</p>
+<h2>Server backups</h2>
+<p>A copy of accounts, devices, shares, usage and the activity log, made every day and when you ask. The newest 14 are kept in <code>${esc(i.backupDir)}</code>. They hold password hashes and authenticator secrets, so downloading one needs your authenticator code.</p>
+${i.backupError ? `<div class="err" role="alert">The last backup failed: ${esc(i.backupError)}</div>` : ''}
+<form method="post" action="/admin/server">${hidden('action', 'backup')}<button type="submit" class="secondary btn-sm">Back up now</button></form>
+${backups}
+<p class="muted small">To restore: stop LocalClaude, unzip the backup into the data folder (it fills <code>web/</code>), and start it again.</p>
+<h2>Chats, projects and memory</h2>
+<p>${
+      i.chatBackups?.hasPassword
+        ? `Password-protected backups are on${i.chatBackups.lastAt ? `; the last one was ${relative(i.chatBackups.lastAt, now)}` : ''}.${i.chatBackups.lastError ? ` <b>The last one failed: ${esc(i.chatBackups.lastError)}</b>` : ''}`
+        : '<b>Not backed up.</b> Set a backup password in the app under Settings → Backups, and they are copied every day.'
+    }</p>
+<p style="margin-top:24px"><a href="/account">Your account</a> · <a href="/">Back to LocalClaude</a></p>`,
     true
   )
 }
