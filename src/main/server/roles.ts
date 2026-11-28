@@ -193,7 +193,16 @@ const PROJECT_SCOPED = new Set([
 export interface Scope {
   chat: (chatId: string) => 'owner' | 'view' | 'chat' | null
   project: (projectId: string) => boolean
+  /**
+   * What shows in their lists and live updates, when that's less than what they may open: a super admin
+   * may open every chat, but only sees everyone's in the sidebar with "Show everyone's chats" on.
+   */
+  listedChat?: (chatId: string) => boolean
+  listedProject?: (projectId: string) => boolean
 }
+
+const listedChat = (scope: Scope) => scope.listedChat ?? ((id: string) => !!scope.chat(id))
+const listedProject = (scope: Scope) => scope.listedProject ?? scope.project
 
 export function chatIdOf(ch: string, args: unknown[]): string | undefined {
   if (ch === 'chat:send') {
@@ -254,12 +263,12 @@ export function filterResult(role: Role, ch: string, value: unknown, scope: Scop
     Array.isArray(list) ? list.filter((x) => x && typeof x === 'object' && ok(String((x as Record<string, unknown>)[key]))) : list
   switch (ch) {
     case 'sessions:list':
-      return keep(value, 'id', (id) => !!scope.chat(id))
+      return keep(value, 'id', listedChat(scope))
     case 'search:chats':
     case 'artifacts:all':
-      return keep(value, 'sessionId', (id) => !!scope.chat(id))
+      return keep(value, 'sessionId', listedChat(scope))
     case 'projects:list':
-      return role === 'guest' ? [] : keep(value, 'id', scope.project)
+      return role === 'guest' ? [] : keep(value, 'id', listedProject(scope))
     default:
       return value
   }
@@ -269,7 +278,7 @@ export function filterResult(role: Role, ch: string, value: unknown, scope: Scop
 export function maySee(ch: string, payload: unknown, scope: Scope, role: Role): boolean {
   if (ch.startsWith('web:')) return true
   // a notification click opens a chat: only for those who can see it
-  if (ch === 'app:open-session') return typeof payload === 'string' && !!scope.chat(payload)
+  if (ch === 'app:open-session') return typeof payload === 'string' && listedChat(scope)(payload)
   // the app's own news (sign-in, downloads, remote access): not for guests
   if (ch !== 'agent:event') return role !== 'guest'
   const e = (payload ?? {}) as { type?: string; sessionId?: unknown; request?: { sessionId?: unknown }; meta?: { id?: unknown }; project?: { id?: unknown } }
@@ -277,16 +286,16 @@ export function maySee(ch: string, payload: unknown, scope: Scope, role: Role): 
     case 'account':
       return true
     case 'permission':
-      return typeof e.request?.sessionId === 'string' && !!scope.chat(e.request.sessionId)
+      return typeof e.request?.sessionId === 'string' && listedChat(scope)(e.request.sessionId)
     case 'meta':
-      return typeof e.meta?.id === 'string' && !!scope.chat(e.meta.id)
+      return typeof e.meta?.id === 'string' && listedChat(scope)(e.meta.id)
     case 'project':
-      return typeof e.project?.id === 'string' && scope.project(e.project.id)
+      return typeof e.project?.id === 'string' && listedProject(scope)(e.project.id)
     case 'global-memory':
       // someone's own memory: only they hear about it
       return typeof e.sessionId === 'string' && scope.chat(e.sessionId) === 'owner'
     default:
-      return typeof e.sessionId === 'string' && !!scope.chat(e.sessionId)
+      return typeof e.sessionId === 'string' && listedChat(scope)(e.sessionId)
   }
 }
 

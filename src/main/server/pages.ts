@@ -53,7 +53,7 @@ select{padding:8px 10px;border-radius:10px;border:1px solid var(--border);backgr
 .btn-sm{width:auto;margin:0;padding:6px 12px;font-size:13px;border-radius:8px}
 .btn-danger{background:transparent;color:var(--err);border:1px solid var(--border)}
 .badge{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.03em;text-transform:uppercase;padding:2px 7px;border-radius:999px;background:rgba(128,128,128,.14);color:var(--muted)}
-.badge.admin{background:rgba(194,96,62,.14);color:var(--accent)}
+.badge.admin{background:rgba(194,96,62,.14);color:var(--accent)}.badge.super{background:var(--accent);color:#fff}
 .badge.off{background:rgba(179,38,30,.12);color:var(--err)}
 .badge.on{background:rgba(46,125,50,.14);color:#2e7d32}
 .tabs{display:flex;gap:4px;overflow-x:auto;margin:4px 0 8px;border-bottom:1px solid var(--border)}
@@ -350,6 +350,9 @@ export interface AdminUserRow {
   sessions: number
   passkeys?: number
   isYou: boolean
+  superAdmin?: boolean
+  /** the first admin: always an admin and a super admin */
+  owner?: boolean
 }
 
 export interface AdminInviteRow {
@@ -366,9 +369,9 @@ export interface AdminInviteRow {
 }
 
 const ROLE_SUMMARY: Record<RoleName, string> = {
-  admin: 'Everything, including accounts, sign-ins and server settings.',
-  member: 'All chats, projects and memory. Can’t change sign-ins, keys, settings or accounts.',
-  guest: 'Only the chats they start. Can’t see anything else or change settings.'
+  admin: 'Accounts, sign-ins and server settings, with their own chats and projects.',
+  member: 'Their own chats, projects and memory, and chats shared with them. Can’t change sign-ins, keys, server settings or accounts.',
+  guest: 'Only the chats they start and chats shared with them. No projects or memory.'
 }
 
 function status(u: AdminUserRow, now: number): string {
@@ -378,14 +381,14 @@ function status(u: AdminUserRow, now: number): string {
   return '<span class="muted">Active</span>'
 }
 
-export function adminPage(o: { users: AdminUserRow[]; invites: AdminInviteRow[]; pendingDevices?: number; newLink?: { url: string; label: string }; notice?: string; error?: string; now?: number }): string {
+export function adminPage(o: { users: AdminUserRow[]; invites: AdminInviteRow[]; pendingDevices?: number; viewerIsSuper?: boolean; newLink?: { url: string; label: string }; notice?: string; error?: string; now?: number }): string {
   const now = o.now ?? Date.now()
   const option = (r: RoleName, cur: RoleName): string => `<option value="${r}"${r === cur ? ' selected' : ''}>${ROLE_LABEL[r]}</option>`
   const users = o.users
     .map(
       (u) => `<tr data-user="${esc(u.username)}">
 <td><b>${esc(u.name)}</b>${u.isYou ? ' <span class="muted">(you)</span>' : ''}<br><small class="muted">${esc(u.username)}</small></td>
-<td><span class="badge ${u.role === 'admin' ? 'admin' : ''}">${ROLE_LABEL[u.role]}</span><br>${status(u, now)}</td>
+<td><span class="badge ${u.role === 'admin' ? 'admin' : ''}">${ROLE_LABEL[u.role]}</span>${u.superAdmin ? ` <span class="badge super" title="Sees and can do everything in every chat and project">Super admin${u.owner ? ' · owner' : ''}</span>` : ''}<br>${status(u, now)}</td>
 <td><small class="muted">${u.lastLoginAt ? 'signed in ' + relative(u.lastLoginAt, now) : 'never signed in'}<br>${u.sessions} browser${u.sessions === 1 ? '' : 's'}${u.passkeys ? ` · ${u.passkeys} passkey${u.passkeys === 1 ? '' : 's'}` : ''}</small></td>
 <td><div class="row">
 <form method="post" action="/admin/user" class="row"><input type="hidden" name="id" value="${esc(u.id)}"><input type="hidden" name="action" value="role">
@@ -398,7 +401,12 @@ ${
 }
 ${u.sessions && !u.isYou ? `<form method="post" action="/admin/user"><input type="hidden" name="id" value="${esc(u.id)}"><input type="hidden" name="action" value="signout"><button type="submit" class="secondary btn-sm">Sign out</button></form>` : ''}
 <form method="post" action="/admin/user"><input type="hidden" name="id" value="${esc(u.id)}"><input type="hidden" name="action" value="reset"><button type="submit" class="secondary btn-sm" title="A one-time link to choose a new password and authenticator">Reset link</button></form>
-${u.isYou ? '' : `<a class="btn-sm" href="/admin/remove?id=${encodeURIComponent(u.id)}">Remove…</a>`}
+${
+  o.viewerIsSuper && u.role === 'admin' && !u.owner
+    ? `<form method="post" action="/admin/user"><input type="hidden" name="id" value="${esc(u.id)}"><input type="hidden" name="action" value="${u.superAdmin ? 'unsuper' : 'super'}"><button type="submit" class="secondary btn-sm">${u.superAdmin ? 'Remove super admin' : 'Make super admin'}</button></form>`
+    : ''
+}
+${u.isYou || u.owner ? '' : `<a class="btn-sm" href="/admin/remove?id=${encodeURIComponent(u.id)}">Remove…</a>`}
 </div></td></tr>`
     )
     .join('')
@@ -420,6 +428,7 @@ ${u.isYou ? '' : `<a class="btn-sm" href="/admin/remove?id=${encodeURIComponent(
     `<h1>Accounts</h1>
 ${adminNav('people', o.pendingDevices ?? 0)}
 <p>Everyone who can sign in to this LocalClaude. Each person gets their own username, password and authenticator.</p>
+<p class="muted small">Chats are private to whoever started them. A <b>super admin</b> can turn on <i>Show everyone’s chats</i> in their account menu. While it’s on, like sudo, they can open and do everything in every chat and project, and each time they use someone else’s chat it’s kept in Activity. With it off they’re an admin like any other. The first admin is the server’s owner and always a super admin; only super admins can make or change other super admins.</p>
 ${notice(o.notice)}${err(o.error)}
 ${
   o.newLink

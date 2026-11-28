@@ -414,6 +414,42 @@ try {
     await call(sam, 'settings:set', { theme: adminTheme })
   })
 
+  await step('the owner is a super admin: with everyone’s chats on, they see and use every chat, and it’s logged', async () => {
+    const sam = member.p
+    await page.goto(BASE + '/admin')
+    await page.waitForSelector('tr[data-user="partha"] .badge.super:has-text("Super admin · owner")')
+    if (await page.$('tr[data-user="sam"] button:has-text("Make super admin")')) throw new Error('a member can be made a super admin')
+    await sam.goto(BASE + '/')
+    await sam.click('.side-new')
+    await sam.waitForSelector('.composer-input')
+    await sam.fill('.composer-input', 'private from sam')
+    await sam.press('.composer-input', 'Enter')
+    await sam.waitForFunction(() => [...document.querySelectorAll('.turn')].some((t) => t.innerText.includes('Echo: private from sam')) && !document.querySelector('.send.stop'))
+    const chat = (await call(sam, 'sessions:list')).value.find((x) => x.title?.includes('private from sam'))?.id ?? (await call(sam, 'sessions:list')).value[0].id
+    // off by default: an admin like any other
+    if ((await call(page, 'sessions:list')).value.some((x) => x.id === chat)) throw new Error('listed before turning it on')
+    const before = await call(page, 'chat:send', { sessionId: chat, text: 'x', attachments: [] })
+    if (before.ok) throw new Error('a super admin used a chat with everyone’s chats off')
+    await page.goto(BASE + '/')
+    await page.click('.account-menu')
+    await page.click('.menu-item:has-text("Show everyone’s chats")')
+    await page.waitForSelector(`.session-item .owner-tag[data-owner="sam"]`)
+    await page.click('.session-item:has(.owner-tag)')
+    await page.waitForFunction(() => [...document.querySelectorAll('.turn')].some((t) => t.innerText.includes('Echo: private from sam')))
+    await page.fill('.composer-input', 'hello from the super admin')
+    await page.press('.composer-input', 'Enter')
+    await page.waitForFunction(() => [...document.querySelectorAll('.turn')].some((t) => t.innerText.includes('Echo: hello from the super admin')) && !document.querySelector('.send.stop'))
+    if (!(await call(page, 'projects:list')).ok) throw new Error('projects:list')
+    await page.goto(BASE + '/admin/activity')
+    await page.waitForSelector('td:has-text("Opened someone else’s chat as super admin")')
+    // off again: back to their own chats
+    await call(page, 'settings:set', { showAllChats: false })
+    if ((await call(page, 'sessions:list')).value.some((x) => x.id === chat)) throw new Error('still listed after turning it off')
+    // sam still owns it and sees the super admin's message
+    await sam.reload()
+    await sam.waitForFunction(() => [...document.querySelectorAll('.turn')].some((t) => t.innerText.includes('hello from the super admin')))
+  })
+
   await step('turning an account off signs it out at once; there is always an admin', async () => {
     const id = (await call(page, 'web:session')).value.user.id
     await page.goto(BASE + '/admin')
@@ -620,7 +656,15 @@ try {
     const zip = readFileSync(await (await dl).path())
     if (zip.readUInt32LE(0) !== 0x04034b50 || !zip.includes('web/users.json') || !zip.includes('web/audit.jsonl')) throw new Error('not a server backup')
     await adm.c.close()
+    // the owner makes another admin a super admin, and stops it
+    await page.goto(BASE + '/admin')
+    await page.click('tr[data-user="olu"] button:has-text("Make super admin")')
+    await page.waitForSelector('tr[data-user="olu"] .badge.super')
+    await page.click('tr[data-user="olu"] button:has-text("Remove super admin")')
+    await page.waitForSelector('tr[data-user="olu"] button:has-text("Make super admin")')
+    if (await page.$('tr[data-user="olu"] .badge.super')) throw new Error('still a super admin')
     await page.goto(BASE + '/admin/activity?days=1')
+    await page.waitForSelector('td:has-text("Made a super admin")')
     await page.waitForSelector('td:has-text("Downloaded a server backup")')
     // metrics: off without the token
     const no = await fetch(BASE + '/metrics')

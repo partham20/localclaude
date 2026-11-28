@@ -1772,7 +1772,25 @@ async function serverMode(): Promise<void> {
   assert.deepEqual(auth.signIn('sam', 'member password long', totpAt(gSecret, cur)), { ok: false, reason: 'disabled' })
   assert.equal(auth.updateUser(admin.id, member.id, { disabled: false, role: 'admin' }), null)
   assert.equal(auth.updateUser(admin.id, admin.id, { role: 'member' }), null, 'with another admin, the first can step down')
+  assert.ok(!auth.isSuper(admin.id), 'an owner who stepped down isn’t a super admin')
+  assert.ok(auth.maySetSuper(member.id), 'with no super admin left, any admin may make one')
   assert.equal(auth.updateUser(member.id, admin.id, { role: 'admin' }), null)
+  // super admins: the owner always is (while an admin), and only super admins make more
+  assert.ok(auth.isSuper(admin.id) && !auth.isSuper(member.id) && !auth.maySetSuper(member.id))
+  assert.equal(auth.listUsers().find((x) => x.id === member.id)?.superAdmin, false)
+  assert.match(auth.setSuper(member.id, member.id, true)!, /Only a super admin/)
+  assert.match(auth.updateUser(member.id, admin.id, { name: 'x' })!, /Only a super admin/)
+  assert.match(auth.deleteUser(member.id, admin.id)!, /owner/)
+  assert.throws(() => auth.createResetLink(member.id, admin.id), /Only a super admin/)
+  assert.match(auth.setSuper(admin.id, guest.id, true)!, /admin first/)
+  assert.match(auth.setSuper(admin.id, admin.id, false)!, /always a super admin/)
+  assert.equal(auth.setSuper(admin.id, member.id, true), null)
+  assert.ok(auth.isSuper(member.id))
+  assert.equal(auth.updateUser(admin.id, member.id, { disabled: true }), null)
+  assert.ok(!auth.isSuper(member.id), 'a turned-off account has no super powers')
+  assert.equal(auth.updateUser(admin.id, member.id, { disabled: false, role: 'member' }), null)
+  assert.equal(auth.updateUser(admin.id, member.id, { role: 'admin' }), null)
+  assert.ok(!auth.isSuper(member.id), 'losing admin ends super admin; it isn’t given back with the role')
 
   // a reset link: new password and authenticator, every browser of that account signed out
   const gTok2 = auth.createSession(guest.id, false, '2.2.2.2', 'phone')
@@ -1964,6 +1982,15 @@ async function serverMode(): Promise<void> {
   assert.ok(!maySee('agent:event', { type: 'project', project: { id: 'p' } }, scope, 'admin'))
   assert.ok(!maySee('remote:changed', {}, scope, 'guest') && maySee('remote:changed', {}, scope, 'member') && maySee('web:notice', {}, scope, 'guest'))
   assert.ok(maySee('app:open-session', 'mine', scope, 'member') && !maySee('app:open-session', 'theirs', scope, 'admin'))
+  // a super admin may open everything, but lists only their own until "Show everyone's chats" is on
+  for (const all of [false, true]) {
+    const sup = { chat: () => 'owner' as const, project: () => true, listedChat: (id: string) => all || id === 'mine', listedProject: (id: string) => all || id === 'my-project' }
+    assert.equal(checkCall('admin', 'sessions:create', ['/x', 'their-project'], sup), null)
+    assert.equal(checkCall('admin', 'chat:send', [{ sessionId: 'theirs', text: 'hi' }], sup), null)
+    assert.deepEqual(filterResult('admin', 'sessions:list', listed, sup), all ? listed : [{ id: 'mine' }])
+    assert.deepEqual(filterResult('admin', 'projects:list', [{ id: 'my-project' }, { id: 'p' }], sup), all ? [{ id: 'my-project' }, { id: 'p' }] : [{ id: 'my-project' }])
+    assert.equal(maySee('agent:event', { type: 'text', sessionId: 'theirs' }, sup, 'admin'), all)
+  }
 
   // sharing: with people at a level, and read-only links whose tokens are only kept as hashes
   {
