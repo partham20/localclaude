@@ -70,6 +70,8 @@ export interface WebServerOptions {
   updateCheck?: boolean
   /** where to ask for the newest release (tests point it elsewhere) */
   updateUrl?: string
+  /** the address people open (LOCALCLAUDE_PUBLIC_URL), when a proxy in front changes the Host header */
+  publicUrl?: string
 }
 
 interface CallContext {
@@ -798,7 +800,7 @@ export class WebServer {
     const origin = req.headers.origin
     if (!origin || origin === 'null') return site === 'same-origin' || site === undefined
     try {
-      return new URL(origin).host === req.headers.host
+      return new URL(origin).host === req.headers.host || (!!this.o.publicUrl && new URL(origin).origin === this.o.publicUrl)
     } catch {
       return false
     }
@@ -1134,6 +1136,7 @@ export class WebServer {
   }
 
   private origin(req: IncomingMessage): string {
+    if (this.o.publicUrl) return this.o.publicUrl
     const host = req.headers.host ?? 'localhost'
     const fwd = this.o.trustProxy ? String(req.headers['x-forwarded-proto'] ?? '').split(',')[0].trim() : ''
     // behind a tunnel or proxy the public address is https; plain http only on this machine or with insecure cookies
@@ -1643,7 +1646,8 @@ export class WebServer {
 
   private newChallenge(req: IncomingMessage, key: string, userId?: string): { challenge: string; rpId: string } {
     const challenge = randomBytes(32).toString('base64url')
-    const rpId = rpIdFor(req.headers.host ?? 'localhost')
+    // behind a proxy that changes the Host header (a Worker in front of a tunnel), the public address
+    const rpId = rpIdFor(this.o.publicUrl ? new URL(this.o.publicUrl).host : (req.headers.host ?? 'localhost'))
     this.pkChallenges.set(key, { challenge, expires: Date.now() + 5 * 60_000, origin: this.origin(req), rpId, userId })
     return { challenge, rpId }
   }

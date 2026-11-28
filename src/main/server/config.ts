@@ -19,6 +19,21 @@ export interface ServerConfig {
   /** the daily check for a newer release (off with LOCALCLAUDE_UPDATE_CHECK=0, and in tests unless a URL is given) */
   updateCheck: boolean
   updateUrl?: string
+  /** the address people open, when a proxy in front changes the Host header (passkeys and links use it) */
+  publicUrl?: string
+}
+
+/** "chat.example.com" or "https://chat.example.com/" → "https://chat.example.com" (an origin, no path) */
+export function publicUrl(v: string | undefined): string | undefined {
+  const t = v?.trim()
+  if (!t) return undefined
+  try {
+    const u = new URL(/^https?:\/\//i.test(t) ? t : 'https://' + t)
+    return u.origin
+  } catch {
+    console.warn(`LocalClaude: LOCALCLAUDE_PUBLIC_URL "${t}" isn't an address, so it's ignored.`)
+    return undefined
+  }
 }
 
 const on = (v: string | undefined): boolean => !!v && !/^(0|false|no|off)$/i.test(v)
@@ -52,6 +67,7 @@ export function serverConfig(): ServerConfig | null {
     insecureCookies: on(env.LOCALCLAUDE_INSECURE_COOKIES),
     metricsToken: env.LOCALCLAUDE_METRICS_TOKEN?.trim() || undefined,
     updateCheck: env.LOCALCLAUDE_UPDATE_CHECK === undefined ? !on(env.LOCALCLAUDE_TEST_MODE) || !!env.LOCALCLAUDE_UPDATE_URL : on(env.LOCALCLAUDE_UPDATE_CHECK),
-    updateUrl: env.LOCALCLAUDE_UPDATE_URL || undefined
+    updateUrl: env.LOCALCLAUDE_UPDATE_URL || undefined,
+    publicUrl: publicUrl(env.LOCALCLAUDE_PUBLIC_URL)
   }
 }

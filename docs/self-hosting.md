@@ -363,6 +363,7 @@ proper icon and a **New chat** shortcut on a long press.
 | `LOCALCLAUDE_INSECURE_COOKIES` | off | Cookies without `Secure`, only for testing over plain HTTP on a LAN (not localhost, which works anyway). |
 | `LOCALCLAUDE_METRICS_TOKEN` | unset | Turns on `/metrics` for Prometheus, answered only with `Authorization: Bearer <token>`. |
 | `LOCALCLAUDE_UPDATE_CHECK` | `1` | `0` stops the daily check for a newer release on GitHub. |
+| `LOCALCLAUDE_PUBLIC_URL` | unset | The address you open, like `https://chat.example.com`. Set it when something in front (a Cloudflare Worker, a reverse proxy) changes the `Host` header, otherwise passkeys fail with *"The relying party ID is not a registrable domain suffix…"* and invite links show the internal address. |
 | `LOCALCLAUDE_PUSH_CONTACT` | the server's address | A `mailto:` or `https:` address push services (Apple, Google, Mozilla) can reach you at about notifications. |
 
 ## Without Docker
