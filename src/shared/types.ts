@@ -104,6 +104,8 @@ export interface AppSettings {
   backupEvery: 'daily' | 'weekly'
   /** how many automatic backups to keep in the folder */
   backupKeep: number
+  /** browser version, super admins: list everyone's chats and projects, not only their own */
+  showAllChats?: boolean
   /** use the Obsidian vault at all: off stops searching, writing and syncing, but keeps the link and choices */
   obsidianEnabled: boolean
   /** your Obsidian vault (its folder), '' when none is linked */
@@ -159,6 +161,8 @@ export interface SessionMeta {
   design?: DesignInfo
   /** browser version: someone else's chat, shared with you (to read, or to read and chat in) */
   shared?: { by: string; level: 'view' | 'chat' }
+  /** browser version, for a super admin: whose chat this is, when it isn't theirs */
+  ownedBy?: string
   createdAt: number
   updatedAt: number
   /** UUID of the last transcript entry of the latest finished turn (rewind fork point) */
@@ -713,6 +717,8 @@ export interface WebUserInfo {
   username: string
   name: string
   role: 'admin' | 'member' | 'guest'
+  /** sees and can do everything in every chat and project */
+  superAdmin?: boolean
   createdAt: number
   lastLoginAt?: number
   disabled: boolean

@@ -1057,6 +1057,8 @@ function bringToFront(): void {
 // ---- notifications: when Claude finishes or needs you while LocalClaude isn't in front
 function notify(e: AgentEvent): void {
   if (e.type !== 'turn-done' && e.type !== 'permission') return
+  // the browser version: on people's phones and computers, with Web Push
+  if (web) web.notifyPush(e, store.getSession(e.type === 'permission' ? e.request.sessionId : e.sessionId)?.title)
   if (TEST_MODE || !store.lock.ok || !store.getSettings().notifications || !win || win.isDestroyed() || win.isFocused() || !Notification.isSupported()) return
   const sessionId = e.type === 'permission' ? e.request.sessionId : e.sessionId
   const meta = store.getSession(sessionId)

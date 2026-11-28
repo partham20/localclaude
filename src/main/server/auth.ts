@@ -34,6 +34,8 @@ export interface WebUser {
   expiresAt?: number
   /** the admin who invited them */
   invitedBy?: string
+  /** an admin who also sees and can do everything in every chat and project (the server's owner always is) */
+  superAdmin?: boolean
 }
 
 export interface Invite {
@@ -147,6 +149,7 @@ export interface PublicUser {
   disabled: boolean
   expiresAt?: number
   invitedBy?: string
+  superAdmin: boolean
 }
 
 export type SignInResult = { ok: true; user: WebUser; /** when they last signed in before this */ previousLoginAt?: number } | { ok: false; reason: 'wrong' | 'disabled' | 'expired' }
@@ -208,7 +211,7 @@ const newId = (): string => randomBytes(8).toString('hex')
 const DUMMY_HASH = hashPassword(randomBytes(16).toString('hex'))
 
 export function publicUser(u: WebUser): PublicUser {
-  return { id: u.id, username: u.username, name: u.name, role: u.role, createdAt: u.createdAt, lastLoginAt: u.lastLoginAt, disabled: !!u.disabled, expiresAt: u.expiresAt, invitedBy: u.invitedBy }
+  return { id: u.id, username: u.username, name: u.name, role: u.role, createdAt: u.createdAt, lastLoginAt: u.lastLoginAt, disabled: !!u.disabled, expiresAt: u.expiresAt, invitedBy: u.invitedBy, superAdmin: u.role === 'admin' && !!u.superAdmin }
 }
 
 export class WebAuth {
@@ -423,9 +426,11 @@ export class WebAuth {
     if (!actor || actor.role !== 'admin') return 'Only an admin can change accounts.'
     if (!u) return 'That account no longer exists.'
     if (patch.role !== undefined && !ROLES.includes(patch.role)) return 'Unknown role'
+    if (this.isSuper(u.id) && !this.isSuper(actor.id)) return 'Only a super admin can change a super admin’s account.'
     const losesAdmin = u.role === 'admin' && !u.disabled && ((patch.role !== undefined && patch.role !== 'admin') || patch.disabled === true)
     if (losesAdmin && this.admins().length <= 1) return 'There has to be at least one admin who can sign in. Make someone else an admin first.'
     if (patch.role !== undefined) u.role = patch.role
+    if (u.role !== 'admin') u.superAdmin = undefined
     if (patch.name !== undefined) u.name = cleanName(patch.name, u.username)
     if (patch.expiresAt !== undefined) u.expiresAt = patch.expiresAt ?? undefined
     if (patch.disabled !== undefined) u.disabled = patch.disabled || undefined
@@ -441,6 +446,8 @@ export class WebAuth {
     if (!actor || actor.role !== 'admin') return 'Only an admin can remove accounts.'
     if (!u) return 'That account no longer exists.'
     if (u.id === actor.id) return "You can't remove your own account. Another admin can."
+    if (u.id === this.primaryId) return 'The server’s owner (the first admin) can’t be removed.'
+    if (this.isSuper(u.id) && !this.isSuper(actor.id)) return 'Only a super admin can remove a super admin.'
     if (u.role === 'admin' && !u.disabled && this.admins().length <= 1) return 'There has to be at least one admin.'
     this.data.users = this.data.users.filter((x) => x.id !== id)
     this.data.invites = this.data.invites.filter((i) => i.resetUserId !== id)
@@ -496,6 +503,7 @@ export class WebAuth {
     const u = this.getUser(userId)
     if (!actor || actor.role !== 'admin') throw new Error('Only an admin can reset accounts.')
     if (!u) throw new Error('That account no longer exists.')
+    if (this.isSuper(u.id) && !this.isSuper(actor.id) && u.id !== actor.id) throw new Error('Only a super admin can reset a super admin.')
     // one reset link per user at a time
     this.data.invites = this.data.invites.filter((i) => i.resetUserId !== userId)
     const token = randomBytes(24).toString('base64url')
@@ -725,14 +733,52 @@ export class WebAuth {
   /** The main admin: owner of the chats, projects and memory from before accounts existed. */
   get primaryId(): string {
     const p = this.data.primaryUserId ? this.getUser(this.data.primaryUserId) : undefined
-    if (p) return p.id
+    if (p) {
+      if (!p.superAdmin && p.role === 'admin') {
+        p.superAdmin = true
+        this.write()
+      }
+      return p.id
+    }
     const first = this.data.users.find((u) => u.role === 'admin') ?? this.data.users[0]
     if (first) {
       this.data.primaryUserId = first.id
+      if (first.role === 'admin') first.superAdmin = true
       this.write()
     }
     return first?.id ?? ''
   }
+
+  // ---------------------------------------------------------------- super admins
+  /** An admin who sees and can do everything (the server's owner always is). Turned-off accounts aren't. */
+  isSuper(userId: string): boolean {
+    const u = this.getUser(userId)
+    if (!u || u.role !== 'admin' || u.disabled) return false
+    return !!u.superAdmin || u.id === this.primaryId
+  }
+
+  /**
+   * Who may make or stop super admins: a super admin, or any admin when no super admin can sign in
+   * (say the owner stepped down), so the server is never left without one for good.
+   */
+  maySetSuper(actorId: string): boolean {
+    if (this.isSuper(actorId)) return true
+    const a = this.getUser(actorId)
+    return !!a && a.role === 'admin' && !a.disabled && !this.admins().some((x) => this.isSuper(x.id))
+  }
+
+  /** Make an admin a super admin, or stop. The owner stays one while they're an admin. */
+  setSuper(actorId: string, userId: string, on: boolean): string | null {
+    if (!this.maySetSuper(actorId)) return 'Only a super admin can do that.'
+    const u = this.getUser(userId)
+    if (!u) return 'That account no longer exists.'
+    if (on && u.role !== 'admin') return 'Make them an admin first.'
+    if (!on && u.id === this.primaryId) return 'The server’s owner (the first admin) is always a super admin.'
+    u.superAdmin = on || undefined
+    this.write()
+    return null
+  }
+
 
   // ---------------------------------------------------------------- passkeys
   private get passkeys(): Passkey[] {

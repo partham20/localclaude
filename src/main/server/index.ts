@@ -17,15 +17,17 @@ import { AuditLog, auditCsv, CATEGORY_LABEL, describe, describeCall, type AuditC
 import { dayStart, limitFromForm, monthStart, toCsv, UsageLog, type Quota } from './usage'
 import { describeAgent } from './devices'
 import { PASSKEY_SCRIPT } from './passkeyScript'
+import { deviceName, PushStore, type PushSubscriptionJSON } from './push'
+import { OFFLINE_HTML, OFFLINE_JS, serviceWorker } from './pwa'
 import { LIMITS, RateLimiter } from './ratelimit'
 import { PASSKEY_ALGS, rpIdFor, verifyAssertion, verifyRegistration } from './webauthn'
 import { sharePage, sharedChatPage, type LinkRow, type ShareRow, accountPage, adminActivityPage, type AuditRow, adminDevicesPage, adminPage, adminUsagePage, type QuotaForm, type UsageRow, invitePage, pendingPage, type DeviceRow, linkGonePage, loginPage, removeUserPage, setupPage, setupTotpPage, type AdminInviteRow, adminServerPage, type HealthInfo } from './pages'
 import { ServerBackups, UpdateCheck, RELEASES_URL, folderSize, metricsText, type Metric } from './ops'
-import { checkCall, filterResult, GUEST_QUIET, guestArgs, isAdminOnly, isUnattendedMode, maySee, ROLES, type Role, type Scope } from './roles'
+import { chatIdOf, checkCall, filterResult, GUEST_QUIET, guestArgs, isAdminOnly, isUnattendedMode, maySee, ROLES, type Role, type Scope } from './roles'
 import { Workspaces, type ChatAccess, type ShareLevel } from './workspaces'
 import { addMemory, editMemory, removeMemory, setMemory } from '../memory'
 import type { PersonalContext } from '../agent'
-import type { AppSettings, MemoryItem, Project } from '../../shared/types'
+import type { AgentEvent, AppSettings, MemoryItem, Project } from '../../shared/types'
 import { newTotpSecret, otpauthUrl, verifyTotp } from './totp'
 
 export type Handler = (...args: unknown[]) => unknown
@@ -45,7 +47,7 @@ export interface PersonalStore {
 }
 
 /** Settings each person keeps for themselves; the rest are the server's and only an admin changes them. */
-export const PERSONAL_SETTINGS = new Set<keyof AppSettings>(['theme', 'replyFont', 'uiFont', 'appearance', 'keybindings', 'userName', 'userAvatar', 'defaultModel', 'defaultPermissionMode'])
+export const PERSONAL_SETTINGS = new Set<keyof AppSettings>(['theme', 'replyFont', 'uiFont', 'appearance', 'keybindings', 'userName', 'userAvatar', 'defaultModel', 'defaultPermissionMode', 'showAllChats'])
 
 export interface WebServerOptions {
   /** each person's memory and settings (left out in tests that don't need them) */
@@ -119,6 +121,8 @@ const MIME: Record<string, string> = {
 const APP_CSP =
   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'"
 // the sign-in and account pages run one script of the server's own (/auth.js, for passkeys) and nothing inline
+/** the home-screen icons and app manifest, which browsers and phones fetch without the session cookie */
+const PUBLIC_FILES = new Set(['/manifest.webmanifest', '/icon.png', '/icon-192.png', '/icon-maskable-192.png', '/icon-maskable-512.png', '/apple-touch-icon.png', '/apple-touch-icon-precomposed.png', '/badge-96.png'])
 const PAGE_CSP = "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src data: 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
 const COOKIE = 'lc_session'
@@ -141,6 +145,10 @@ export class WebServer {
   /** wrong sign-ins for someone's account since they last signed in: told on their next page */
   private signinAlerts = new Map<string, number>()
   readonly backups: ServerBackups
+  /** notifications on people's phones and computers (Web Push) */
+  readonly push: PushStore
+  /** the public address people last used, for push services to know who's sending */
+  private lastOrigin = ''
   readonly updates: UpdateCheck
   private startedAt = Date.now()
   /** admins told about this release already (once per server run) */
@@ -175,6 +183,11 @@ export class WebServer {
     this.auditLog = new AuditLog(join(o.dataDir, 'web', 'audit.jsonl'), o.secret)
     this.workspaces = new Workspaces(join(o.dataDir, 'web', 'shares.json'))
     this.backups = new ServerBackups(join(o.dataDir, 'web'), join(o.dataDir, 'backups', 'server'))
+    this.push = new PushStore(join(o.dataDir, 'web', 'push.json'), () => {
+      const contact = process.env.LOCALCLAUDE_PUSH_CONTACT
+      if (contact && /^(mailto:|https:\/\/)/.test(contact)) return contact
+      return this.lastOrigin.startsWith('https://') ? this.lastOrigin : 'mailto:admin@localclaude.invalid'
+    })
     this.updates = new UpdateCheck(o.version, o.updateUrl || RELEASES_URL)
     if (!this.auditLog.startCheck.ok) log('warn', `web: the audit log was changed or cut off at entry ${this.auditLog.startCheck.at + 1}`)
     // a session that ends (sign-out, removed account, role change) loses its live updates at once
@@ -210,7 +223,7 @@ export class WebServer {
       const scope = this.scope(c.userId, c.role)
       if (!maySee(channel, routed, scope, c.role)) continue
       // a shared chat's updates say it's shared, as its place in the list does
-      if (e?.type === 'meta' && e.meta && scope.chat(e.meta.id) !== 'owner') c.res.write(`data: ${encodeWire({ ch: channel, payload: { ...e, meta: this.annotate(e.meta, c.userId) } })}\n\n`)
+      if (e?.type === 'meta' && e.meta && this.chatOwner(e.meta.id) !== c.userId) c.res.write(`data: ${encodeWire({ ch: channel, payload: { ...e, meta: this.annotate(e.meta, c.userId) } })}\n\n`)
       else c.res.write(data)
     }
   }
@@ -317,13 +330,22 @@ export class WebServer {
     return this.workspaces.projectOwner(projectId) ?? this.auth.primaryId
   }
 
-  /** What someone may do with a chat. */
+  /** What someone may do with a chat (a super admin with everyone's chats on may do everything with every chat). */
   access(userId: string, chatId: string): ChatAccess | null {
-    if (this.chatOwner(chatId) === userId) return 'owner'
+    if (this.chatOwner(chatId) === userId || this.seesAll(userId)) return 'owner'
     return this.workspaces.sharedLevel(chatId, userId) ?? null
   }
 
+  /**
+   * A super admin who has "Show everyone's chats" on. Like sudo, their powers over other people's chats and
+   * projects only apply while it's on; with it off they're an admin like any other.
+   */
+  private seesAll(userId: string): boolean {
+    return this.auth.isSuper(userId) && !!this.o.personal?.getUserSettings(userId).showAllChats
+  }
+
   private scope(userId: string, role: Role): Scope {
+    if (this.seesAll(userId)) return { chat: () => 'owner', project: () => true }
     return {
       chat: (id) => this.access(userId, id),
       project: (id) => role !== 'guest' && this.projectOwner(id) === userId
@@ -331,11 +353,14 @@ export class WebServer {
   }
 
   /** A chat as someone it's shared with sees it: who shared it, and whether they can send in it. */
-  private annotate<T extends { id: string }>(meta: T, userId: string): T & { shared?: { by: string; level: ShareLevel } } {
-    const level = this.workspaces.sharedLevel(meta.id, userId)
-    if (!level || this.chatOwner(meta.id) === userId) return meta
+  private annotate<T extends { id: string }>(meta: T, userId: string): T & { shared?: { by: string; level: ShareLevel }; ownedBy?: string } {
+    if (this.chatOwner(meta.id) === userId) return meta
     const owner = this.auth.getUser(this.chatOwner(meta.id))
-    return { ...meta, shared: { by: owner?.name || owner?.username || 'someone', level } }
+    const name = owner?.name || owner?.username || 'someone'
+    // a super admin looking at someone else's chat: whose it is (they can do everything with it)
+    if (this.seesAll(userId)) return { ...meta, ownedBy: name }
+    const level = this.workspaces.sharedLevel(meta.id, userId)
+    return level ? { ...meta, shared: { by: name, level } } : meta
   }
 
   /** Someone's own global memory: the main admin keeps the shared one from before accounts. */
@@ -356,7 +381,10 @@ export class WebServer {
     return {
       memory: this.memoryOf(userId),
       settings: { userName: user.name, ...own },
-      canSee: (id) => !!this.scope(userId, user.role).chat(id)
+      canSee: (id) => {
+        const sc = this.scope(userId, user.role)
+        return sc.listedChat ? sc.listedChat(id) : !!sc.chat(id)
+      }
     }
   }
 
@@ -373,6 +401,7 @@ export class WebServer {
   private async personalCall(user: WebUser, ch: string, args: unknown[]): Promise<{ value: unknown; serverChange?: boolean } | { error: string } | undefined> {
     const p = this.o.personal
     if (!p) return undefined
+    if (ch === 'web:push') return { value: await this.pushCall(user, String(args[0]), args[1], args[2]) }
     if (ch === 'settings:get') return { value: this.settingsFor(user, (await this.o.handlers.get('settings:get')!()) as AppSettings) }
     if (ch === 'settings:set') {
       const patch = { ...((args[0] ?? {}) as Partial<AppSettings>) }
@@ -690,6 +719,8 @@ export class WebServer {
       const u = ctx.getStore()?.user
       return u ? { user: publicUser(u), version: this.o.version } : null
     })
+    // answered for each person in personalCall; registered so the call is known
+    h.set('web:push', () => null)
     h.set('web:listDir', (p) => listDir(typeof p === 'string' && p ? p : workspaceDir()))
     h.set('web:mkdir', (parent, name) => {
       const n = String(name)
@@ -783,7 +814,19 @@ export class WebServer {
     if (path === '/metrics') return this.metrics(req, res)
     if (path === '/robots.txt') return send(res, 200, 'text/plain', 'User-agent: *\nDisallow: /\n')
     // the home-screen icon and app manifest, which browsers fetch without the session cookie
-    if (path === '/manifest.webmanifest' || path === '/icon.png') return this.static(res, path)
+    if (PUBLIC_FILES.has(path)) return this.static(res, path)
+    if (path === '/sw.js') {
+      res.writeHead(200, { 'content-type': MIME['.js'], 'cache-control': 'no-cache', 'service-worker-allowed': '/' })
+      return void res.end(serviceWorker(this.o.version))
+    }
+    if (path === '/offline.html') {
+      res.writeHead(200, { 'content-type': MIME['.html'], 'cache-control': 'no-cache', 'content-security-policy': PAGE_CSP, 'x-frame-options': 'DENY' })
+      return void res.end(OFFLINE_HTML)
+    }
+    if (path === '/offline.js') {
+      res.writeHead(200, { 'content-type': MIME['.js'], 'cache-control': 'no-cache' })
+      return void res.end(OFFLINE_JS)
+    }
     if (path === '/auth.js') {
       res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' })
       return void res.end(PASSKEY_SCRIPT)
@@ -1033,6 +1076,44 @@ export class WebServer {
   }
 
   // ---------------------------------------------------------------- admin pages
+  /** A person's notification calls: the server's key, this device on or off, and a test. */
+  private async pushCall(user: WebUser, action: string, a: unknown, b: unknown): Promise<unknown> {
+    switch (action) {
+      case 'key':
+        return this.push.publicKey
+      case 'state':
+        return typeof a === 'string' && this.push.isOn(user.id, a)
+      case 'on':
+        this.push.subscribe(user.id, a as PushSubscriptionJSON, deviceName(String(b ?? '')))
+        return true
+      case 'off':
+        if (typeof a === 'string') this.push.unsubscribe(user.id, a)
+        return false
+      case 'test':
+        return this.push.notify([user.id], { title: 'LocalClaude', body: 'Notifications are on for this device.', url: '/', tag: 'test' })
+      default:
+        throw new Error('Unknown notification call')
+    }
+  }
+
+  /**
+   * Claude finished, or needs someone: a notification on the devices of whoever started the chat and anyone
+   * it's shared with to chat in. Only the chat's title and what's needed go out, never what was said.
+   */
+  notifyPush(e: AgentEvent, chatTitle?: string): void {
+    if (e.type !== 'turn-done' && e.type !== 'permission') return
+    const chatId = e.type === 'permission' ? e.request.sessionId : e.sessionId
+    const who = new Set([this.chatOwner(chatId), ...this.workspaces.people(chatId).filter((p) => p.level === 'chat').map((p) => p.userId)])
+    const title = chatTitle || 'LocalClaude'
+    let body: string
+    if (e.type === 'turn-done') body = e.isError ? 'Claude stopped with an error.' : 'Claude finished.'
+    else {
+      const r = e.request
+      body = r.toolName === 'AskUserQuestion' ? 'Claude has a question for you.' : r.toolName === 'ExitPlanMode' ? 'Claude has a plan for you to review.' : `Claude needs your OK to use ${r.displayName ?? r.toolName}.`
+    }
+    void this.push.notify(who, { title, body, url: `/?chat=${encodeURIComponent(chatId)}`, tag: `chat-${chatId.slice(0, 24)}` }).catch((err) => log('warn', 'push:', String(err)))
+  }
+
   private origin(req: IncomingMessage): string {
     const host = req.headers.host ?? 'localhost'
     const fwd = this.o.trustProxy ? String(req.headers['x-forwarded-proto'] ?? '').split(',')[0].trim() : ''
@@ -1060,7 +1141,8 @@ export class WebServer {
     }))
     return adminPage({
       pendingDevices: this.auth.listDevices().filter((d) => d.status === 'pending').length,
-      users: this.auth.listUsers().map((u) => ({ ...u, sessions: counts.get(u.id) ?? 0, passkeys: this.auth.listPasskeys(u.id).length, isYou: u.id === user.id })),
+      users: this.auth.listUsers().map((u) => ({ ...u, sessions: counts.get(u.id) ?? 0, passkeys: this.auth.listPasskeys(u.id).length, isYou: u.id === user.id, superAdmin: this.auth.isSuper(u.id), owner: u.id === this.auth.primaryId })),
+      viewerIsSuper: this.auth.maySetSuper(user.id),
       invites,
       ...extra
     })
@@ -1329,8 +1411,15 @@ export class WebServer {
           break
         }
         case 'signout':
-          this.auth.endUserSessions(target.id)
+          if (this.auth.isSuper(target.id) && !this.auth.isSuper(user.id)) problem = 'Only a super admin can sign out a super admin.'
+          else this.auth.endUserSessions(target.id)
           done = `${target.username} is signed out everywhere.`
+          break
+        case 'super':
+        case 'unsuper':
+          problem = this.auth.setSuper(user.id, target.id, f.action === 'super')
+          done = f.action === 'super' ? `${target.username} is now a super admin: they can open and do everything in every chat and project.` : `${target.username} is no longer a super admin.`
+          if (!problem) this.refreshLists(target.id)
           break
         case 'remove':
           problem = this.auth.deleteUser(user.id, target.id)
@@ -1340,6 +1429,7 @@ export class WebServer {
             this.workspaces.forgetUser(target.id, this.auth.primaryId)
             this.usage.forgetUser(target.id)
             this.o.personal?.forgetUser(target.id)
+            this.push.forgetUser(target.id)
           }
           done = `${target.username} was removed.`
           break
@@ -1347,7 +1437,7 @@ export class WebServer {
           problem = 'Unknown action'
       }
       if (problem) return html(res, 400, this.adminHtml(user, { error: problem }))
-      const act = ({ disable: 'user.off', enable: 'user.on', signout: 'user.signout', remove: 'user.removed' } as Record<string, string>)[f.action ?? ''] ?? (f.action === 'role' && f.role !== beforeRole ? 'user.role' : undefined)
+      const act = ({ disable: 'user.off', enable: 'user.on', signout: 'user.signout', remove: 'user.removed', super: 'user.super', unsuper: 'user.unsuper' } as Record<string, string>)[f.action ?? ''] ?? (f.action === 'role' && f.role !== beforeRole ? 'user.role' : undefined)
       if (act) this.record(act, { req, user, deviceId: currentDevice, target: this.userTarget(target), detail: act === 'user.role' ? `${beforeRole} → ${f.role}` : undefined })
       log('info', `web: ${user.username}: ${done}`)
       return html(res, 200, this.adminHtml(user, { notice: done }))
@@ -1676,6 +1766,7 @@ export class WebServer {
   }
 
   private async invoke(req: IncomingMessage, res: ServerResponse, user: WebUser, deviceId: string): Promise<void> {
+    this.lastOrigin = this.origin(req)
     const body = await readBody(req, 64 * 1024 * 1024)
     let ch = ''
     let args: unknown[] = []
@@ -1708,6 +1799,12 @@ export class WebServer {
       return json(res, 200, { ok: false, error: refused })
     }
     if (user.role === 'guest') args = guestArgs(ch, args)
+    // a super admin in someone else's chat (not shared with them): kept in the activity log
+    const otherChat = chatIdOf(ch, args)
+    if (otherChat && this.seesAll(user.id) && this.chatOwner(otherChat) !== user.id && !this.workspaces.sharedLevel(otherChat, user.id)) {
+      const owner = this.auth.getUser(this.chatOwner(otherChat))
+      this.record('super.chat', { req, user, deviceId, target: { kind: 'chat', id: otherChat, name: (await this.chatTitle(otherChat)) ?? 'a chat' }, detail: `${owner?.username ?? 'someone'}'s chat: ${describeCall(ch, args)}`, dedupe: `super|${user.id}|${otherChat}|${ch}` })
+    }
     const clientId = typeof req.headers['x-localclaude-client'] === 'string' ? req.headers['x-localclaude-client'] : undefined
     const call: CallContext = { clientId, downloads: [], user }
     if (ch === 'chat:send') {

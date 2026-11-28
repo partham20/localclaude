@@ -239,6 +239,7 @@ export default function App() {
         setSessions(list)
         setActiveId((cur) => (cur && !list.some((s) => s.id === cur) ? (list[0]?.id ?? null) : cur))
       })
+      void api.listProjects().then(setProjects)
     }
     window.addEventListener('lc:refresh', onRefresh)
     return () => window.removeEventListener('lc:refresh', onRefresh)
@@ -828,7 +829,13 @@ export default function App() {
         }}
         userName={settings.userName ?? ''}
         userAvatar={settings.userAvatar ?? ''}
-        onProfile={(patch) => void updateSettings(patch)}
+        showAllChats={!!settings.showAllChats}
+        onProfile={(patch) =>
+          void updateSettings(patch).then(() => {
+            // a super admin switched between their own chats and everyone's
+            if ('showAllChats' in patch) window.dispatchEvent(new CustomEvent('lc:refresh'))
+          })
+        }
         onError={(text) => setToast({ text, error: true })}
         onDelete={(id) => void deleteChat(id)}
         onDeleteChats={(ids) => void deleteChats(ids)}

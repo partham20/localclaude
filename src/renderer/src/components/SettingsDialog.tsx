@@ -18,6 +18,7 @@ import { OpenCodePanel } from './OpenCodeSettings'
 import { claudeModelMenu } from '../../../shared/models'
 import { PHONE, useMedia } from '../useMedia'
 import { canManage, useWebUser } from '../web/useWebUser'
+import { DeviceSettings } from '../web/DeviceSettings'
 
 /** Browser version, for members and guests: sections about the server's setup are the admin's. */
 const MEMBER_TABS = new Set(['general', 'appearance', 'keyboard', 'memory', 'usage', 'account', 'about'])
@@ -297,13 +298,17 @@ export function SettingsDialog(props: {
                 />
               </div>
               <StylesEditor settings={s} onChange={props.onChange} />
-              <label className="toggle">
-                <input type="checkbox" checked={s.notifications} onChange={(e) => void props.onChange({ notifications: e.target.checked })} />
-                <span>
-                  <b>Notify me when Claude finishes or needs me</b>
-                  <span className="muted small">A desktop notification while you’re in another window. Click it to jump to the chat.</span>
-                </span>
-              </label>
+              {api.isWeb ? (
+                <DeviceSettings />
+              ) : (
+                <label className="toggle">
+                  <input type="checkbox" checked={s.notifications} onChange={(e) => void props.onChange({ notifications: e.target.checked })} />
+                  <span>
+                    <b>Notify me when Claude finishes or needs me</b>
+                    <span className="muted small">A desktop notification while you’re in another window. Click it to jump to the chat.</span>
+                  </span>
+                </label>
+              )}
               <label className="toggle">
                 <input type="checkbox" checked={s.autoTitles} onChange={(e) => void props.onChange({ autoTitles: e.target.checked })} />
                 <span>

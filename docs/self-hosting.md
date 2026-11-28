@@ -170,9 +170,23 @@ Each person (or each device, if you like) gets their own sign-in. The admin mana
 - Chats started from the browser remember who started them. Chats from before, and chats started in
   the desktop app on the same data, belong to the first admin.
 
+### Super admins
+
+The first admin is the server's **owner** and always a **super admin**. A super admin can make other
+admins super admins too (**Make super admin** on the Accounts page), or stop them. Plain admins can't
+change, sign out, reset or remove a super admin, and the owner's account can't be removed.
+
+Super admin powers work like `sudo`: they're off until you turn on **Show everyone's chats** in the
+account menu. While it's on, everyone's chats and projects show in your sidebar with the owner's
+initial, and you can open, send in, pin, export or delete any of them. Every time you use someone
+else's chat it's kept in the activity log (*Opened someone else's chat as super admin*). Turn it off
+and you're back to your own chats, like any other admin. If the owner steps down and no super admin is
+left, any admin can make one.
+
 ### Private chats and sharing
 
-Each person sees only their own chats and projects, admins included. To show someone a chat, open its
+Each person sees only their own chats and projects, admins included (a super admin can look at
+everyone's, see above). To show someone a chat, open its
 **⋯** menu in the sidebar and choose **Share…**:
 
 - **With people who have an account:** pick the person and **Can read** or **Can read and chat**.
@@ -307,8 +321,19 @@ Tablets keep the desktop layout with a slide-over sidebar in portrait, and touch
 show the buttons that a mouse would reveal on hover.
 
 To use it like an app, add it to your home screen: **Share → Add to Home Screen** in Safari on
-iPhone/iPad, or **⋮ → Add to Home screen / Install app** in Chrome on Android. It then opens full
-screen without the browser's address bar.
+iPhone/iPad, or **Install app** in Settings → General (or **⋮ → Install app**) in Chrome and Edge on
+Android and computers. It then opens in its own window without the browser's address bar, with a
+proper icon and a **New chat** shortcut on a long press.
+
+- **Notifications.** Turn on **Notifications on this device** in Settings → General, on each phone or
+  computer you want them on, and you're told when Claude finishes or needs your OK, even with the app
+  closed. A tap opens that chat. Only the chat's name and what's needed are sent, never what was said,
+  and the message is encrypted for your device so the push service in between can't read it. On
+  iPhone and iPad this needs iOS 16.4 or newer and the app added to the Home Screen first. They go to
+  whoever started the chat and anyone it's shared with to chat in.
+- **Offline.** If the server can't be reached, the app shows a *Can't reach LocalClaude* screen and
+  opens by itself once it's back. The app's code is kept on the device so it opens quickly; your chats
+  stay on the server only.
 
 ## What's different from the desktop app
 
@@ -317,8 +342,8 @@ screen without the browser's address bar.
   uploads them.
 - **"Open in folder", "Open in VS Code" and Obsidian links** can't open desktop apps. Files are offered
   as downloads instead, and folders show their path on the server.
-- **Computer use is off.** There's no screen to control. The **global shortcut** and **desktop
-  notifications** aren't available either.
+- **Computer use is off.** There's no screen to control. The **global shortcut** isn't available
+  either. Notifications come through the browser instead (see *On a phone or tablet*).
 - **Claude subscription sign-in through the browser** opens Claude's page in a new tab. If it can't
   return to the server, use the auth token method above.
 - **Remote Control, MCP servers, plugins, skills, projects, artifacts, designs, backups and the other
@@ -337,6 +362,7 @@ screen without the browser's address bar.
 | `LOCALCLAUDE_INSECURE_COOKIES` | off | Cookies without `Secure`, only for testing over plain HTTP on a LAN (not localhost, which works anyway). |
 | `LOCALCLAUDE_METRICS_TOKEN` | unset | Turns on `/metrics` for Prometheus, answered only with `Authorization: Bearer <token>`. |
 | `LOCALCLAUDE_UPDATE_CHECK` | `1` | `0` stops the daily check for a newer release on GitHub. |
+| `LOCALCLAUDE_PUSH_CONTACT` | the server's address | A `mailto:` or `https:` address push services (Apple, Google, Mozilla) can reach you at about notifications. |
 
 ## Without Docker
 

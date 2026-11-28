@@ -34,7 +34,39 @@ function on<T>(channel: string, cb: (payload: T) => void): () => void {
   if (!set) listeners.set(channel, (set = new Set()))
   const fn = cb as Listener
   set.add(fn)
+  // opened from a notification or the home-screen "New chat" shortcut: done once the app listens
+  const p = pending.get(channel)
+  if (p !== undefined) {
+    pending.delete(channel)
+    setTimeout(() => fn(p), 0)
+  }
   return () => set!.delete(fn)
+}
+
+/** Things to do once the app is ready, from the address it was opened with (?chat=…, ?new=1). */
+const pending = new Map<string, unknown>()
+function emit(channel: string, payload: unknown): void {
+  const set = listeners.get(channel)
+  if (set?.size) set.forEach((cb) => cb(payload))
+  else pending.set(channel, payload)
+}
+function openFromUrl(href: string): boolean {
+  const u = new URL(href, location.origin)
+  const chat = u.searchParams.get('chat')
+  if (chat) emit('app:open-session', chat)
+  else if (u.searchParams.get('new') === '1') emit('app:new-chat', null)
+  return !!chat || u.searchParams.has('new')
+}
+
+/** The app as an installed app: its service worker, and opening a chat from a notification. */
+function setUpApp(): void {
+  if (openFromUrl(location.href)) history.replaceState(null, '', '/')
+  if (!('serviceWorker' in navigator)) return
+  navigator.serviceWorker.addEventListener('message', (e: MessageEvent) => {
+    const d = e.data as { type?: string; url?: string } | null
+    if (d?.type === 'lc:open' && d.url) openFromUrl(d.url)
+  })
+  window.addEventListener('load', () => void navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {}))
 }
 
 function connect(): void {
@@ -269,6 +301,7 @@ export function createWebApi(): Api {
   // lets the styles drop desktop-only room (window buttons) and use touch-friendly sizes
   document.documentElement.dataset.web = 'on'
   connect()
+  setUpApp()
   return makeApi({
     inv,
     on,
@@ -286,4 +319,9 @@ export function createWebApi(): Api {
 export function webUrl(url: string): string {
   const m = /^(artifact|lcimg|lcmod):\/\/(.*)$/.exec(url)
   return m ? `/proto/${m[1]}/${m[2]}` : url
+}
+
+/** The page's own calls to the server, outside the shared API (notifications on this device). */
+export function webInvoke<T>(channel: string, ...args: unknown[]): Promise<T> {
+  return inv<T>(channel, ...args)
 }

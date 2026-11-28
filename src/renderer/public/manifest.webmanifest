@@ -1,10 +1,20 @@
 {
+  "id": "/",
   "name": "LocalClaude",
   "short_name": "LocalClaude",
+  "description": "Your own Claude, on your own server.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
+  "orientation": "any",
   "background_color": "#faf9f5",
   "theme_color": "#faf9f5",
-  "icons": [{ "src": "icon.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }]
+  "categories": ["productivity", "developer"],
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon-maskable-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [{ "name": "New chat", "url": "./?new=1", "icons": [{ "src": "icon-192.png", "sizes": "192x192" }] }]
 }

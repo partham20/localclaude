@@ -108,7 +108,9 @@ export function Sidebar(props: {
   /** your profile picture ('' = your initial) */
   userAvatar: string
   /** change your name or picture right here (the same settings as Settings → General) */
-  onProfile: (patch: { userName?: string; userAvatar?: string }) => void
+  onProfile: (patch: { userName?: string; userAvatar?: string; showAllChats?: boolean }) => void
+  /** browser version, super admins: everyone's chats are listed */
+  showAllChats?: boolean
   /** a picture couldn't be read */
   onError: (message: string) => void
   /** "+" on a folder or project group */
@@ -378,7 +380,11 @@ export function Sidebar(props: {
         ) : (
           <>
             <span className="session-title">{s.title}</span>
-            {s.shared && !pend ? (
+            {s.ownedBy && !pend ? (
+              <span className="item-icon owner-tag" title={`${s.ownedBy}’s chat`} data-owner={s.ownedBy}>
+                {s.ownedBy.slice(0, 1).toUpperCase()}
+              </span>
+            ) : s.shared && !pend ? (
               <span className="item-icon shared-tag" title={`Shared by ${s.shared.by}${s.shared.level === 'view' ? ' (read only)' : ''}`} data-shared={s.shared.level}>
                 <Icon name={s.shared.level === 'view' ? 'eye' : 'comment'} size={14} />
               </span>
@@ -398,7 +404,18 @@ export function Sidebar(props: {
                 title="Chat options"
                 align="right"
                 trigger={<span className="more-dots">⋯</span>}
-                entries={s.shared ? [
+                entries={s.ownedBy ? [
+                  { section: `${s.ownedBy}’s chat (you’re a super admin)` },
+                  { key: 'pin', label: s.pinned ? 'Unpin' : 'Pin', onSelect: () => props.onPin(s.id, !s.pinned) },
+                  { key: 'export', label: 'Export as Markdown…', onSelect: () => props.onExportChat(s.id) },
+                  'divider',
+                  {
+                    key: 'delete',
+                    label: 'Delete',
+                    danger: true,
+                    onSelect: () => confirm(`Delete "${s.title}"? It's ${s.ownedBy}'s chat. This removes it for them too.`) && props.onDelete(s.id)
+                  }
+                ] : s.shared ? [
                   { section: `Shared by ${s.shared.by}` },
                   { key: 'export', label: 'Export as Markdown…', onSelect: () => props.onExportChat(s.id) }
                 ] : [
@@ -735,6 +752,9 @@ export function Sidebar(props: {
                     ...(webUser ? [{ section: `${webUser.name} · ${webUser.role}` }] : []),
                     { key: 'webaccount', label: 'Your account and sign-ins…', onSelect: () => location.assign('/account') },
                     ...(webUser?.role === 'admin' ? [{ key: 'webadmin', label: 'Accounts and invite links…', onSelect: () => location.assign('/admin') }] : []),
+                    ...(webUser?.superAdmin
+                      ? [{ key: 'showall', label: 'Show everyone’s chats', hint: 'Super admin: open and do everything in every chat and project. Each use is logged.', checked: !!props.showAllChats, onSelect: () => props.onProfile({ showAllChats: !props.showAllChats }) }]
+                      : []),
                     { key: 'weblogout', label: 'Sign out of this browser', onSelect: webSignOut }
                   ] as const)
                 : []),
