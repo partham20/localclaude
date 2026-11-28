@@ -144,6 +144,8 @@ export class WebServer {
   private permChat = new Map<string, string>()
   /** wrong sign-ins for someone's account since they last signed in: told on their next page */
   private signinAlerts = new Map<string, number>()
+  /** signed in with a backup code: how many are left, told once the app opens */
+  private backupNotices = new Map<string, number>()
   readonly backups: ServerBackups
   /** notifications on people's phones and computers (Web Push) */
   readonly push: PushStore
@@ -207,6 +209,7 @@ export class WebServer {
     this.setupCode = process.env.LOCALCLAUDE_SETUP_CODE || randomBytes(9).toString('base64url')
     this.registerChannels()
     this.recoverIfAsked()
+    this.backupCodesIfAsked()
   }
 
   // ---------------------------------------------------------------- events to browsers
@@ -931,6 +934,22 @@ export class WebServer {
       }
       return redirect(res, '/account')
     }
+    if (path === '/account/backup-codes' && method === 'POST') {
+      if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
+      const f = await readForm(req)
+      const ip = this.ip(req)
+      const wait = this.auth.lockedFor(ip)
+      if (wait) return html(res, 429, this.accountHtml(user, deviceId, undefined, `Too many tries. Wait ${Math.ceil(wait / 60)} minutes.`))
+      const out = this.auth.makeBackupCodes(user.id, f.password ?? '', f.code ?? '')
+      if (typeof out === 'string') {
+        this.auth.recordFailure(ip)
+        this.record('password.wrong', { req, user, deviceId, detail: 'making backup codes' })
+        return html(res, 400, this.accountHtml(user, deviceId, undefined, out))
+      }
+      this.record('backup.made', { req, user, deviceId })
+      res.setHeader('Cache-Control', 'no-store')
+      return html(res, 200, this.accountHtml(user, deviceId, undefined, undefined, out))
+    }
     if (path === '/account/device' && method === 'POST') {
       if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
       const f = await readForm(req)
@@ -1009,14 +1028,14 @@ export class WebServer {
     return this.static(res, path)
   }
 
-  private accountHtml(user: WebUser, currentDevice: string, notice?: string, error?: string): string {
+  private accountHtml(user: WebUser, currentDevice: string, notice?: string, error?: string, freshBackupCodes?: string[]): string {
     const now = Date.now()
     const usage = {
       today: this.usage.totals(this.usage.since(dayStart(now), user.id)),
       month: this.usage.totals(this.usage.since(monthStart(now), user.id)),
       bars: this.usage.progress(user.id, user.role, now)
     }
-    return accountPage({ user, devices: this.deviceRows(user.id, currentDevice), usage, activity: this.auditRows(this.auditLog.forUser(user.id)), passkeys: this.auth.listPasskeys(user.id), notice, error })
+    return accountPage({ user, devices: this.deviceRows(user.id, currentDevice), usage, activity: this.auditRows(this.auditLog.forUser(user.id)), passkeys: this.auth.listPasskeys(user.id), backup: { ...this.auth.backupCodesLeft(user.id), fresh: freshBackupCodes }, notice, error })
   }
 
   private auditRows(entries: AuditEntry[]): AuditRow[] {
@@ -1569,13 +1588,17 @@ export class WebServer {
       return html(res, 403, loginPage(refusedText(r.reason), username))
     }
     this.auth.clearNameFailures(username)
-    const done = this.finishSignIn(req, res, r.user, f.shared === '1', r.previousLoginAt, 'signin.ok')
+    const done = this.finishSignIn(req, res, r.user, f.shared === '1', r.previousLoginAt, r.backupCodesLeft !== undefined ? 'signin.backup' : 'signin.ok', r.backupCodesLeft)
     if ('error' in done) return html(res, 403, loginPage(done.error, username))
     return redirect(res, done.redirect)
   }
 
   /** After the password and code, or a passkey: the device, the session and its cookies. */
-  private finishSignIn(req: IncomingMessage, res: ServerResponse, user: WebUser, shared: boolean, previousLoginAt: number | undefined, action: 'signin.ok' | 'signin.passkey'): { redirect: string } | { error: string } {
+  private finishSignIn(req: IncomingMessage, res: ServerResponse, user: WebUser, shared: boolean, previousLoginAt: number | undefined, action: 'signin.ok' | 'signin.passkey' | 'signin.backup', backupLeft?: number): { redirect: string } | { error: string } {
+    if (backupLeft !== undefined) {
+      // told once the app opens, with a nudge to make more when they run low
+      this.backupNotices.set(user.id, backupLeft)
+    }
     const ip = this.ip(req)
     this.auth.clearFailures(ip)
     const agent = String(req.headers['user-agent'] ?? '')
@@ -1590,7 +1613,7 @@ export class WebServer {
     if (failed) this.signinAlerts.set(user.id, failed)
     const token = this.auth.createSession(user.id, shared, ip, agent, d.device.id)
     const name = this.auth.deviceName(d.device)
-    this.record(d.device.status === 'pending' ? 'device.waiting' : action, { req, user, deviceId: d.device.id, detail: [action === 'signin.passkey' && d.device.status === 'pending' ? 'with a passkey' : '', shared ? 'shared computer' : ''].filter(Boolean).join(', ') || undefined })
+    this.record(d.device.status === 'pending' ? 'device.waiting' : action, { req, user, deviceId: d.device.id, detail: [backupLeft !== undefined ? `${backupLeft} backup codes left` : '', action === 'signin.passkey' && d.device.status === 'pending' ? 'with a passkey' : '', shared ? 'shared computer' : ''].filter(Boolean).join(', ') || undefined })
     log('info', `web: ${user.username} signed in${action === 'signin.passkey' ? ' with a passkey' : ''} from ${ip} on ${name}${shared ? ' (shared computer)' : ''}${d.device.status === 'pending' ? ', waiting for approval' : ''}`)
     const cookies = [this.cookie(COOKIE, token, this.auth.sessionMaxAge(shared))]
     if (d.token) cookies.push(this.cookie(DEVICE_COOKIE, d.token, DEVICE_COOKIE_AGE))
@@ -1720,6 +1743,26 @@ export class WebServer {
    * Locked out (lost password or phone, and no other admin)? Put a username in data/web/recover and
    * restart: a one-time reset link for that account is printed in the log.
    */
+  /**
+   * Phone not at hand and signed out? Put a username in data/web/backup-codes and restart: ten new
+   * one-time backup codes for that account are printed in the log (the old ones stop working).
+   */
+  private backupCodesIfAsked(): void {
+    const f = join(this.o.dataDir, 'web', 'backup-codes')
+    if (!existsSync(f)) return
+    try {
+      const name = readFileSync(f, 'utf8').trim()
+      unlinkSync(f)
+      const u = name ? this.auth.findByUsername(name) : this.auth.getUser(this.auth.primaryId)
+      if (!u) return void console.log(`LocalClaude backup codes: there is no account "${name}".`)
+      const codes = this.auth.newBackupCodes(u.id)
+      this.record('backup.made', { target: this.userTarget(u), detail: 'from the backup-codes file on the server' })
+      console.log(`LocalClaude backup codes for ${u.username} (each works once, in place of the authenticator code): ${codes.join(', ')}`)
+    } catch (e) {
+      console.error('LocalClaude backup codes failed:', e)
+    }
+  }
+
   private recoverIfAsked(): void {
     const f = join(this.o.dataDir, 'web', 'recover')
     if (!existsSync(f)) return
@@ -1728,7 +1771,9 @@ export class WebServer {
       unlinkSync(f)
       const u = name ? this.auth.findByUsername(name) : this.auth.listUsers().find((x) => x.role === 'admin')
       if (!u) return void console.log(`LocalClaude recovery: there is no account "${name}".`)
-      const firstAdmin = this.auth.listUsers().find((x) => x.role === 'admin')!
+      // made as a super admin when there is one (only a super admin may reset a super admin's account)
+      const admins = this.auth.listUsers().filter((x) => x.role === 'admin')
+      const firstAdmin = admins.find((x) => this.auth.isSuper(x.id)) ?? admins.find((x) => x.id === u.id) ?? admins[0]
       const { token } = this.auth.createResetLink(firstAdmin.id, u.id)
       if (u.disabled) this.auth.updateUser(firstAdmin.id, u.id, { disabled: false })
       this.record('recover', { target: this.userTarget(u), detail: 'from the recover file' })
@@ -1753,6 +1798,12 @@ export class WebServer {
     if (failed) {
       this.signinAlerts.delete(user.id)
       res.write(`data: ${encodeWire({ ch: 'web:notice', payload: { text: `${failed} wrong sign-in ${failed === 1 ? 'try' : 'tries'} for your account since you last signed in.`, link: { href: '/account', label: 'See where from' } } })}\n\n`)
+    }
+    const left = this.backupNotices.get(user.id)
+    if (left !== undefined) {
+      this.backupNotices.delete(user.id)
+      const text = left ? `You signed in with a backup code. ${left} left.` : 'You signed in with your last backup code. Make new ones now.'
+      res.write(`data: ${encodeWire({ ch: 'web:notice', payload: { text, link: { href: '/account#backup-codes', label: 'Backup codes' } } })}\n\n`)
     }
     if (user.role === 'admin' && this.updates.available && !this.updateTold.has(user.id)) {
       this.updateTold.add(user.id)

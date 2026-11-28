@@ -1730,6 +1730,20 @@ async function serverMode(): Promise<void> {
   // with another server secret the 2FA secret can't be read, so nobody gets in
   const other = new WebAuth(join(dir, 'web'), 'another-secret-012345')
   assert.equal(other.signIn('admin', 'a fine long password', totpAt(tSecret, cur + 1)).ok, false)
+  // backup codes: ten one-time codes, made with the password and code, used in place of the code
+  assert.equal(typeof auth.makeBackupCodes(admin.id, 'wrong password here', totpAt(tSecret, cur + 1)), 'string')
+  const codes = auth.makeBackupCodes(admin.id, 'a fine long password', totpAt(tSecret, cur + 1)) as string[]
+  assert.ok(Array.isArray(codes) && codes.length === 10 && new Set(codes).size === 10 && codes.every((c) => /^\d{5} \d{5}$/.test(c)), String(codes))
+  assert.ok(!readFileSync(join(dir, 'web', 'users.json'), 'utf8').includes(codes[0].replace(' ', '')), 'only hashes are kept')
+  assert.equal(auth.backupCodesLeft(admin.id).left, 10)
+  assert.equal(auth.signIn('admin', 'wrong password here', codes[0]).ok, false, 'a backup code still needs the password')
+  const viaBackup = auth.signIn('admin', 'a fine long password', codes[0].replace(' ', '-'))
+  assert.ok(viaBackup.ok && viaBackup.backupCodesLeft === 9, JSON.stringify(viaBackup))
+  assert.equal(auth.signIn('admin', 'a fine long password', codes[0]).ok, false, 'each code works once')
+  assert.equal(auth.signIn('admin', 'a fine long password', '0000000000').ok, false)
+  const newCodes = auth.newBackupCodes(admin.id)
+  assert.equal(auth.signIn('admin', 'a fine long password', codes[1]).ok, false, 'new codes end the old ones')
+  assert.ok(newCodes.length === 10 && auth.backupCodesLeft(admin.id).left === 10)
 
   // usernames
   assert.equal(usernameProblem('a'), 'Use at least 2 characters for the username.')

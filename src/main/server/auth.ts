@@ -3,7 +3,7 @@
 // data folder; 2FA secrets are encrypted with the server secret, and session and invite tokens are
 // only kept as hashes.
 import type { Jwk } from './webauthn'
-import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { verifyTotp } from './totp'
@@ -36,6 +36,9 @@ export interface WebUser {
   invitedBy?: string
   /** an admin who also sees and can do everything in every chat and project (the server's owner always is) */
   superAdmin?: boolean
+  /** one-time codes for signing in without the authenticator (HMACs of the unused ones, never the codes) */
+  backupCodes?: string[]
+  backupCodesAt?: number
 }
 
 export interface Invite {
@@ -152,7 +155,14 @@ export interface PublicUser {
   superAdmin: boolean
 }
 
-export type SignInResult = { ok: true; user: WebUser; /** when they last signed in before this */ previousLoginAt?: number } | { ok: false; reason: 'wrong' | 'disabled' | 'expired' }
+export type SignInResult = {
+  ok: true
+  user: WebUser
+  /** when they last signed in before this */
+  previousLoginAt?: number
+  /** signed in with a backup code instead of the authenticator: how many are left */
+  backupCodesLeft?: number
+} | { ok: false; reason: 'wrong' | 'disabled' | 'expired' }
 
 const SCRYPT = { N: 1 << 15, r: 8, p: 1 }
 const scryptOpts = { ...SCRYPT, maxmem: 128 * SCRYPT.N * SCRYPT.r * 2 }
@@ -364,8 +374,10 @@ export class WebAuth {
       return { ok: false, reason: 'wrong' }
     }
     const step = verifyTotp(secret, code, u.totpLastStep, now)
-    if (!pwOk || step === null) return { ok: false, reason: 'wrong' }
-    u.totpLastStep = step
+    // no authenticator at hand: one of their backup codes, once
+    const backup = step === null && pwOk && this.useBackupCode(u, code)
+    if (!pwOk || (step === null && !backup)) return { ok: false, reason: 'wrong' }
+    if (step !== null) u.totpLastStep = step
     // only someone with the right password and code learns the account is off
     if (u.disabled) {
       this.write()
@@ -378,7 +390,54 @@ export class WebAuth {
     const previousLoginAt = u.lastLoginAt
     u.lastLoginAt = now
     this.write()
-    return { ok: true, user: u, previousLoginAt }
+    return backup ? { ok: true, user: u, previousLoginAt, backupCodesLeft: u.backupCodes?.length ?? 0 } : { ok: true, user: u, previousLoginAt }
+  }
+
+  // ---------------------------------------------------------------- backup codes
+  private backupHash(code: string): string {
+    return createHmac('sha256', this.key).update('backup-code:' + code).digest('base64url')
+  }
+
+  /** A backup code (10 digits; spaces and dashes don't matter) is used up, if it's one of theirs. */
+  private useBackupCode(u: WebUser, code: string): boolean {
+    const c = code.replace(/[\s-]/g, '')
+    if (!/^\d{10}$/.test(c) || !u.backupCodes?.length) return false
+    const h = this.backupHash(c)
+    const i = u.backupCodes.findIndex((x) => x.length === h.length && timingSafeEqual(Buffer.from(x), Buffer.from(h)))
+    if (i < 0) return false
+    u.backupCodes.splice(i, 1)
+    return true
+  }
+
+  /**
+   * Ten new one-time backup codes (the old ones stop working), with the password and authenticator code.
+   * They're shown once; only their HMACs are kept.
+   */
+  makeBackupCodes(userId: string, password: string, code: string): string[] | string {
+    const u = this.getUser(userId)
+    if (!u || !this.reverify(u, password, code)) return 'The password or code is wrong.'
+    return this.newBackupCodes(u.id)
+  }
+
+  /** New backup codes without asking (from the server itself, where having the files is the proof). */
+  newBackupCodes(userId: string): string[] {
+    const u = this.getUser(userId)
+    if (!u) throw new Error('That account no longer exists.')
+    const codes: string[] = []
+    while (codes.length < 10) {
+      const n = randomBytes(5).readUIntBE(0, 5) % 10_000_000_000
+      const c = String(n).padStart(10, '0')
+      if (!codes.includes(c)) codes.push(c)
+    }
+    u.backupCodes = codes.map((c) => this.backupHash(c))
+    u.backupCodesAt = Date.now()
+    this.write()
+    return codes.map((c) => `${c.slice(0, 5)} ${c.slice(5)}`)
+  }
+
+  backupCodesLeft(userId: string): { left: number; madeAt?: number } {
+    const u = this.getUser(userId)
+    return { left: u?.backupCodes?.length ?? 0, madeAt: u?.backupCodes?.length ? u.backupCodesAt : undefined }
   }
 
   /** Current password and code for this user (for changes that need them again). */
@@ -543,8 +602,10 @@ export class WebAuth {
       u.totpLastStep = input.step
       u.passwordChangedAt = Date.now()
       user = u
-      // a reset is for a lost password or phone: passkeys on that phone go too
+      // a reset is for a lost password or phone: passkeys on that phone go too, and old backup codes
       this.data.passkeys = this.passkeys.filter((k) => k.userId !== u.id)
+      u.backupCodes = undefined
+      u.backupCodesAt = undefined
       this.endUserSessions(u.id)
     } else {
       const expiresAt = i.accessDays ? Date.now() + i.accessDays * 24 * 3600_000 : undefined

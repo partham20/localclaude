@@ -780,6 +780,37 @@ try {
     await page.setViewportSize({ width: 1280, height: 720 })
   })
 
+  await step('backup codes: made on the account page with the code, then one signs in without the phone, once', async () => {
+    const bo = await signUp(await invite('member'), 'bo')
+    await bo.p.goto(BASE + '/account')
+    await bo.p.fill('#bc-pw', PASSWORD + ' bo')
+    await bo.p.fill('#bc-code', totp(bo.secret, 1))
+    await bo.p.click('form[action="/account/backup-codes"] button')
+    await bo.p.waitForSelector('#backup-codes ol.codes li')
+    const codes = await bo.p.$$eval('#backup-codes ol.codes code', (els) => els.map((e) => e.textContent))
+    if (codes.length !== 10) throw new Error('codes: ' + codes)
+    await bo.c.close()
+    const signIn = async (code) => {
+      const c = await browser.newContext()
+      const p = await c.newPage()
+      await p.goto(BASE + '/login')
+      await p.fill('#user', 'bo')
+      await p.fill('#pw', PASSWORD + ' bo')
+      await p.fill('#code', code)
+      await p.click('button[type=submit]')
+      return { c, p }
+    }
+    const one = await signIn(codes[0])
+    await one.p.waitForSelector('.side-new', { timeout: 20000 })
+    await one.p.waitForSelector('text=/signed in with a backup code. 9 left/i')
+    await one.c.close()
+    const two = await signIn(codes[0])
+    await two.p.waitForSelector('text=The username, password or code is wrong.')
+    await two.c.close()
+    await page.goto(BASE + '/admin/activity?days=1')
+    await page.waitForSelector('td:has-text("Signed in with a backup code")')
+  })
+
   await step('the account page lists this session; sign out works', async () => {
     await page.goto(BASE + '/account')
     await page.waitForSelector('td:has-text("(this one)")')

@@ -145,6 +145,7 @@ To make Cloudflare ask for a one-time email code before anyone even reaches the 
 | Back up | copy `./data` (and keep `.env` somewhere safe) |
 | Someone forgot their password or lost their phone | An admin opens **Accounts and invite links…** and clicks **Reset link** next to them. The link works once, for 24 hours. |
 | You're the only admin and can't sign in | `docker compose exec localclaude sh -c 'echo admin > /data/web/recover' && docker compose restart localclaude && docker compose logs localclaude \| grep "reset link"` (use your username instead of `admin`). Open the printed `/invite/…` path on your address. Chats and settings are kept. |
+| Your authenticator phone isn't with you | Sign in with your password and a **backup code** instead of the 6-digit code. Make 10 under **Account → Backup codes** while you have the phone (each works once; making new ones ends the old ones). Signed out with none saved? `docker compose exec localclaude sh -c 'echo YOUR_USERNAME > /data/web/backup-codes' && docker compose restart localclaude && docker compose logs localclaude \| grep "backup codes"` prints 10 new ones. Each use is in the activity log. |
 
 Files you add from the browser (attachments, imports) are uploaded to `./data/web/uploads`.
 Files the app "saves" are downloaded to your browser.
