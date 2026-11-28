@@ -53,7 +53,7 @@ select{padding:8px 10px;border-radius:10px;border:1px solid var(--border);backgr
 .btn-sm{width:auto;margin:0;padding:6px 12px;font-size:13px;border-radius:8px}
 .btn-danger{background:transparent;color:var(--err);border:1px solid var(--border)}
 .badge{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.03em;text-transform:uppercase;padding:2px 7px;border-radius:999px;background:rgba(128,128,128,.14);color:var(--muted)}
-.badge.admin{background:rgba(194,96,62,.14);color:var(--accent)}.badge.super{background:var(--accent);color:#fff}
+.badge.admin{background:rgba(194,96,62,.14);color:var(--accent)}ol.codes{columns:2;font-size:16px;margin:10px 0 0;padding-left:22px}ol.codes code{letter-spacing:.06em}.badge.super{background:var(--accent);color:#fff}
 .badge.off{background:rgba(179,38,30,.12);color:var(--err)}
 .badge.on{background:rgba(46,125,50,.14);color:#2e7d32}
 .tabs{display:flex;gap:4px;overflow-x:auto;margin:4px 0 8px;border-bottom:1px solid var(--border)}
@@ -135,9 +135,11 @@ export function relative(t: number, now = Date.now()): string {
   return diff >= 0 ? `in ${s}` : `${s} ago`
 }
 
-const codeField = (autofocus = false): string =>
+const codeField = (autofocus = false, backup = false): string =>
   `<label for="code">Authenticator code</label>
-<input id="code" class="code" name="code" type="text" inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7" autocomplete="one-time-code" required${autofocus ? ' autofocus' : ''}>`
+<input id="code" class="code" name="code" type="text" inputmode="numeric" pattern="${backup ? '[0-9 \\-]{6,12}' : '[0-9 ]{6,7}'}" maxlength="${backup ? 12 : 7}" autocomplete="one-time-code" required${autofocus ? ' autofocus' : ''}>${
+    backup ? '\n<p class="muted small" style="margin-top:6px">Phone not with you? Type one of your backup codes here instead.</p>' : ''
+  }`
 
 export function loginPage(error?: string, username = ''): string {
   return page(
@@ -149,7 +151,7 @@ export function loginPage(error?: string, username = ''): string {
 <input id="user" name="username" type="text" class="plain" autocomplete="username" autocapitalize="none" spellcheck="false" value="${esc(username)}" required${username ? '' : ' autofocus'}>
 <label for="pw">Password</label>
 <input id="pw" name="password" type="password" autocomplete="current-password" required${username ? ' autofocus' : ''}>
-${codeField()}
+${codeField(false, true)}
 <label class="check"><input type="checkbox" id="shared" name="shared" value="1"> This is a shared or public computer (sign out after 30 minutes idle, or when the browser closes)</label>
 ${err(error)}
 <button type="submit">Sign in</button>
@@ -252,6 +254,7 @@ export function accountPage(o: {
   usage?: { today: UsageTotalsView; month: UsageTotalsView; bars: QuotaBar[] }
   activity?: AuditRow[]
   passkeys?: PasskeyRow[]
+  backup?: { left: number; madeAt?: number; fresh?: string[] }
   notice?: string
   error?: string
   now?: number
@@ -268,6 +271,7 @@ ${u.role === 'admin' ? '<p><a href="/admin">Accounts and invite links</a></p>' :
 <p>Browsers you've signed in from. Name them so you can tell them apart, and sign out any you don't use.</p>
 ${myDevices(o.devices, now)}
 ${o.passkeys ? myPasskeys(o.passkeys, now) : ''}
+${o.backup ? myBackupCodes(o.backup, now) : ''}
 ${o.usage ? myUsage(o.usage) : ''}
 ${
   o.activity
@@ -299,6 +303,29 @@ ${err(o.error)}
 <p style="margin-top:20px"><a href="/">Back to LocalClaude</a></p>`,
     true
   )
+}
+
+// ---------------------------------------------------------------- backup codes
+function myBackupCodes(b: { left: number; madeAt?: number; fresh?: string[] }, now: number): string {
+  const fresh = b.fresh
+    ? `<div class="ok" id="backup-codes"><b>Your new backup codes.</b> Save them now (screenshot, print, or your password manager); they won’t be shown again. Each works once, in place of the authenticator code.
+<ol class="codes">${b.fresh.map((c) => `<li><code>${esc(c)}</code></li>`).join('')}</ol></div>`
+    : ''
+  const state = b.fresh
+    ? ''
+    : b.left
+      ? `<p><b>${b.left} of 10 left</b>, made ${relative(b.madeAt ?? now, now)}.${b.left <= 3 ? ' Make new ones soon.' : ''}</p>`
+      : '<p><b>You have no backup codes.</b> Make some while your phone is with you.</p>'
+  return `<h2>Backup codes</h2>
+<p>For when your authenticator phone isn’t with you: sign in with your password and one of these instead of the 6-digit code. Each works once. Making new ones ends the old ones.</p>
+${fresh}${state}
+<form method="post" action="/account/backup-codes" class="narrow" autocomplete="off">
+<label for="bc-pw">Password</label>
+<input id="bc-pw" name="password" type="password" autocomplete="current-password" required>
+<label for="bc-code">Authenticator code</label>
+<input id="bc-code" class="code" name="code" type="text" inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7" autocomplete="one-time-code" required>
+<button type="submit" class="secondary">${b.left ? 'Make new backup codes' : 'Make backup codes'}</button>
+</form>`
 }
 
 // ---------------------------------------------------------------- passkeys

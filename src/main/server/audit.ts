@@ -30,6 +30,8 @@ export const ACTIONS: Record<string, { label: string; cat: AuditCategory; bad?: 
   'signin.expired': { label: 'Sign-in refused: account expired', cat: 'signin', bad: true },
   'signin.blocked': { label: 'Sign-in refused: blocked device', cat: 'signin', bad: true },
   'signin.passkey': { label: 'Signed in with a passkey', cat: 'signin' },
+  'signin.backup': { label: 'Signed in with a backup code', cat: 'signin', bad: true },
+  'backup.made': { label: 'Made new backup codes', cat: 'account' },
   'signin.passkey-bad': { label: 'Passkey sign-in refused', cat: 'signin', bad: true },
   signout: { label: 'Signed out', cat: 'signin' },
   'signout.all': { label: 'Signed out everywhere', cat: 'signin' },
