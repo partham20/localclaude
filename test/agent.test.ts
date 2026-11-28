@@ -34,6 +34,7 @@ import { base32Decode, base32Encode, newTotpSecret, totpAt, verifyTotp } from '.
 import { WebAuth, checkPassword, hashPassword, passwordProblem, usernameProblem } from '../src/main/server/auth'
 import { checkCall, filterResult, guestArgs, maySee, type Scope } from '../src/main/server/roles'
 import { Workspaces } from '../src/main/server/workspaces'
+import { ServerBackups, UpdateCheck, isNewer, metricsText } from '../src/main/server/ops'
 import { markdownHtml } from '../src/main/server/pages'
 import { ChatOwners } from '../src/main/server/owners'
 import { describeAgent } from '../src/main/server/devices'
@@ -1685,7 +1686,7 @@ function designMode() {
   console.log('✓ design: own title, artifact tool and instructions per kind, only its own tools, matching a codebase, comment mode in the canvas page')
 }
 
-function serverMode() {
+async function serverMode(): Promise<void> {
   // RFC 6238 test vector (SHA-1, secret "12345678901234567890"): 94287082 at T=59s, last 6 digits
   const secret = base32Encode(Buffer.from('12345678901234567890'))
   assert.equal(base32Decode(secret).toString(), '12345678901234567890')
@@ -2018,6 +2019,51 @@ function serverMode() {
     assert.ok(out.includes('href="https://example.com"') && !out.includes('href="javascript'), out)
   }
 
+  // running the server: backups of its own files, the update check, metrics
+  {
+    const odir = mkdtempSync(join(tmpdir(), 'lc-ops-'))
+    const web = join(odir, 'web')
+    mkdirSync(web)
+    const b = new ServerBackups(web, join(odir, 'backups'), 3)
+    assert.ok(b.due())
+    assert.throws(() => b.run(), /nothing to back up/)
+    assert.match(b.lastError ?? '', /nothing/)
+    writeFileSync(join(web, 'users.json'), '{"users":[]}')
+    writeFileSync(join(web, 'users.json.tmp'), 'half-written')
+    mkdirSync(join(web, 'uploads'))
+    writeFileSync(join(web, 'uploads', 'big.bin'), 'x')
+    const t0 = Date.UTC(2026, 10, 28, 9, 30, 15)
+    const first = b.run(t0)
+    assert.equal(first.name, 'server-2026-11-28-093015.zip')
+    assert.equal(b.lastError, undefined)
+    const zip = readFileSync(b.path(first.name)!)
+    assert.ok(zip.includes('web/users.json') && !zip.includes('users.json.tmp') && !zip.includes('big.bin'), 'only the web folder’s own files')
+    assert.equal(b.path('../web/users.json'), undefined)
+    assert.ok(!b.due(), 'not due right after one')
+    for (let i = 1; i <= 4; i++) b.run(t0 + i * 1000)
+    assert.equal(b.list().length, 3, 'only the newest are kept')
+    rmSync(odir, { recursive: true, force: true })
+
+    assert.ok(isNewer('1.17.0', '1.16.9') && isNewer('v2.0.0', '1.99.99') && isNewer('1.16.10', '1.16.9'))
+    assert.ok(!isNewer('1.16.0', '1.16.0') && !isNewer('1.15.3', '1.16.0') && !isNewer('1.16.0-beta', '1.16.0'))
+    const fakeFetch = (body: unknown, status = 200): typeof fetch => (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch
+    const u = new UpdateCheck('1.16.0', 'https://example.invalid', fakeFetch({ tag_name: 'v1.17.0', html_url: 'https://github.com/x/y/releases/tag/v1.17.0' }))
+    await u.check(1)
+    assert.ok(u.available && u.state.latest === '1.17.0' && u.state.url?.startsWith('https://github.com/'))
+    const same = new UpdateCheck('1.17.0', 'x', fakeFetch({ tag_name: 'v1.17.0', html_url: 'javascript:alert(1)' }))
+    await same.check()
+    assert.ok(!same.available && same.state.url === undefined, 'only GitHub links are kept')
+    const down = new UpdateCheck('1.16.0', 'x', fakeFetch({}, 503))
+    await down.check()
+    assert.ok(!down.available && /503/.test(down.state.error ?? ''))
+
+    const text = metricsText([
+      { name: 'lc_up', help: 'Up.', type: 'gauge', values: [{ value: 1 }] },
+      { name: 'lc_users', help: 'Users.', type: 'gauge', values: [{ labels: { role: 'a"b\\c' }, value: 2 }, { labels: { role: 'x' }, value: Number.NaN }] }
+    ])
+    assert.equal(text, '# HELP lc_up Up.\n# TYPE lc_up gauge\nlc_up 1\n# HELP lc_users Users.\n# TYPE lc_users gauge\nlc_users{role="a\\"b\\\\c"} 2\nlc_users{role="x"} 0\n')
+  }
+
   // the audit log: a chain of keyed hashes shows an edited or removed entry
   {
     const adir = mkdtempSync(join(tmpdir(), 'lc-audit-'))
@@ -2196,7 +2242,7 @@ function serverMode() {
   assert.equal(back.args[0], undefined)
   assert.equal(back.args[1], 'id')
   assert.deepEqual(back.args[2], { b: 1 })
-  console.log('✓ server mode: 2FA codes, passwords, accounts, roles, invite and reset links, devices, approval, timeouts, usage and limits, audit log, passkeys, request limits, private chats and sharing, sessions, lockout, undefined over the wire')
+  console.log('✓ server mode: 2FA codes, passwords, accounts, roles, invite and reset links, devices, approval, timeouts, usage and limits, audit log, passkeys, request limits, private chats and sharing, server backups, update check, metrics, sessions, lockout, undefined over the wire')
 }
 
 function streamingJson() {
@@ -2518,7 +2564,7 @@ await extensionsAndConnectors()
 designMode()
 streamingJson()
 await remoteControl()
-serverMode()
+await serverMode()
 // The live test sends one tiny real prompt through Claude Code (uses your plan). Opt in with LOCALCLAUDE_E2E=1.
 if (process.env.LOCALCLAUDE_E2E) await realSpawn()
 else console.log('(skipping live test; set LOCALCLAUDE_E2E=1 to run it)')

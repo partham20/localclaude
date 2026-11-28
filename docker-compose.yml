@@ -11,6 +11,9 @@ services:
       LOCALCLAUDE_SECRET: ${LOCALCLAUDE_SECRET:?Set LOCALCLAUDE_SECRET in .env}
       # the visitor's address comes from Cloudflare (for sign-in lockouts)
       LOCALCLAUDE_TRUST_PROXY: "1"
+      # optional: a token for /metrics (Prometheus), and the daily check for a newer release (0 = off)
+      LOCALCLAUDE_METRICS_TOKEN: ${LOCALCLAUDE_METRICS_TOKEN:-}
+      LOCALCLAUDE_UPDATE_CHECK: ${LOCALCLAUDE_UPDATE_CHECK:-1}
     volumes:
       - ./data:/data
       - ./workspace:/workspace

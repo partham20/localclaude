@@ -271,6 +271,33 @@ that can't be changed.
 Every role that can chat can ask Claude to read files or run commands in the container (Claude asks
 first unless the chat allows it). Only give accounts to people you'd trust with that.
 
+## Keeping it running
+
+**Accounts → Server** (admins) shows how the server is doing: version, whether a newer release is out,
+how long it has run, memory, free disk space, the data folder's size, who's online, chats Claude is
+working on, wrong sign-ins in the last day, and whether the activity log is unchanged. It warns when
+the disk is nearly full.
+
+- **Update notice.** Once a day the server asks GitHub for the newest release (the request carries
+  nothing about your server). When one is out, admins see it on the Server page and once in the app.
+  To update: back up, `git pull`, then `docker compose up -d --build`. `LOCALCLAUDE_UPDATE_CHECK=0`
+  turns the check off.
+- **Server backups.** Every day, and when you press **Back up now**, the accounts, devices, shares,
+  usage and activity log (`data/web/`) are copied to a ZIP in `data/backups/server/`; the newest 14
+  are kept. They contain password hashes and the (encrypted) authenticator secrets, so downloading one
+  from the page asks for your authenticator code, and the download is in the activity log. To restore:
+  stop LocalClaude, unzip into `./data` (it fills `web/`), start it again. The same
+  `LOCALCLAUDE_SECRET` is needed.
+- **Chats, projects and memory** are backed up separately, encrypted with a password you choose, under
+  Settings → Backups (into `data/backups/` by default). The Server page says if that isn't set up.
+  Copy `./data/backups` to another machine now and then: a backup on the same disk doesn't survive
+  the disk.
+- **Monitoring.** `/healthz` answers `ok` without signing in, for Uptime Kuma or a Docker health
+  check. Set `LOCALCLAUDE_METRICS_TOKEN` and `/metrics` gives Prometheus the same numbers
+  (`localclaude_up`, `localclaude_users{role}`, `localclaude_people_online`, `localclaude_chats_running`,
+  `localclaude_disk_free_bytes`, `localclaude_signin_failures_24h`, `localclaude_tokens_24h`,
+  `localclaude_server_backup_last_timestamp_seconds`, `localclaude_update_available`, …).
+
 ## On a phone or tablet
 
 The browser version adapts to the screen it's on. On a phone the sidebar slides in from the left,
@@ -308,6 +335,8 @@ screen without the browser's address bar.
 | `LOCALCLAUDE_TRUST_PROXY` | `1` in compose | Use Cloudflare's `CF-Connecting-IP` (or `X-Forwarded-For`) as the visitor's address for lockouts. Only set it behind a proxy. |
 | `LOCALCLAUDE_SETUP_CODE` | random | Fixes the first-time setup code instead of a random one. |
 | `LOCALCLAUDE_INSECURE_COOKIES` | off | Cookies without `Secure`, only for testing over plain HTTP on a LAN (not localhost, which works anyway). |
+| `LOCALCLAUDE_METRICS_TOKEN` | unset | Turns on `/metrics` for Prometheus, answered only with `Authorization: Bearer <token>`. |
+| `LOCALCLAUDE_UPDATE_CHECK` | `1` | `0` stops the daily check for a newer release on GitHub. |
 
 ## Without Docker
 
