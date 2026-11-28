@@ -52,7 +52,7 @@ select{padding:8px 10px;border-radius:10px;border:1px solid var(--border);backgr
 .badge.admin{background:rgba(194,96,62,.14);color:var(--accent)}
 .badge.off{background:rgba(179,38,30,.12);color:var(--err)}
 .badge.on{background:rgba(46,125,50,.14);color:#2e7d32}
-.tabs{display:flex;gap:4px;margin:4px 0 8px;border-bottom:1px solid var(--border)}
+.tabs{display:flex;gap:4px;overflow-x:auto;margin:4px 0 8px;border-bottom:1px solid var(--border)}
 .tabs a{padding:8px 12px;text-decoration:none;color:var(--muted);font-weight:600;border-bottom:2px solid transparent;margin-bottom:-1px}
 .tabs a[aria-current]{color:var(--text);border-bottom-color:var(--accent)}
 input.small-input{width:150px;padding:6px 10px;font-size:14px;border-radius:8px}
@@ -90,6 +90,14 @@ h3{font-size:14px;margin:18px 0 4px}
 .radio input{margin-top:4px}
 .radio small{display:block;color:var(--muted)}
 input[type=text].plain{letter-spacing:normal}
+tr.bad td:first-child{box-shadow:inset 3px 0 0 var(--err)}
+.bad-label{color:var(--err);font-weight:600}
+.warn{background:rgba(179,38,30,.08);border:1px solid rgba(179,38,30,.35);border-radius:12px;padding:12px;margin:12px 0}
+.filters{display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin:12px 0}
+.filters label{margin:0 0 4px;font-size:12px}
+.filters button{width:auto;margin:0;padding:8px 14px;font-size:14px}
+.pager{display:flex;gap:12px;justify-content:space-between;align-items:center;margin:12px 0;font-size:14px}
+td.when{white-space:nowrap;color:var(--muted)}
 th{text-align:left;font-size:12px;color:var(--muted);font-weight:600;padding:6px 4px}
 @media (max-width:520px){th{display:none}.row{margin-top:6px}}
 @media (max-width:520px){body{align-items:flex-start;padding:max(24px,env(safe-area-inset-top)) max(20px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(20px,env(safe-area-inset-left))}main{background:transparent;border:0;padding:12px 0}h1{font-size:26px}input[type=password],input[type=text]{padding:13px 14px;border-radius:12px}button{padding:14px;border-radius:12px;font-size:16px}td{display:block;border-top:0;padding:2px 0}tr{display:block;border-top:1px solid var(--border);padding:8px 0}}
@@ -235,6 +243,7 @@ export function accountPage(o: {
   user: { username: string; name: string; role: RoleName; expiresAt?: number }
   devices: DeviceRow[]
   usage?: { today: UsageTotalsView; month: UsageTotalsView; bars: QuotaBar[] }
+  activity?: AuditRow[]
   notice?: string
   error?: string
   now?: number
@@ -251,6 +260,13 @@ ${u.role === 'admin' ? '<p><a href="/admin">Accounts and invite links</a></p>' :
 <p>Browsers you've signed in from. Name them so you can tell them apart, and sign out any you don't use.</p>
 ${myDevices(o.devices, now)}
 ${o.usage ? myUsage(o.usage) : ''}
+${
+  o.activity
+    ? `<h2>Recent activity</h2>
+<p>Sign-ins to your account and changes to it. If you see one that wasn't you, change your password and sign out the device.</p>
+${activityTable(o.activity, false, now)}`
+    : ''
+}
 <div class="narrow">
 <form method="post" action="/logout-all"><button type="submit" class="secondary">Sign out everywhere</button></form>
 <form method="post" action="/logout"><button type="submit" class="secondary">Sign out</button></form>
@@ -450,8 +466,8 @@ export function pendingPage(o: { device: string; username: string }): string {
   )
 }
 
-const adminNavFull = (cur: 'people' | 'devices' | 'usage', pending: number): string =>
-  `<nav class="tabs"><a href="/admin"${cur === 'people' ? ' aria-current="page"' : ''}>People</a><a href="/admin/devices"${cur === 'devices' ? ' aria-current="page"' : ''}>Devices${pending ? ` <span class="badge admin">${pending} waiting</span>` : ''}</a><a href="/admin/usage"${cur === 'usage' ? ' aria-current="page"' : ''}>Usage</a></nav>`
+const adminNavFull = (cur: 'people' | 'devices' | 'usage' | 'activity', pending: number): string =>
+  `<nav class="tabs"><a href="/admin"${cur === 'people' ? ' aria-current="page"' : ''}>People</a><a href="/admin/devices"${cur === 'devices' ? ' aria-current="page"' : ''}>Devices${pending ? ` <span class="badge admin">${pending} waiting</span>` : ''}</a><a href="/admin/usage"${cur === 'usage' ? ' aria-current="page"' : ''}>Usage</a><a href="/admin/activity"${cur === 'activity' ? ' aria-current="page"' : ''}>Activity</a></nav>`
 const adminNav = adminNavFull
 
 export interface RulesView {
@@ -656,6 +672,74 @@ ${o.rates
   )
   .join('')}
 </div><button type="submit" class="secondary">Save rates</button></form>
+<p style="margin-top:24px"><a href="/account">Your account</a> · <a href="/">Back to LocalClaude</a></p>`,
+    true
+  )
+}
+
+// ---------------------------------------------------------------- activity (audit log)
+export interface AuditRow {
+  t: number
+  label: string
+  bad: boolean
+  who?: string
+  target?: string
+  detail?: string
+  ip?: string
+  device?: string
+}
+
+function activityTable(rows: AuditRow[], showWho: boolean, now: number): string {
+  if (!rows.length) return '<p class="muted">Nothing in this period.</p>'
+  return `<table class="activity"><tr><th>When</th>${showWho ? '<th>Who</th>' : ''}<th>What</th><th>Where</th></tr>${rows
+    .map(
+      (r) =>
+        `<tr${r.bad ? ' class="bad"' : ''}><td class="when" title="${esc(when(r.t))}">${esc(relative(r.t, now))}<br><small>${esc(when(r.t))}</small></td>${showWho ? `<td><b>${esc(r.who ?? 'Nobody signed in')}</b></td>` : ''}<td><span${r.bad ? ' class="bad-label"' : ''}>${esc(r.label)}</span>${r.target ? `: <b>${esc(r.target)}</b>` : ''}${r.detail ? `<br><small class="muted">${esc(r.detail)}</small>` : ''}</td><td><small>${esc(r.ip ?? '')}${r.device ? `<br><span class="muted">${esc(r.device)}</span>` : ''}</small></td></tr>`
+    )
+    .join('')}</table>`
+}
+
+export function adminActivityPage(o: {
+  rows: AuditRow[]
+  total: number
+  page: number
+  pages: number
+  filters: { who: string; kind: string; days: number }
+  people: { id: string; username: string }[]
+  kinds: { value: string; label: string }[]
+  chain: { ok: true; count: number; since?: number } | { ok: false; count: number; at: number; t?: number }
+  pendingDevices: number
+  now?: number
+}): string {
+  const now = o.now ?? Date.now()
+  const f = o.filters
+  const qs = (page: number, csv = false): string => {
+    const p = new URLSearchParams()
+    if (f.who) p.set('who', f.who)
+    if (f.kind) p.set('kind', f.kind)
+    p.set('days', String(f.days))
+    if (page > 1 && !csv) p.set('page', String(page))
+    return `/admin/activity${csv ? '.csv' : ''}?${p.toString()}`
+  }
+  const opt = (value: string, label: string, cur: string): string => `<option value="${esc(value)}"${value === cur ? ' selected' : ''}>${esc(label)}</option>`
+  const chain = o.chain.ok
+    ? `<p class="muted small">${o.chain.count} entr${o.chain.count === 1 ? 'y' : 'ies'} kept${o.chain.since ? ` since ${esc(when(o.chain.since))}` : ''}, all as they were written. Entries are kept for 400 days.</p>`
+    : `<div class="warn" role="alert"><b>The activity log was changed.</b> Entry ${o.chain.at + 1} of ${o.chain.count}${o.chain.t ? ` (around ${esc(when(o.chain.t))})` : ''} was edited, removed or cut off in the file on the server. A crash while writing can cut off the last entry; anything else means someone changed the file.</div>`
+  return page(
+    'Activity',
+    `<h1>Accounts</h1>
+${adminNavFull('activity', o.pendingDevices)}
+${chain}
+<form method="get" action="/admin/activity" class="filters">
+<div><label for="who">Person</label><select id="who" name="who">${opt('', 'Everyone', f.who)}${o.people.map((p) => opt(p.id, p.username, f.who)).join('')}</select></div>
+<div><label for="kind">What</label><select id="kind" name="kind">${opt('', 'Everything', f.kind)}${o.kinds.map((k) => opt(k.value, k.label, f.kind)).join('')}</select></div>
+<div><label for="days">Period</label><select id="days" name="days">${[1, 7, 30, 90, 400].map((d) => opt(String(d), d === 1 ? 'Today' : d === 400 ? 'Everything kept' : `Last ${d} days`, String(f.days))).join('')}</select></div>
+<button type="submit" class="secondary">Show</button>
+<a href="${esc(qs(1, true))}" download style="margin-left:auto">Download CSV</a>
+</form>
+<p class="muted small">${o.total} entr${o.total === 1 ? 'y' : 'ies'}. Times are in UTC. Entries marked in red are worth a look: wrong passwords, refused sign-ins and calls, and limits reached.</p>
+${activityTable(o.rows, true, now)}
+${o.pages > 1 ? `<div class="pager">${o.page > 1 ? `<a href="${esc(qs(o.page - 1))}">Newer</a>` : '<span></span>'}<span class="muted">Page ${o.page} of ${o.pages}</span>${o.page < o.pages ? `<a href="${esc(qs(o.page + 1))}">Older</a>` : '<span></span>'}</div>` : ''}
 <p style="margin-top:24px"><a href="/account">Your account</a> · <a href="/">Back to LocalClaude</a></p>`,
     true
   )

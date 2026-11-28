@@ -459,6 +459,53 @@ try {
     await lee.c.close()
   })
 
+  // ---- activity: the audit log of sign-ins, admin actions and refused calls
+  await step('the activity log records sign-ins, admin actions and refused calls; wrong sign-ins are told to the owner', async () => {
+    await page.goto(BASE + '/admin/activity?days=1')
+    await page.waitForSelector('text=/all as they were written/')
+    for (const what of ['Set up LocalClaude', 'Made an invite link', 'Joined with an invite link', 'Turned off an account', 'Removed an account', 'Blocked a device', 'Changed the sign-in rules', 'Signed out everyone else', 'Changed usage limits', 'Message refused: usage limit reached'])
+      await page.waitForSelector(`table.activity td:has-text("${what}")`)
+    // sam's refused settings change, marked as worth a look, with no setting values
+    await page.waitForSelector('tr.bad:has-text("sam"):has-text("Refused: not allowed for their role"):has-text("settings:set")')
+    if (await page.$('table.activity:has-text("sk-ant-api03")')) throw new Error('a refused call logged its arguments')
+    // filters: worth a look only, and one person
+    await page.selectOption('#kind', 'problems')
+    await page.click('form.filters button')
+    await page.waitForSelector('table.activity td:has-text("Message refused")')
+    if (await page.$('table.activity td:has-text("Made an invite link")')) throw new Error('the problems filter shows everything')
+    const leeId = await page.$eval('#who option:text-is("lee")', (o) => o.value)
+    await page.goto(BASE + `/admin/activity?who=${leeId}&days=7`)
+    const whos = await page.$$eval('table.activity tr:not(:first-child) td:nth-child(2)', (tds) => [...new Set(tds.map((t) => t.innerText.trim()))])
+    if (!whos.length || whos.some((w) => w !== 'lee' && w !== 'partha')) throw new Error('filtered by lee: ' + whos)
+    const download = page.waitForEvent('download')
+    await page.click('a:has-text("Download CSV")')
+    const csv = readFileSync(await (await download).path(), 'utf8')
+    if (!/,admin,Changed usage limits,partha,lee,20 tokens a day,/.test(csv)) throw new Error('activity CSV:\n' + csv)
+    // a wrong sign-in for ana's account: she's told after her next good one, and sees where from
+    const ana = await signUp(await invite('member'), 'ana')
+    await ana.c.close()
+    const c = await browser.newContext()
+    const p = await c.newPage()
+    await p.goto(BASE + '/login')
+    await p.fill('#user', 'ana')
+    await p.fill('#pw', 'not the password')
+    await p.fill('#code', '000000')
+    await p.click('button[type=submit]')
+    await p.waitForSelector('.err:has-text("wrong")')
+    await p.fill('#user', 'ana')
+    await p.fill('#pw', PASSWORD + ' ana')
+    await p.fill('#code', totp(ana.secret, 1))
+    await p.click('button[type=submit]')
+    await p.waitForSelector('text=/1 wrong sign-in try for your account/')
+    await p.goto(BASE + '/account')
+    await p.waitForSelector('table.activity tr.bad:has-text("Wrong password or code")')
+    await p.waitForSelector('table.activity td:has-text("Signed in")')
+    // and the admin sees the attempt under ana's name
+    await page.goto(BASE + '/admin/activity?kind=signin&days=1')
+    await page.waitForSelector('tr.bad:has-text("ana"):has-text("Wrong password or code")')
+    await c.close()
+  })
+
   await step('on a phone-sized screen, Settings is a full-screen list, then one section with a back button', async () => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(BASE + '/')

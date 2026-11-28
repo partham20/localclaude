@@ -197,9 +197,15 @@ export function limitFromForm(v: string | undefined): number | undefined {
   return Number.isFinite(n) && n > 0 ? n : undefined
 }
 
+/** A spreadsheet cell: quoted when needed, and never read as a formula. */
+export function csvCell(s: string): string {
+  const formula = /^[=+\-@\t\r]/.test(s)
+  return /[",\n\r]/.test(s) || formula ? '"' + (formula ? "'" : '') + s.replace(/"/g, '""') + '"' : s
+}
+
 /** One row per event, for a spreadsheet. */
 export function toCsv(events: UsageEvent[], names: { user: (id: string) => string; device: (id?: string) => string }): string {
-  const q = (s: string): string => (/[",\n\r]/.test(s) || /^[=+\-@\t]/.test(s) ? '"' + (/^[=+\-@\t]/.test(s) ? "'" : '') + s.replace(/"/g, '""') + '"' : s)
+  const q = csvCell
   const rows = ['time_utc,kind,user,device,chat,engine,model,input_tokens,output_tokens,estimated_cost_usd']
   for (const e of events)
     rows.push([new Date(e.t).toISOString(), e.kind, q(names.user(e.userId)), q(names.device(e.deviceId)), q(e.chatId), q(e.engine), q(e.model), e.in, e.out, e.cost.toFixed(6)].join(','))

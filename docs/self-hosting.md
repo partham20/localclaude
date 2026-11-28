@@ -196,6 +196,34 @@ usage on their account page.
   tokens) on the Usage page.
 - Usage is kept in `./data/web/usage.jsonl` for 400 days.
 
+### Activity log
+
+**Accounts → Activity** lists who did what, when, and from which address and device:
+
+- **Sign-ins:** good ones, wrong passwords or codes, and sign-ins refused because of too many tries,
+  a turned-off or expired account, or a blocked device. A wrong sign-in for a username that isn't an
+  account is shown as "(unknown username)": what was typed isn't kept, since people sometimes type a
+  password there.
+- **Accounts and devices:** joining with an invite, resets, password and name changes, new devices
+  waiting for approval, renaming, signing out, approving, blocking and forgetting devices.
+- **Admin actions:** invite and reset links, role changes, turning accounts off and on, removing them,
+  sign-in rules, limits and rates.
+- **Server settings:** every change only an admin can make (Settings, sign-ins and keys, skills,
+  plugins, connectors, backups, import, Remote Control). Which setting changed is shown, never its
+  value, so keys don't end up in the log.
+- **Chats deleted**, and **refused** calls and messages (a role that isn't allowed, a limit reached).
+  The same refusal is kept once per 10 minutes.
+
+Filter by person, kind (or **Worth a look**: wrong passwords, refusals and limits) and period, and
+**Download CSV**. Everyone's account page shows their own recent sign-ins and changes, and after a
+good sign-in people are told how many wrong tries there were for their account since the last one.
+
+The log is `./data/web/audit.jsonl`, kept for 400 days. Each entry carries a hash keyed with the
+server secret and chained to the entry before it, so if an entry in the file is edited or removed the
+Activity page says so and where. That catches changes to the file; someone who controls the whole
+server (and so the secret) could still rewrite it, so copy the file elsewhere if you need a record
+that can't be changed.
+
 Every role that can chat can ask Claude to read files or run commands in the container (Claude asks
 first unless the chat allows it). Only give accounts to people you'd trust with that.
 

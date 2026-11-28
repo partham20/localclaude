@@ -132,7 +132,7 @@ export interface PublicUser {
   invitedBy?: string
 }
 
-export type SignInResult = { ok: true; user: WebUser } | { ok: false; reason: 'wrong' | 'disabled' | 'expired' }
+export type SignInResult = { ok: true; user: WebUser; /** when they last signed in before this */ previousLoginAt?: number } | { ok: false; reason: 'wrong' | 'disabled' | 'expired' }
 
 const SCRYPT = { N: 1 << 15, r: 8, p: 1 }
 const scryptOpts = { ...SCRYPT, maxmem: 128 * SCRYPT.N * SCRYPT.r * 2 }
@@ -353,9 +353,10 @@ export class WebAuth {
       this.write()
       return { ok: false, reason: 'expired' }
     }
+    const previousLoginAt = u.lastLoginAt
     u.lastLoginAt = now
     this.write()
-    return { ok: true, user: u }
+    return { ok: true, user: u, previousLoginAt }
   }
 
   /** Current password and code for this user (for changes that need them again). */
