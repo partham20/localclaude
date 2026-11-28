@@ -506,6 +506,48 @@ try {
     await c.close()
   })
 
+  // ---- passkeys: added with the authenticator code, then sign-in with no password (a virtual authenticator)
+  await step('a passkey is added with the authenticator code, signs in without a password, and stops working once removed', async () => {
+    // passkeys need a site name, and an IP address isn't one: this step uses localhost
+    const LOCAL = `http://localhost:${PORT}`
+    const link = (await invite('member')).replace(BASE, LOCAL)
+    const pat = await signUp(link, 'pat')
+    const p = pat.p
+    const cdp = await pat.c.newCDPSession(p)
+    await cdp.send('WebAuthn.enable')
+    await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } })
+    await p.goto(LOCAL + '/account')
+    await p.fill('#pk-name', 'Test key')
+    await p.fill('#pk-code', '000000' === totp(pat.secret, 1) ? '111111' : '000000')
+    await p.click('#pk-add button')
+    await p.waitForSelector('#pk-add-err:has-text("code is wrong")')
+    await p.fill('#pk-code', totp(pat.secret, 1))
+    await p.click('#pk-add button')
+    await p.waitForSelector('.ok:has-text("Passkey added")')
+    await p.waitForSelector('tr[data-passkey="Test key"]:has-text("not used yet")')
+    // sign out, then back in with the passkey alone
+    await p.click('form[action="/logout"] button')
+    await p.waitForURL(/\/login$/)
+    await p.click('#pk-signin')
+    await p.waitForSelector('.side-new', { timeout: 20000 })
+    await p.goto(LOCAL + '/account')
+    await p.waitForSelector('tr[data-passkey="Test key"]:has-text("last used")')
+    await p.waitForSelector('table.activity td:has-text("Signed in with a passkey")')
+    await p.waitForSelector('table.activity td:has-text("Added a passkey")')
+    // the admin sees how many each person has
+    await page.goto(BASE + '/admin')
+    await page.waitForSelector('tr[data-user="pat"]:has-text("1 passkey")')
+    // removed: the device still offers it, but it no longer signs in
+    await p.click('tr[data-passkey="Test key"] button:has-text("Remove")')
+    await p.waitForSelector('.ok:has-text("Test key is removed")')
+    await p.click('form[action="/logout"] button')
+    await p.waitForURL(/\/login$/)
+    await p.click('#pk-signin')
+    await p.waitForSelector('#pk-err:has-text("isn’t for an account")')
+    if (!p.url().endsWith('/login')) throw new Error('signed in with a removed passkey')
+    await pat.c.close()
+  })
+
   await step('on a phone-sized screen, Settings is a full-screen list, then one section with a back button', async () => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(BASE + '/')
@@ -588,6 +630,19 @@ try {
     const c = cookies.find((x) => x.name === 'lc_session')
     if (!c || c.expires !== -1) throw new Error('a shared-computer sign-in should use a browser-session cookie')
     if (!c.httpOnly || c.sameSite !== 'Strict') throw new Error('cookie flags: ' + JSON.stringify(c))
+  })
+  await step('too many sign-in requests from one address are slowed down', async () => {
+    // the last step: the address stays limited for a minute
+    const post = () => fetch(BASE + '/login', { method: 'POST', headers: { origin: BASE, 'content-type': 'application/x-www-form-urlencoded' }, body: 'username=ghost&password=x&code=000000' })
+    let limited = null
+    for (let i = 0; i < 70 && !limited; i++) {
+      const r = await post()
+      if (r.status === 429 && r.headers.get('retry-after')) limited = await r.text()
+    }
+    if (!limited) throw new Error('never limited')
+    if (!/Too many (requests|wrong tries)/.test(limited)) throw new Error('429 page: ' + limited.slice(0, 300))
+    const r = await fetch(BASE + '/login/passkey/options', { method: 'POST', headers: { origin: BASE, 'x-localclaude': '1' } })
+    if (r.status !== 429) throw new Error('the passkey route should be limited too: ' + r.status)
   })
 } catch {
   failed = true

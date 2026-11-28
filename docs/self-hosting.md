@@ -18,9 +18,17 @@ browser ──HTTPS──▶ Cloudflare ──tunnel──▶ cloudflared ──
   hash) and a code from an authenticator app (TOTP). The page has no "sign up": the first account (an
   admin) is created during first-time setup, which needs a setup code printed in the server's log, and
   everyone else joins through an invite link an admin makes. See [Accounts and roles](#accounts-and-roles).
+- **Passkeys.** Anyone can add a passkey on their account page (it needs their authenticator code
+  once) and then sign in with their fingerprint, face or device PIN instead of a password and code.
+  See [Passkeys](#passkeys).
 - **Lockouts.** After 5 wrong tries from one address, that address waits 15 minutes, and the wait
-  doubles after that. After 30 wrong tries from anywhere within an hour, sign-in pauses for everyone
-  for up to an hour.
+  doubles after that. After 10 wrong tries for one username within 15 minutes, from any addresses,
+  that username waits 15 minutes (the same for names that aren't accounts, so nobody learns which
+  are). After 30 wrong tries from anywhere within an hour, sign-in pauses for everyone for up to an
+  hour.
+- **Request limits.** One address can make 60 sign-in, setup or invite requests a minute. Each person
+  can make 600 calls, send 20 messages and upload 120 files a minute. Past that, requests are refused
+  for a moment with the time to wait, and the Activity log notes it.
 - **Sessions** use `HttpOnly; Secure; SameSite=Strict` cookies and last up to 30 days (7 days idle) by
   default; an admin can shorten both under **Accounts → Devices → Sign-in rules**.
   Ticking **"This is a shared computer"** when you sign in makes the cookie end when the browser
@@ -195,6 +203,20 @@ usage on their account page.
   subscription. DeepSeek and OpenCode don't report a cost, so set their rates (dollars per million
   tokens) on the Usage page.
 - Usage is kept in `./data/web/usage.jsonl` for 400 days.
+
+### Passkeys
+
+On **Your account → Passkeys**, give the passkey a name, enter your authenticator code and choose
+**Add a passkey**: the browser asks for your fingerprint, face, PIN or password manager. After that,
+**Sign in with a passkey** on the sign-in page signs you in without a password or code. The passkey
+checks it's you, so it counts as both.
+
+- A passkey belongs to the address it was made on (`localclaude.example.com`), so it doesn't work on
+  another address for the same server. Passkeys don't work on a plain IP address: use a name.
+- Remove one from the account page if a device is lost. A reset link removes all of that account's
+  passkeys, since it's for a lost password or phone.
+- New devices still need an admin's approval when that rule is on, and blocked devices stay blocked.
+- Admins see how many passkeys each person has under **Accounts → People**.
 
 ### Activity log
 

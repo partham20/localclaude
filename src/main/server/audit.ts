@@ -29,6 +29,8 @@ export const ACTIONS: Record<string, { label: string; cat: AuditCategory; bad?: 
   'signin.off': { label: 'Sign-in refused: account turned off', cat: 'signin', bad: true },
   'signin.expired': { label: 'Sign-in refused: account expired', cat: 'signin', bad: true },
   'signin.blocked': { label: 'Sign-in refused: blocked device', cat: 'signin', bad: true },
+  'signin.passkey': { label: 'Signed in with a passkey', cat: 'signin' },
+  'signin.passkey-bad': { label: 'Passkey sign-in refused', cat: 'signin', bad: true },
   signout: { label: 'Signed out', cat: 'signin' },
   'signout.all': { label: 'Signed out everywhere', cat: 'signin' },
   setup: { label: 'Set up LocalClaude', cat: 'account' },
@@ -37,6 +39,9 @@ export const ACTIONS: Record<string, { label: string; cat: AuditCategory; bad?: 
   'password.changed': { label: 'Changed password', cat: 'account' },
   'password.wrong': { label: 'Wrong current password', cat: 'account', bad: true },
   'name.changed': { label: 'Changed name', cat: 'account' },
+  'passkey.added': { label: 'Added a passkey', cat: 'account' },
+  'passkey.renamed': { label: 'Renamed a passkey', cat: 'account' },
+  'passkey.removed': { label: 'Removed a passkey', cat: 'account' },
   recover: { label: 'Recovery reset link made on the server', cat: 'account', bad: true },
   'device.waiting': { label: 'New device waiting for approval', cat: 'device' },
   'device.renamed': { label: 'Renamed a device', cat: 'device' },
@@ -60,7 +65,8 @@ export const ACTIONS: Record<string, { label: string; cat: AuditCategory; bad?: 
   'server.changed': { label: 'Changed a server setting', cat: 'server' },
   'chat.deleted': { label: 'Deleted a chat', cat: 'chat' },
   'limit.reached': { label: 'Message refused: usage limit reached', cat: 'refused', bad: true },
-  'call.refused': { label: 'Refused: not allowed for their role', cat: 'refused', bad: true }
+  'call.refused': { label: 'Refused: not allowed for their role', cat: 'refused', bad: true },
+  'rate.limited': { label: 'Slowed down: too many requests', cat: 'refused', bad: true }
 }
 
 /** What an admin-only call changes, in words (the call's arguments are never logged: they can hold keys). */
@@ -265,7 +271,7 @@ export class AuditLog {
 
   /** Wrong passwords or codes for this account since a time (shown after the next good sign-in). */
   failuresSince(userId: string, since: number): number {
-    return this.query({ from: since, userId }).filter((e) => e.a === 'signin.wrong' && e.by === userId).length
+    return this.query({ from: since, userId }).filter((e) => (e.a === 'signin.wrong' || e.a === 'signin.passkey-bad') && e.by === userId).length
   }
 }
 

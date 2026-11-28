@@ -2,6 +2,7 @@
 // invite links, sessions in cookies, and limits on failed attempts. Everything lives in the server's
 // data folder; 2FA secrets are encrypted with the server secret, and session and invite tokens are
 // only kept as hashes.
+import type { Jwk } from './webauthn'
 import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -88,11 +89,25 @@ export const SETTING_CHOICES = {
   sharedIdleMinutes: [10, 30, 60, 240]
 }
 
+/** A passkey someone added: signing in with it replaces the password and authenticator code. */
+export interface Passkey {
+  /** the credential id (base64url) the browser sends back */
+  id: string
+  userId: string
+  name: string
+  alg: number
+  jwk: Jwk
+  signCount: number
+  createdAt: number
+  lastUsedAt?: number
+}
+
 interface UsersFile {
   version: 2
   users: WebUser[]
   invites: Invite[]
   devices?: WebDevice[]
+  passkeys?: Passkey[]
   settings?: Partial<AuthSettings>
 }
 
@@ -202,6 +217,8 @@ export class WebAuth {
   private key: Buffer
   private failures = new Map<string, { count: number; until: number; first: number }>()
   private globalFails: number[] = []
+  /** wrong tries per username (whether or not it's an account), from any address */
+  private nameFails = new Map<string, number[]>()
   private saveTimer: NodeJS.Timeout | null = null
   /** told when sessions end, so open event streams can be closed */
   onSessionsEnded: (hashes: string[]) => void = () => {}
@@ -426,6 +443,7 @@ export class WebAuth {
     this.data.users = this.data.users.filter((x) => x.id !== id)
     this.data.invites = this.data.invites.filter((i) => i.resetUserId !== id)
     this.data.devices = this.devices.filter((d) => d.userId !== id)
+    this.data.passkeys = this.passkeys.filter((k) => k.userId !== id)
     this.write()
     this.endUserSessions(id)
     return null
@@ -515,6 +533,8 @@ export class WebAuth {
       u.totpLastStep = input.step
       u.passwordChangedAt = Date.now()
       user = u
+      // a reset is for a lost password or phone: passkeys on that phone go too
+      this.data.passkeys = this.passkeys.filter((k) => k.userId !== u.id)
       this.endUserSessions(u.id)
     } else {
       const expiresAt = i.accessDays ? Date.now() + i.accessDays * 24 * 3600_000 : undefined
@@ -679,6 +699,101 @@ export class WebAuth {
 
   clearFailures(ip: string): void {
     this.failures.delete(ip)
+  }
+
+  /** Seconds a username must wait: 10 wrong tries in 15 minutes, from any addresses, lock it for 15 minutes. */
+  nameLockedFor(username: string, now = Date.now()): number {
+    const list = (this.nameFails.get(cleanUsername(username)) ?? []).filter((t) => now - t < 15 * 60_000)
+    return list.length >= 10 ? Math.ceil((list[list.length - 10] + 15 * 60_000 - now) / 1000) : 0
+  }
+
+  recordNameFailure(username: string, now = Date.now()): void {
+    const name = cleanUsername(username).slice(0, 32)
+    if (!name) return
+    const list = (this.nameFails.get(name) ?? []).filter((t) => now - t < 15 * 60_000)
+    list.push(now)
+    this.nameFails.set(name, list)
+    if (this.nameFails.size > 5000) for (const [k, v] of this.nameFails) if (!v.some((t) => now - t < 15 * 60_000)) this.nameFails.delete(k)
+  }
+
+  clearNameFailures(username: string): void {
+    this.nameFails.delete(cleanUsername(username))
+  }
+
+  // ---------------------------------------------------------------- passkeys
+  private get passkeys(): Passkey[] {
+    return (this.data.passkeys ??= [])
+  }
+
+  listPasskeys(userId: string): Passkey[] {
+    return this.passkeys.filter((k) => k.userId === userId)
+  }
+
+  findPasskey(id: string): Passkey | undefined {
+    return this.passkeys.find((k) => k.id === id)
+  }
+
+  addPasskey(userId: string, k: { id: string; alg: number; jwk: Jwk; signCount: number; name: string }): Passkey | string {
+    if (!this.getUser(userId)) return 'That account no longer exists.'
+    if (this.findPasskey(k.id)) return 'That passkey is already added.'
+    if (this.listPasskeys(userId).length >= 20) return 'You have 20 passkeys already. Remove one first.'
+    const pk: Passkey = { id: k.id, userId, name: k.name.trim().slice(0, 60) || 'Passkey', alg: k.alg, jwk: k.jwk, signCount: k.signCount, createdAt: Date.now() }
+    this.passkeys.push(pk)
+    this.write()
+    return pk
+  }
+
+  renamePasskey(userId: string, id: string, name: string): void {
+    const k = this.findPasskey(id)
+    if (!k || k.userId !== userId || !name.trim()) return
+    k.name = name.trim().slice(0, 60)
+    this.write()
+  }
+
+  removePasskey(userId: string, id: string): boolean {
+    const before = this.passkeys.length
+    this.data.passkeys = this.passkeys.filter((k) => !(k.id === id && k.userId === userId))
+    if (this.passkeys.length === before) return false
+    this.write()
+    return true
+  }
+
+  /** After a passkey's signature checked out: the same account rules as a password sign-in. */
+  signInWithPasskey(id: string, signCount: number, now = Date.now()): SignInResult {
+    const k = this.findPasskey(id)
+    const u = k ? this.getUser(k.userId) : undefined
+    if (!k || !u) return { ok: false, reason: 'wrong' }
+    k.signCount = signCount
+    k.lastUsedAt = now
+    if (u.disabled) {
+      this.write()
+      return { ok: false, reason: 'disabled' }
+    }
+    if (u.expiresAt && u.expiresAt <= now) {
+      this.write()
+      return { ok: false, reason: 'expired' }
+    }
+    const previousLoginAt = u.lastLoginAt
+    u.lastLoginAt = now
+    this.write()
+    return { ok: true, user: u, previousLoginAt }
+  }
+
+  /** The authenticator code alone (to add a passkey while signed in). */
+  verifyCode(userId: string, code: string): boolean {
+    const u = this.getUser(userId)
+    if (!u) return false
+    let secret: string
+    try {
+      secret = this.open(u.totp)
+    } catch {
+      return false
+    }
+    const step = verifyTotp(secret, code, u.totpLastStep)
+    if (step === null) return false
+    u.totpLastStep = step
+    this.write()
+    return true
   }
 
   // ---------------------------------------------------------------- sessions
