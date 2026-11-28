@@ -58,6 +58,30 @@ select{padding:8px 10px;border-radius:10px;border:1px solid var(--border);backgr
 input.small-input{width:150px;padding:6px 10px;font-size:14px;border-radius:8px}
 button.primary{background:var(--accent);color:#fff}
 table.pending{background:rgba(194,96,62,.06);border-radius:10px}
+h3{font-size:14px;margin:18px 0 4px}
+.small{font-size:13px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:12px 0}
+.card{border:1px solid var(--border);border-radius:12px;padding:12px}
+.card-label{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.card-num{font-size:26px;font-weight:700;margin:2px 0}
+.chart{width:100%;height:auto;margin:8px 0;color:var(--accent)}
+.chart .bar{fill:var(--accent)}
+.chart .base{stroke:var(--border)}
+.chart .axis{fill:var(--muted);font-size:10px}
+.pills{display:flex;gap:6px}
+.pills a{padding:5px 12px;border:1px solid var(--border);border-radius:999px;text-decoration:none;color:var(--muted);font-size:13px}
+.pills a[aria-current]{background:var(--accent);border-color:var(--accent);color:#fff}
+.bars{margin:8px 0}
+.qbar{margin:6px 0;font-size:13px}
+.qrow{display:flex;justify-content:space-between;gap:8px}
+.track{height:6px;border-radius:3px;background:rgba(128,128,128,.18);overflow:hidden;margin-top:3px}
+.fill{height:100%;background:var(--accent)}
+.fill.near,.qrow .near{background:#d39e00;color:#9a7300}
+.qrow .near{background:none}
+.fill.over{background:var(--err)}
+.qrow .over{color:var(--err);font-weight:600}
+.grid4{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:4px 12px;align-items:end}
+.grid4 input{padding:8px 10px;font-size:14px}
 .muted{color:var(--muted)}
 .ok{background:rgba(46,125,50,.1);border:1px solid rgba(46,125,50,.35);border-radius:12px;padding:12px;margin:12px 0}
 .ok input{width:100%;margin-top:8px;font:13px ui-monospace,monospace;padding:8px;border-radius:8px;border:1px solid var(--border);background:var(--card);color:inherit}
@@ -207,7 +231,14 @@ export function linkGonePage(): string {
   )
 }
 
-export function accountPage(o: { user: { username: string; name: string; role: RoleName; expiresAt?: number }; devices: DeviceRow[]; notice?: string; error?: string; now?: number }): string {
+export function accountPage(o: {
+  user: { username: string; name: string; role: RoleName; expiresAt?: number }
+  devices: DeviceRow[]
+  usage?: { today: UsageTotalsView; month: UsageTotalsView; bars: QuotaBar[] }
+  notice?: string
+  error?: string
+  now?: number
+}): string {
   const now = o.now ?? Date.now()
   const u = o.user
   return page(
@@ -219,6 +250,7 @@ ${u.role === 'admin' ? '<p><a href="/admin">Accounts and invite links</a></p>' :
 <h2>Your devices</h2>
 <p>Browsers you've signed in from. Name them so you can tell them apart, and sign out any you don't use.</p>
 ${myDevices(o.devices, now)}
+${o.usage ? myUsage(o.usage) : ''}
 <div class="narrow">
 <form method="post" action="/logout-all"><button type="submit" class="secondary">Sign out everywhere</button></form>
 <form method="post" action="/logout"><button type="submit" class="secondary">Sign out</button></form>
@@ -418,8 +450,9 @@ export function pendingPage(o: { device: string; username: string }): string {
   )
 }
 
-const adminNav = (cur: 'people' | 'devices', pending: number): string =>
-  `<nav class="tabs"><a href="/admin"${cur === 'people' ? ' aria-current="page"' : ''}>People</a><a href="/admin/devices"${cur === 'devices' ? ' aria-current="page"' : ''}>Devices${pending ? ` <span class="badge admin">${pending} waiting</span>` : ''}</a></nav>`
+const adminNavFull = (cur: 'people' | 'devices' | 'usage', pending: number): string =>
+  `<nav class="tabs"><a href="/admin"${cur === 'people' ? ' aria-current="page"' : ''}>People</a><a href="/admin/devices"${cur === 'devices' ? ' aria-current="page"' : ''}>Devices${pending ? ` <span class="badge admin">${pending} waiting</span>` : ''}</a><a href="/admin/usage"${cur === 'usage' ? ' aria-current="page"' : ''}>Usage</a></nav>`
+const adminNav = adminNavFull
 
 export interface RulesView {
   approveNewDevices: boolean
@@ -476,6 +509,153 @@ ${
 </div>
 <button type="submit">Save rules</button>
 </form>
+<p style="margin-top:24px"><a href="/account">Your account</a> · <a href="/">Back to LocalClaude</a></p>`,
+    true
+  )
+}
+
+// ---------------------------------------------------------------- usage
+export interface UsageTotalsView {
+  messages: number
+  turns: number
+  in: number
+  out: number
+  cost: number
+}
+
+export interface QuotaBar {
+  label: string
+  used: number
+  limit: number
+  unit: 'tokens' | 'usd'
+}
+
+export const fmtTokens = (n: number): string => (n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(n >= 1e4 ? 0 : 1) + 'k' : String(Math.round(n)))
+export const fmtUsd = (n: number): string => (n === 0 ? '$0' : n < 0.01 ? '<$0.01' : '$' + n.toFixed(n < 10 ? 2 : n < 1000 ? 1 : 0))
+
+function bars(list: QuotaBar[]): string {
+  if (!list.length) return ''
+  return `<div class="bars">${list
+    .map((b) => {
+      const pct = Math.min(100, Math.round((b.used / b.limit) * 100))
+      const f = b.unit === 'usd' ? fmtUsd : fmtTokens
+      return `<div class="qbar"><div class="qrow"><span>${esc(b.label)}</span><span class="${pct >= 100 ? 'over' : pct >= 80 ? 'near' : 'muted'}">${f(b.used)} of ${f(b.limit)} · ${pct}%</span></div><div class="track"><div class="fill${pct >= 100 ? ' over' : pct >= 80 ? ' near' : ''}" style="width:${pct}%"></div></div></div>`
+    })
+    .join('')}</div>`
+}
+
+function cards(t: UsageTotalsView, label: string): string {
+  return `<div class="card"><div class="card-label">${esc(label)}</div><div class="card-num">${t.messages}</div><div class="muted small">messages · ${fmtTokens(t.in + t.out)} tokens · ${fmtUsd(t.cost)}</div></div>`
+}
+
+/** "Your usage" on the account page. */
+export function myUsage(o: { today: UsageTotalsView; month: UsageTotalsView; bars: QuotaBar[] }): string {
+  return `<h2>Your usage</h2>
+<div class="cards">${cards(o.today, 'Today')}${cards(o.month, 'This month')}</div>
+${o.bars.length ? bars(o.bars) : '<p class="muted small">No limits are set for your account.</p>'}`
+}
+
+/** Inline SVG bar chart of tokens per day, no scripts. */
+function dayChart(days: { day: number; tokens: number; cost: number; messages: number }[]): string {
+  const W = 760
+  const H = 160
+  const max = Math.max(1, ...days.map((d) => d.tokens))
+  const bw = W / days.length
+  const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+  const label = (t: number): string => `${new Date(t).getUTCDate()} ${mon[new Date(t).getUTCMonth()]}`
+  const step = Math.ceil(days.length / 8)
+  const rects = days
+    .map((d, i) => {
+      const h = d.tokens ? Math.max(2, (d.tokens / max) * (H - 24)) : 0
+      return `<g><title>${label(d.day)}: ${d.messages} messages, ${fmtTokens(d.tokens)} tokens, ${fmtUsd(d.cost)}</title>${h ? `<rect x="${(i * bw + 1).toFixed(1)}" y="${(H - 18 - h).toFixed(1)}" width="${Math.max(1, bw - 2).toFixed(1)}" height="${h.toFixed(1)}" rx="2" class="bar"/>` : `<rect x="${(i * bw).toFixed(1)}" y="0" width="${bw.toFixed(1)}" height="${H - 18}" fill="transparent"/>`}${i % step === 0 ? `<text x="${(i === 0 ? 0 : i * bw + bw / 2).toFixed(1)}" y="${H - 4}" text-anchor="${i === 0 ? 'start' : 'middle'}" class="axis">${label(d.day)}</text>` : ''}</g>`
+    })
+    .join('')
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Tokens per day"><line x1="0" x2="${W}" y1="${H - 18}" y2="${H - 18}" class="base"/>${rects}<text x="0" y="10" class="axis">${fmtTokens(max)} tokens</text></svg>`
+}
+
+export interface UsageRow {
+  key: string
+  label: string
+  detail?: string
+  totals: UsageTotalsView
+  bars?: QuotaBar[]
+}
+
+export interface QuotaForm {
+  scope: string
+  label: string
+  quota: { dailyTokens?: number; dailyCost?: number; monthlyCost?: number }
+  inherited?: boolean
+}
+
+function quotaForm(f: QuotaForm): string {
+  const v = (n?: number): string => (n ? String(n) : '')
+  return `<form method="post" action="/admin/usage/quota" class="quota" autocomplete="off">${hidden('scope', f.scope)}
+<div class="grid4">
+<div><label>Tokens a day</label><input type="text" inputmode="numeric" name="dailyTokens" class="plain" placeholder="No limit" value="${v(f.quota.dailyTokens)}" aria-label="Tokens a day for ${esc(f.label)}"></div>
+<div><label>$ a day</label><input type="text" inputmode="decimal" name="dailyCost" class="plain" placeholder="No limit" value="${v(f.quota.dailyCost)}" aria-label="Dollars a day for ${esc(f.label)}"></div>
+<div><label>$ a month</label><input type="text" inputmode="decimal" name="monthlyCost" class="plain" placeholder="No limit" value="${v(f.quota.monthlyCost)}" aria-label="Dollars a month for ${esc(f.label)}"></div>
+<div class="row" style="align-items:flex-end"><button type="submit" class="secondary btn-sm">Save</button>${f.scope.startsWith('user:') && !f.inherited ? `<button type="submit" name="inherit" value="1" class="secondary btn-sm">Use role’s</button>` : ''}</div>
+</div></form>`
+}
+
+export function adminUsagePage(o: {
+  days: number
+  pendingDevices: number
+  totals: { today: UsageTotalsView; week: UsageTotalsView; range: UsageTotalsView }
+  chart: { day: number; tokens: number; cost: number; messages: number }[]
+  people: (UsageRow & { quota: QuotaForm })[]
+  devices: UsageRow[]
+  models: UsageRow[]
+  roleQuotas: QuotaForm[]
+  rates: { engine: string; label: string; in: number; out: number }[]
+  notice?: string
+  error?: string
+}): string {
+  const table = (rows: UsageRow[], first: string): string =>
+    rows.length
+      ? `<table><tr><th>${first}</th><th>Messages</th><th>Tokens in</th><th>Tokens out</th><th>Est. cost</th></tr>${rows
+          .map(
+            (r) =>
+              `<tr data-row="${esc(r.key)}"><td><b>${esc(r.label)}</b>${r.detail ? `<br><small class="muted">${esc(r.detail)}</small>` : ''}${r.bars ? bars(r.bars) : ''}</td><td>${r.totals.messages}</td><td>${fmtTokens(r.totals.in)}</td><td>${fmtTokens(r.totals.out)}</td><td>${fmtUsd(r.totals.cost)}</td></tr>`
+          )
+          .join('')}</table>`
+      : '<p class="muted">Nothing yet in this period.</p>'
+  const range = [7, 30, 90].map((d) => `<a href="/admin/usage?days=${d}"${d === o.days ? ' aria-current="page"' : ''}>${d} days</a>`).join('')
+  return page(
+    'Usage',
+    `<h1>Accounts</h1>
+${adminNavFull('usage', o.pendingDevices)}
+${notice(o.notice)}${err(o.error)}
+<div class="row" style="justify-content:space-between"><nav class="pills">${range}</nav><a href="/admin/usage.csv?days=${o.days}" download>Download CSV</a></div>
+<div class="cards">${cards(o.totals.today, 'Today')}${cards(o.totals.week, 'Last 7 days')}${cards(o.totals.range, `Last ${o.days} days`)}</div>
+${dayChart(o.chart)}
+<p class="muted small">Costs are estimates: Claude Code reports what a reply would cost at API prices (on a subscription you don't pay that per reply), and DeepSeek and OpenCode use the rates below. Days are in UTC.</p>
+
+<h2>People</h2>
+${table(o.people, 'Person')}
+
+<h2>Devices</h2>
+${table(o.devices, 'Device')}
+
+<h2>Engines and models</h2>
+${table(o.models, 'Model')}
+
+<h2>Limits</h2>
+<p>A message is refused once someone reaches a limit, and they get a warning at 80%. Leave a box empty for no limit. Limits for a person replace their role's.</p>
+${o.roleQuotas.map((f) => `<h3>${esc(f.label)}</h3>${quotaForm(f)}`).join('')}
+${o.people.map((p) => `<h3>${esc(p.label)} <span class="muted small">${p.quota.inherited ? '(uses the role’s limits)' : '(own limits)'}</span></h3>${quotaForm(p.quota)}`).join('')}
+
+<h2>Rates for cost estimates</h2>
+<p>US dollars per million tokens, for engines that don't report a cost.</p>
+<form method="post" action="/admin/usage/rates" autocomplete="off"><div class="grid4">
+${o.rates
+  .map(
+    (r) =>
+      `<div><label>${esc(r.label)} in</label><input type="text" inputmode="decimal" class="plain" name="${esc(r.engine)}_in" value="${r.in || ''}" placeholder="0"></div><div><label>${esc(r.label)} out</label><input type="text" inputmode="decimal" class="plain" name="${esc(r.engine)}_out" value="${r.out || ''}" placeholder="0"></div>`
+  )
+  .join('')}
+</div><button type="submit" class="secondary">Save rates</button></form>
 <p style="margin-top:24px"><a href="/account">Your account</a> · <a href="/">Back to LocalClaude</a></p>`,
     true
   )

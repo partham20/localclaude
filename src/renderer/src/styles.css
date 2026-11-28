@@ -30,3 +30,6 @@
 .settings-fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .settings-fieldset:disabled { opacity: 0.75; }
 .web-role-note { margin-bottom: 12px; }
+/* a message that couldn't be sent (e.g. a usage limit): shown above the composer, the text is kept */
+.send-error { display: flex; align-items: center; gap: 8px; margin: 0 auto 8px; max-width: var(--chat-width, 760px); padding: 8px 10px 8px 14px; border-radius: 10px; background: color-mix(in srgb, var(--danger, #b3261e) 10%, transparent); color: var(--danger, #b3261e); font-size: 13px; }
+.send-error span { flex: 1; }

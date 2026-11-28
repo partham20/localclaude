@@ -180,6 +180,22 @@ whether it's online now, and can:
   sees a waiting page until an admin approves it, and admins with LocalClaude open get a notice.
   Admins' own devices, and the browser someone uses to accept an invite or reset link, are let in.
 
+### Usage and limits
+
+**Accounts → Usage** shows who used LocalClaude over the last 7, 30 or 90 days: messages, tokens in
+and out, and an estimated cost, per person, per device and per engine and model, with a chart per day.
+**Download CSV** gives one row per message and reply for a spreadsheet. Everyone sees their own
+usage on their account page.
+
+- **Limits:** tokens a day, dollars a day and dollars a month. Set defaults for each role, and give
+  someone their own limits (which replace the role's). At 80% of a limit the person gets a notice; at
+  100% their messages are refused with the reason (their text stays in the box) until the next day or
+  month (UTC).
+- **Costs are estimates.** Claude Code reports what a reply would cost at API prices, even on a
+  subscription. DeepSeek and OpenCode don't report a cost, so set their rates (dollars per million
+  tokens) on the Usage page.
+- Usage is kept in `./data/web/usage.jsonl` for 400 days.
+
 Every role that can chat can ask Claude to read files or run commands in the container (Claude asks
 first unless the chat allows it). Only give accounts to people you'd trust with that.
 
