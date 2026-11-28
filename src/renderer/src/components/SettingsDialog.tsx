@@ -21,7 +21,9 @@ import { canManage, useWebUser } from '../web/useWebUser'
 
 /** Browser version, for members and guests: sections about the server's setup are the admin's. */
 const MEMBER_TABS = new Set(['general', 'appearance', 'keyboard', 'memory', 'usage', 'account', 'about'])
-const GUEST_TABS = new Set(['appearance', 'keyboard', 'account', 'about'])
+const GUEST_TABS = new Set(['general', 'appearance', 'keyboard', 'account', 'about'])
+/** sections that hold (some of) each person's own settings in the browser version */
+const PERSONAL_TABS = new Set(['general', 'appearance', 'keyboard', 'memory'])
 
 const TABS: [string, string, string][] = [
   ['general', 'General', 'settings'],
@@ -159,12 +161,13 @@ export function SettingsDialog(props: {
           </button>
           {!admin && webUser && (
             <div className="notice web-role-note">
-              You’re signed in as {webUser.role === 'guest' ? 'a guest' : 'a member'}. Settings are shared by everyone on this LocalClaude, so only an admin can change them.
+              You’re signed in as {webUser.role === 'guest' ? 'a guest' : 'a member'}. Your name, picture, default model, appearance, shortcuts
+              {webUser.role === 'guest' ? '' : ' and memory'} are your own. Everything else is shared by everyone on this LocalClaude, so only an admin can change it.
             </div>
           )}
 
-          {/* read-only for members and guests (the server refuses changes anyway) */}
-          <fieldset className="settings-fieldset" disabled={!admin}>
+          {/* members and guests change only their own settings; the rest is read-only (the server refuses changes anyway) */}
+          <fieldset className="settings-fieldset" disabled={!admin && !PERSONAL_TABS.has(props.tab)}>
           {props.tab === 'general' && (
             <>
               <h2>General</h2>
@@ -212,6 +215,7 @@ export function SettingsDialog(props: {
                 </div>
                 {pictureError ? <div className="notice error small">{pictureError}</div> : <p className="muted small">Shown next to your name in the sidebar. It stays on this computer.</p>}
               </div>
+              <fieldset className="settings-fieldset" disabled={!admin}>
               <div className="field">
                 <label>Default working folder for new chats</label>
                 <div className="row gap">
@@ -227,6 +231,7 @@ export function SettingsDialog(props: {
                   </button>
                 </div>
               </div>
+              </fieldset>
               <div className="field">
                 <label>Default permission mode</label>
                 <select
@@ -252,6 +257,7 @@ export function SettingsDialog(props: {
                   {s.defaultModel && !models.some((m) => m.value === s.defaultModel) && <option value={s.defaultModel}>{s.defaultModel}</option>}
                 </select>
               </div>
+              <fieldset className="settings-fieldset" disabled={!admin}>
               <div className="field">
                 <label>Effort</label>
                 <select className="select" value={s.effort} onChange={(e) => void props.onChange({ effort: e.target.value as AppSettings['effort'] })}>
@@ -306,6 +312,7 @@ export function SettingsDialog(props: {
                 </span>
               </label>
               <ShortcutField settings={s} onChange={props.onChange} />
+              </fieldset>
             </>
           )}
 
@@ -384,6 +391,7 @@ export function SettingsDialog(props: {
           {props.tab === 'memory' && (
             <>
               <h2>Memory & data</h2>
+              <fieldset className="settings-fieldset" disabled={!admin}>
               <label className="toggle">
                 <input type="checkbox" checked={s.memory} onChange={(e) => void props.onChange({ memory: e.target.checked })} />
                 <span>
@@ -394,6 +402,7 @@ export function SettingsDialog(props: {
                   </span>
                 </span>
               </label>
+              </fieldset>
               <div className="field">
                 <label>
                   Memory across all chats{' '}
@@ -409,6 +418,7 @@ export function SettingsDialog(props: {
                   onChange={(items) => props.onGlobalMemory(items)}
                 />
               </div>
+              <fieldset className="settings-fieldset" disabled={!admin}>
               <label className="toggle">
                 <input type="checkbox" checked={s.chatSearch} onChange={(e) => void props.onChange({ chatSearch: e.target.checked })} />
                 <span>
@@ -444,6 +454,7 @@ export function SettingsDialog(props: {
                   Single chats and projects can be exported from their ⋯ menus too (Ctrl+Shift+E). For password-protected and automatic backups, see Backups.
                 </p>
               </div>
+              </fieldset>
             </>
           )}
 

@@ -19,14 +19,36 @@ import { describeAgent } from './devices'
 import { PASSKEY_SCRIPT } from './passkeyScript'
 import { LIMITS, RateLimiter } from './ratelimit'
 import { PASSKEY_ALGS, rpIdFor, verifyAssertion, verifyRegistration } from './webauthn'
-import { accountPage, adminActivityPage, type AuditRow, adminDevicesPage, adminPage, adminUsagePage, type QuotaForm, type UsageRow, invitePage, pendingPage, type DeviceRow, linkGonePage, loginPage, removeUserPage, setupPage, setupTotpPage, type AdminInviteRow } from './pages'
-import { checkCall, filterResult, GUEST_QUIET, guestArgs, guestMaySee, isAdminOnly, isUnattendedMode, ROLES, type Role } from './roles'
+import { sharePage, sharedChatPage, type LinkRow, type ShareRow, accountPage, adminActivityPage, type AuditRow, adminDevicesPage, adminPage, adminUsagePage, type QuotaForm, type UsageRow, invitePage, pendingPage, type DeviceRow, linkGonePage, loginPage, removeUserPage, setupPage, setupTotpPage, type AdminInviteRow } from './pages'
+import { checkCall, filterResult, GUEST_QUIET, guestArgs, isAdminOnly, isUnattendedMode, maySee, ROLES, type Role, type Scope } from './roles'
+import { Workspaces, type ChatAccess, type ShareLevel } from './workspaces'
+import { addMemory, editMemory, removeMemory, setMemory } from '../memory'
+import type { PersonalContext } from '../agent'
+import type { AppSettings, MemoryItem, Project } from '../../shared/types'
 import { newTotpSecret, otpauthUrl, verifyTotp } from './totp'
 
 export type Handler = (...args: unknown[]) => unknown
 export type ProtocolHandler = (req: Request) => Response | Promise<Response>
 
+/** The app's own (encrypted) store, for what each person keeps for themselves. */
+export interface PersonalStore {
+  getGlobalMemory(): MemoryItem[]
+  setGlobalMemory(items: MemoryItem[]): void
+  getUserMemory(userId: string): MemoryItem[]
+  setUserMemory(userId: string, items: MemoryItem[]): void
+  getUserSettings(userId: string): Partial<AppSettings>
+  setUserSettings(userId: string, patch: Partial<AppSettings>): Partial<AppSettings>
+  forgetUser(userId: string): void
+  getProject(id: string): Project | undefined
+  upsertProject(p: Project): void
+}
+
+/** Settings each person keeps for themselves; the rest are the server's and only an admin changes them. */
+export const PERSONAL_SETTINGS = new Set<keyof AppSettings>(['theme', 'replyFont', 'uiFont', 'appearance', 'keybindings', 'userName', 'userAvatar', 'defaultModel', 'defaultPermissionMode'])
+
 export interface WebServerOptions {
+  /** each person's memory and settings (left out in tests that don't need them) */
+  personal?: PersonalStore
   handlers: Map<string, Handler>
   protocols: Record<string, ProtocolHandler>
   rendererDir: string
@@ -106,6 +128,9 @@ export class WebServer {
   readonly owners: ChatOwners
   readonly usage: UsageLog
   readonly auditLog: AuditLog
+  readonly workspaces: Workspaces
+  /** open permission prompts: request id -> chat, so a cancel only reaches who saw the prompt */
+  private permChat = new Map<string, string>()
   /** wrong sign-ins for someone's account since they last signed in: told on their next page */
   private signinAlerts = new Map<string, number>()
   /** passkey challenges waiting for the browser's answer: sign-ins by cookie, new passkeys by session */
@@ -136,6 +161,7 @@ export class WebServer {
     this.owners = new ChatOwners(join(o.dataDir, 'web', 'owners.json'))
     this.usage = new UsageLog(join(o.dataDir, 'web', 'usage.jsonl'))
     this.auditLog = new AuditLog(join(o.dataDir, 'web', 'audit.jsonl'), o.secret)
+    this.workspaces = new Workspaces(join(o.dataDir, 'web', 'shares.json'))
     if (!this.auditLog.startCheck.ok) log('warn', `web: the audit log was changed or cut off at entry ${this.auditLog.startCheck.at + 1}`)
     // a session that ends (sign-out, removed account, role change) loses its live updates at once
     this.auth.onSessionsEnded = (hashes) => {
@@ -159,11 +185,19 @@ export class WebServer {
   // ---------------------------------------------------------------- events to browsers
   broadcast(channel: string, payload: unknown): void {
     if (channel === 'agent:event') this.track(payload as { type?: string; sessionId?: string; info?: { model?: string }; stats?: { costUsd?: number; inputTokens?: number; outputTokens?: number } })
+    const e = (channel === 'agent:event' ? payload : null) as { type?: string; requestId?: string; request?: { requestId: string; sessionId: string }; meta?: { id: string } } | null
+    if (e?.type === 'permission' && e.request) this.permChat.set(e.request.requestId, e.request.sessionId)
+    // a cancelled prompt goes to whoever could see the prompt
+    const routed = e?.type === 'permission-cancel' && e.requestId ? { type: 'cancel-for', sessionId: this.permChat.get(e.requestId) } : payload
+    if (e?.type === 'permission-cancel' && e.requestId) this.permChat.delete(e.requestId)
     const data = `data: ${encodeWire({ ch: channel, payload })}\n\n`
     for (const c of this.clients.values()) {
-      // guests only hear about their own chats
-      if (c.role === 'guest' && !guestMaySee(channel, payload, (id) => this.owners.owner(id) === c.userId)) continue
-      c.res.write(data)
+      // everyone only hears about their own chats and projects, and the chats shared with them
+      const scope = this.scope(c.userId, c.role)
+      if (!maySee(channel, routed, scope, c.role)) continue
+      // a shared chat's updates say it's shared, as its place in the list does
+      if (e?.type === 'meta' && e.meta && scope.chat(e.meta.id) !== 'owner') c.res.write(`data: ${encodeWire({ ch: channel, payload: { ...e, meta: this.annotate(e.meta, c.userId) } })}\n\n`)
+      else c.res.write(data)
     }
   }
 
@@ -260,9 +294,219 @@ export class WebServer {
     return { kind: 'device', id: d.id, name: `${this.auth.deviceName(d)} (${this.auth.getUser(d.userId)?.username ?? '?'})` }
   }
 
-  /** Whether this user started this chat. */
-  private owns(user: WebUser, chatId: string): boolean {
-    return this.owners.owner(chatId) === user.id
+  /** Who a chat belongs to: whoever started it; chats from before accounts belong to the main admin. */
+  chatOwner(chatId: string): string {
+    return this.owners.owner(chatId) ?? this.auth.primaryId
+  }
+
+  projectOwner(projectId: string): string {
+    return this.workspaces.projectOwner(projectId) ?? this.auth.primaryId
+  }
+
+  /** What someone may do with a chat. */
+  access(userId: string, chatId: string): ChatAccess | null {
+    if (this.chatOwner(chatId) === userId) return 'owner'
+    return this.workspaces.sharedLevel(chatId, userId) ?? null
+  }
+
+  private scope(userId: string, role: Role): Scope {
+    return {
+      chat: (id) => this.access(userId, id),
+      project: (id) => role !== 'guest' && this.projectOwner(id) === userId
+    }
+  }
+
+  /** A chat as someone it's shared with sees it: who shared it, and whether they can send in it. */
+  private annotate<T extends { id: string }>(meta: T, userId: string): T & { shared?: { by: string; level: ShareLevel } } {
+    const level = this.workspaces.sharedLevel(meta.id, userId)
+    if (!level || this.chatOwner(meta.id) === userId) return meta
+    const owner = this.auth.getUser(this.chatOwner(meta.id))
+    return { ...meta, shared: { by: owner?.name || owner?.username || 'someone', level } }
+  }
+
+  /** Someone's own global memory: the main admin keeps the shared one from before accounts. */
+  private memoryOf(userId: string): { get(): MemoryItem[]; set(items: MemoryItem[]): void } {
+    const p = this.o.personal!
+    return userId === this.auth.primaryId
+      ? { get: () => p.getGlobalMemory(), set: (items) => p.setGlobalMemory(items) }
+      : { get: () => p.getUserMemory(userId), set: (items) => p.setUserMemory(userId, items) }
+  }
+
+  /** What a chat runs with for its owner: their memory, name and settings, and the chats they may search. */
+  personalFor(chatId: string): PersonalContext | null {
+    if (!this.o.personal || !this.auth.hasAccount) return null
+    const userId = this.chatOwner(chatId)
+    const user = this.auth.getUser(userId)
+    if (!user) return null
+    const own = this.o.personal.getUserSettings(userId)
+    return {
+      memory: this.memoryOf(userId),
+      settings: { userName: user.name, ...own },
+      canSee: (id) => !!this.scope(userId, user.role).chat(id)
+    }
+  }
+
+  /** The settings someone sees: the server's, with their own on top. */
+  private settingsFor(user: WebUser, base: AppSettings): AppSettings {
+    if (!this.o.personal) return base
+    return { ...base, userName: user.name, ...this.o.personal.getUserSettings(user.id) }
+  }
+
+  /**
+   * Calls about what each person keeps for themselves (settings, their own memory), answered here.
+   * Returns undefined for calls the app answers.
+   */
+  private async personalCall(user: WebUser, ch: string, args: unknown[]): Promise<{ value: unknown; serverChange?: boolean } | { error: string } | undefined> {
+    const p = this.o.personal
+    if (!p) return undefined
+    if (ch === 'settings:get') return { value: this.settingsFor(user, (await this.o.handlers.get('settings:get')!()) as AppSettings) }
+    if (ch === 'settings:set') {
+      const patch = { ...((args[0] ?? {}) as Partial<AppSettings>) }
+      const mine: Partial<AppSettings> = {}
+      for (const k of Object.keys(patch) as (keyof AppSettings)[])
+        if (PERSONAL_SETTINGS.has(k)) {
+          ;(mine as Record<string, unknown>)[k] = patch[k]
+          delete patch[k]
+        }
+      if (user.role === 'guest' && isUnattendedMode(mine.defaultPermissionMode)) delete mine.defaultPermissionMode
+      if (typeof mine.userName === 'string') {
+        mine.userName = mine.userName.trim().slice(0, 60)
+        if (mine.userName) this.auth.setName(user.id, mine.userName)
+      }
+      if (Object.keys(patch).length && user.role !== 'admin') {
+        if (!Object.keys(mine).length) return { error: 'Only an admin can change this. Ask the admin of this LocalClaude.' }
+        // the person's own part still saves
+      }
+      if (Object.keys(mine).length) p.setUserSettings(user.id, mine)
+      const base = Object.keys(patch).length && user.role === 'admin' ? await this.o.handlers.get('settings:set')!(patch) : await this.o.handlers.get('settings:get')!()
+      return { value: this.settingsFor(user, base as AppSettings), serverChange: !!Object.keys(patch).length && user.role === 'admin' }
+    }
+    if (ch === 'memory:global') return { value: user.role === 'guest' ? [] : this.memoryOf(user.id).get() }
+    if (ch.startsWith('memory:') && (args[0] === null || args[0] === undefined)) {
+      if (user.role === 'guest') return { error: 'Guest accounts can only use their own chats.' }
+      const mem = this.memoryOf(user.id)
+      const store = { getGlobalMemory: mem.get, setGlobalMemory: mem.set, getProject: (id: string) => p.getProject(id), upsertProject: (x: Project) => p.upsertProject(x) }
+      if (ch === 'memory:add') addMemory(store, undefined, String(args[1] ?? ''), 'you')
+      else if (ch === 'memory:edit') editMemory(store, undefined, String(args[1] ?? ''), String(args[2] ?? ''))
+      else if (ch === 'memory:remove') removeMemory(store, undefined, String(args[1] ?? ''))
+      else if (ch === 'memory:clear') setMemory(store, undefined, [])
+      else return undefined
+      return { value: { items: mem.get() } }
+    }
+    return undefined
+  }
+
+  // ---------------------------------------------------------------- sharing
+  private async chatMeta(id: string): Promise<{ id: string; title: string; updatedAt?: number } | undefined> {
+    const metas = (await this.o.handlers.get('sessions:list')?.()) as { id: string; title: string; updatedAt?: number }[] | undefined
+    return metas?.find((m) => m.id === id)
+  }
+
+  private async shareHtml(user: WebUser, chat: { id: string; title: string }, extra: { newLink?: string; notice?: string; error?: string } = {}): Promise<string> {
+    const people: ShareRow[] = this.workspaces
+      .people(chat.id)
+      .map((p) => ({ ...p, u: this.auth.getUser(p.userId) }))
+      .filter((p) => p.u)
+      .map((p) => ({ userId: p.userId, username: p.u!.username, name: p.u!.name, level: p.level }))
+    const taken = new Set([user.id, ...people.map((p) => p.userId)])
+    const candidates = this.auth
+      .listUsers()
+      .filter((u) => !taken.has(u.id) && !u.disabled)
+      .map((u) => ({ id: u.id, username: u.username, name: u.name }))
+    const links: LinkRow[] = this.workspaces.links(chat.id).map((l) => ({ id: l.id, createdAt: l.createdAt, expiresAt: l.expiresAt, views: l.views, lastViewedAt: l.lastViewedAt }))
+    return sharePage({ chat, people, candidates, links, ...extra })
+  }
+
+  private async shareRoute(req: IncomingMessage, res: ServerResponse, user: WebUser, deviceId: string, chatId: string): Promise<void> {
+    const chat = await this.chatMeta(chatId)
+    if (!chat || this.access(user.id, chatId) !== 'owner') return html(res, 404, this.accountHtml(user, deviceId, undefined, 'Only the person who started a chat can share it.'))
+    if (req.method === 'GET') return html(res, 200, await this.shareHtml(user, chat))
+    if (req.method !== 'POST') return send(res, 405, 'text/plain', 'Method not allowed')
+    if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
+    const f = await readForm(req)
+    const target = { kind: 'chat' as const, id: chat.id, name: chat.title || 'Untitled chat' }
+    const level: ShareLevel | undefined = f.level === 'view' || f.level === 'chat' ? f.level : undefined
+    const person = f.user ? this.auth.getUser(f.user) : undefined
+    switch (f.action) {
+      case 'add':
+      case 'level': {
+        if (!person || person.id === user.id || !level) return html(res, 400, await this.shareHtml(user, chat, { error: 'Pick someone to share with.' }))
+        this.workspaces.share(chat.id, person.id, level)
+        this.record('chat.shared', { req, user, deviceId, target, detail: `with ${person.username}: ${level === 'view' ? 'can read' : 'can read and chat'}` })
+        this.toUser(person.id, 'web:notice', { text: `${user.name} shared “${chat.title || 'a chat'}” with you.` })
+        this.refreshLists(person.id)
+        return html(res, 200, await this.shareHtml(user, chat, { notice: `Shared with ${person.name}.` }))
+      }
+      case 'remove': {
+        if (!person) return html(res, 400, await this.shareHtml(user, chat, { error: 'That person no longer has it.' }))
+        this.workspaces.share(chat.id, person.id, null)
+        this.record('chat.unshared', { req, user, deviceId, target, detail: `with ${person.username}` })
+        this.refreshLists(person.id)
+        return html(res, 200, await this.shareHtml(user, chat, { notice: `${person.name} no longer has this chat.` }))
+      }
+      case 'link': {
+        try {
+          const { token, link } = this.workspaces.createLink(chat.id, user.id, Number(f.days))
+          this.record('link.created', { req, user, deviceId, target, detail: link.expiresAt ? `works until ${new Date(link.expiresAt).toISOString().slice(0, 10)}` : 'works until revoked' })
+          return html(res, 200, await this.shareHtml(user, chat, { newLink: `${this.origin(req)}/s/${token}` }))
+        } catch (e) {
+          return html(res, 400, await this.shareHtml(user, chat, { error: (e as Error).message }))
+        }
+      }
+      case 'revoke':
+        if (this.workspaces.revokeLink(chat.id, f.link ?? '')) this.record('link.revoked', { req, user, deviceId, target })
+        return html(res, 200, await this.shareHtml(user, chat, { notice: 'Link revoked. It no longer works.' }))
+      default:
+        return redirect(res, `/chats/${encodeURIComponent(chat.id)}/share`)
+    }
+  }
+
+  /** A chat opened by its read-only link. */
+  private async sharedChat(req: IncomingMessage, res: ServerResponse, token: string): Promise<void> {
+    const ip = this.ip(req)
+    if (this.auth.lockedFor(ip)) return html(res, 429, linkGonePage())
+    const found = this.workspaces.openLink(token)
+    const chat = found ? await this.chatMeta(found.chatId) : undefined
+    if (!found || !chat) {
+      this.auth.recordFailure(ip)
+      return html(res, 404, linkGonePage())
+    }
+    const history = ((await this.o.handlers.get('sessions:history')?.(chat.id)) ?? []) as { role: string; parts: { kind: string; text?: string; name?: string }[]; parentToolUseId?: string | null }[]
+    const messages = history
+      .filter((m) => (m.role === 'user' || m.role === 'assistant') && !m.parentToolUseId)
+      .map((m) => ({
+        role: m.role as 'user' | 'assistant',
+        text: m.parts
+          .filter((x) => x.kind === 'text')
+          .map((x) => x.text ?? '')
+          .join('\n\n'),
+        tools: m.parts.filter((x) => x.kind === 'tool').map((x) => `Used ${x.name ?? 'a tool'}`)
+      }))
+      .filter((m) => m.text.trim() || m.tools.length)
+    const owner = this.auth.getUser(this.chatOwner(chat.id))
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow')
+    res.setHeader('Cache-Control', 'no-store')
+    return html(res, 200, sharedChatPage({ title: chat.title, owner: owner?.name || 'someone', updatedAt: chat.updatedAt, messages }))
+  }
+
+  /** To one person's open pages. */
+  private toUser(userId: string, channel: string, payload: unknown): void {
+    const data = `data: ${encodeWire({ ch: channel, payload })}\n\n`
+    for (const c of this.clients.values()) if (c.userId === userId) c.res.write(data)
+  }
+
+  /** Ask someone's open pages to load their chat list again (a chat was shared with them, or stopped being). */
+  private refreshLists(userId: string): void {
+    this.toUser(userId, 'web:refresh', { what: 'sessions' })
+  }
+
+  /** Exports only reach what the person may see; everything at once is for admins. */
+  private exportProblem(user: WebUser, args: unknown[], scope: Scope): string | null {
+    const r = (args[0] ?? {}) as { scope?: string; sessionId?: string; sessionIds?: unknown; projectId?: string }
+    if (r.scope === 'all') return user.role === 'admin' ? null : 'Only an admin can export everything. Export your chats or a project instead.'
+    if (r.scope === 'project') return typeof r.projectId === 'string' && scope.project(r.projectId) ? null : 'That project belongs to someone else.'
+    const ids = r.scope === 'chats' ? (Array.isArray(r.sessionIds) ? r.sessionIds : []) : [r.sessionId]
+    return ids.length && ids.every((id) => typeof id === 'string' && !!scope.chat(id)) ? null : 'That chat belongs to someone else.'
   }
 
   // ---------------------------------------------------------------- desktop stand-ins
@@ -445,6 +689,10 @@ export class WebServer {
       return this.inviteGet(req, res, inv[1])
     }
 
+    // ---- read-only links to a chat (no account needed: the link is the key)
+    const shared = /^\/s\/([A-Za-z0-9_-]{1,100})$/.exec(path)
+    if (shared && method === 'GET') return this.sharedChat(req, res, shared[1])
+
     // ---- sign-in
     if (path === '/login' && method === 'POST') return this.loginPost(req, res)
     if (path === '/login/passkey/options' && method === 'POST') return this.passkeyOptions(req, res)
@@ -556,6 +804,10 @@ export class WebServer {
       res.setHeader('Set-Cookie', this.cookie(COOKIE, fresh, this.auth.sessionMaxAge(session.shared)))
       return html(res, 200, this.accountHtml(user, deviceId, 'Password changed. Your other browsers are signed out.'))
     }
+
+    // ---- sharing a chat (its owner only)
+    const share = /^\/chats\/([^/]{1,200})\/share$/.exec(path)
+    if (share) return this.shareRoute(req, res, user, deviceId, decodeURIComponent(share[1]))
 
     // ---- admin: accounts and invite links
     if (path === '/admin' || path.startsWith('/admin/')) {
@@ -930,8 +1182,11 @@ export class WebServer {
         case 'remove':
           problem = this.auth.deleteUser(user.id, target.id)
           if (!problem) {
+            // their chats and projects go to the main admin; what they kept for themselves goes
             this.owners.forgetUser(target.id)
+            this.workspaces.forgetUser(target.id, this.auth.primaryId)
             this.usage.forgetUser(target.id)
+            this.o.personal?.forgetUser(target.id)
           }
           done = `${target.username} was removed.`
           break
@@ -1276,9 +1531,20 @@ export class WebServer {
     }
     const fn = this.o.handlers.get(ch)
     if (!fn) return json(res, 404, { ok: false, error: `Unknown call ${ch}` })
-    const owns = (id: string): boolean => this.owns(user, id)
+    const scope = this.scope(user.id, user.role)
     if (user.role === 'guest' && Object.hasOwn(GUEST_QUIET, ch)) return json(res, 200, { ok: true, value: GUEST_QUIET[ch] })
-    const refused = checkCall(user.role, ch, args, owns) ?? this.guestFileProblem(user, ch, args)
+    // what each person keeps for themselves is answered here, before the role rules for the server's own
+    const own = await this.personalCall(user, ch, args).catch((e: Error) => ({ error: e.message }))
+    if (own) {
+      if ('error' in own) {
+        log('warn', `web: refused ${ch} for ${user.username} (${user.role})`)
+        this.record('call.refused', { req, user, deviceId, detail: `${ch}: ${own.error}`, dedupe: `refused|${user.id}|${ch}` })
+      }
+      if ('serverChange' in own && own.serverChange) this.record('server.changed', { req, user, deviceId, target: { kind: 'server', name: describeCall(ch, args) }, dedupe: `set|${user.id}|${describeCall(ch, args)}` })
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      return void res.end(encodeWire('error' in own ? { ok: false, error: own.error } : { ok: true, value: own.value }))
+    }
+    const refused = checkCall(user.role, ch, args, scope) ?? (ch === 'export:run' ? this.exportProblem(user, args, scope) : null) ?? this.guestFileProblem(user, ch, args)
     if (refused) {
       log('warn', `web: refused ${ch} for ${user.username} (${user.role})`)
       this.record('call.refused', { req, user, deviceId, detail: `${ch}: ${refused}`, dedupe: `refused|${user.id}|${ch}` })
@@ -1301,7 +1567,9 @@ export class WebServer {
     try {
       let value = await ctx.run(call, () => fn(...args))
       value = await this.afterCall(user, ch, args, value)
-      out = { ok: true, value: filterResult(user.role, ch, value, owns) }
+      value = filterResult(user.role, ch, value, scope)
+      if (ch === 'sessions:list' && Array.isArray(value)) value = value.map((m: { id: string }) => this.annotate(m, user.id))
+      out = { ok: true, value }
       if (isAdminOnly(ch)) {
         const what = describeCall(ch, args)
         // a settings change made by dragging or typing comes in many calls: one entry per 10 minutes
@@ -1352,13 +1620,27 @@ export class WebServer {
       const meta = value as { id?: string; permissionMode?: string }
       if (typeof meta.id === 'string') {
         this.owners.set(meta.id, user.id)
-        if (user.role === 'guest' && isUnattendedMode(meta.permissionMode)) {
-          await this.o.handlers.get('chat:setMode')?.(meta.id, 'default')
-          meta.permissionMode = 'default'
+        // new chats start with the person's own model and permission mode, when they've picked them
+        const own = this.o.personal?.getUserSettings(user.id) ?? {}
+        const m = meta as { model?: string }
+        if (own.defaultModel !== undefined && own.defaultModel !== m.model) {
+          await this.o.handlers.get('chat:setModel')?.(meta.id, own.defaultModel)
+          m.model = own.defaultModel
+        }
+        let mode = own.defaultPermissionMode ?? meta.permissionMode
+        if (user.role === 'guest' && isUnattendedMode(mode)) mode = 'default'
+        if (mode && mode !== meta.permissionMode) {
+          await this.o.handlers.get('chat:setMode')?.(meta.id, mode)
+          meta.permissionMode = mode
         }
       }
     }
-    if (ch === 'sessions:delete' && typeof args[0] === 'string') this.owners.forget(args[0])
+    if (ch === 'sessions:delete' && typeof args[0] === 'string') {
+      this.owners.forget(args[0])
+      this.workspaces.forgetChat(args[0])
+    }
+    if (ch === 'projects:create' && value && typeof value === 'object' && typeof (value as { id?: unknown }).id === 'string') this.workspaces.setProjectOwner((value as { id: string }).id, user.id)
+    if (ch === 'projects:delete' && typeof args[0] === 'string') this.workspaces.forgetProject(args[0])
     return value
   }
 
@@ -1400,10 +1682,10 @@ export class WebServer {
     const m = /^\/proto\/(artifact|lcimg|lcmod)\/(.*)$/.exec(url.pathname)
     const handler = m ? this.o.protocols[m[1]] : undefined
     if (!m || !handler) return send(res, 404, 'text/plain', 'Not found')
-    if (user.role === 'guest' && m[1] !== 'lcmod') {
-      // artifact://<host>/<chat>/… and lcimg://<host>/<chat>/…: only their own chats (drafts have no chat)
+    if (m[1] !== 'lcmod') {
+      // artifact://<host>/<chat>/… and lcimg://<host>/<chat>/…: only chats they may see (drafts have no chat)
       const [host, chat] = m[2].split('/').map((x) => decodeURIComponent(x))
-      if (!(m[1] === 'artifact' && host === 'draft') && !(chat && this.owns(user, chat))) return send(res, 404, 'text/plain', 'Not found')
+      if (!(m[1] === 'artifact' && host === 'draft') && !(chat && this.scope(user.id, user.role).chat(chat))) return send(res, 404, 'text/plain', 'Not found')
     }
     const r = await handler(new Request(`${m[1]}://${m[2]}${url.search}`, { method: req.method }))
     const headers: Record<string, string> = {}

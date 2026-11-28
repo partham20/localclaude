@@ -157,8 +157,8 @@ Each person (or each device, if you like) gets their own sign-in. The admin mana
 | Role | Can do |
 | --- | --- |
 | **Admin** | Everything: Claude/DeepSeek/OpenCode sign-ins and keys, Settings, mods, plugins, skills, connectors, backups, import, Remote Control, and accounts. |
-| **Member** | Uses the app fully: every chat, projects and memory. Can't change sign-ins, keys, Settings or accounts (Settings shows read-only). |
-| **Guest** | Only the chats they start. They don't see other chats, projects or memory, can't change anything, and their chats always ask before Claude acts (no *Full access* or *Auto* mode). |
+| **Member** | Uses the app fully, with their own chats, projects and memory. Can't change sign-ins, keys, server settings or accounts. |
+| **Guest** | Their own chats and the chats shared with them. No projects or memory, and their chats always ask before Claude acts (no *Full access* or *Auto* mode). |
 
 - **Invite links.** Pick a role, how long the link works (1 hour to 30 days), how many times it can be used,
   and optionally how long the account lasts (for a visitor: 1, 7 or 30 days, then it stops working by
@@ -167,8 +167,30 @@ Each person (or each device, if you like) gets their own sign-in. The admin mana
   have open. There is always at least one admin who can sign in, and you can't remove yourself.
 - **Upgrading from 1.10 or earlier:** your existing account becomes the admin with username **admin**,
   and browsers that were signed in stay signed in. The old `account.json` is kept as `account.json.v1-backup`.
-- Chats started from the browser remember who started them; chats from before have no owner and
-  belong to the admins' and members' shared space.
+- Chats started from the browser remember who started them. Chats from before, and chats started in
+  the desktop app on the same data, belong to the first admin.
+
+### Private chats and sharing
+
+Each person sees only their own chats and projects, admins included. To show someone a chat, open its
+**⋯** menu in the sidebar and choose **Share…**:
+
+- **With people who have an account:** pick the person and **Can read** or **Can read and chat**.
+  They're told, and the chat appears in their list at once with an icon. *Can read* shows the chat with
+  a note instead of the message box. *Can read and chat* lets them send messages too; those run as the
+  owner's chat (same folder, permissions and memory). Only the owner can rename, delete, rewind or
+  change the chat's folder or mode. Change the level or **Stop sharing** any time.
+- **Read-only link:** for someone without an account. It works for 1, 7 or 30 days, or until you
+  revoke it, and is shown once (only its hash is kept). The page shows the messages without files,
+  images or artifacts, isn't indexed by search engines, and counts how often it was opened. Up to 10
+  links per chat.
+
+Sharing, unsharing, and making or revoking a link are in the activity log. Deleting a chat or removing
+an account ends its shares.
+
+**Each person's own settings:** name, picture, default model and permission mode, theme, fonts,
+appearance and keyboard shortcuts. **Memory across all chats** is also each person's own, and Claude's
+chat search only finds the chats that person can see. The rest of Settings is the server's, for admins.
 
 ### Devices
 
@@ -233,7 +255,7 @@ checks it's you, so it counts as both.
 - **Server settings:** every change only an admin can make (Settings, sign-ins and keys, skills,
   plugins, connectors, backups, import, Remote Control). Which setting changed is shown, never its
   value, so keys don't end up in the log.
-- **Chats deleted**, and **refused** calls and messages (a role that isn't allowed, a limit reached).
+- **Chats deleted and shared**, read-only links made and revoked, and **refused** calls and messages (a role that isn't allowed, a limit reached).
   The same refusal is kept once per 10 minutes.
 
 Filter by person, kind (or **Worth a look**: wrong passwords, refusals and limits) and period, and

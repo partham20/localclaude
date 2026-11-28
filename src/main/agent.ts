@@ -91,6 +91,16 @@ interface PendingPermission {
 type Emit = (e: AgentEvent) => void
 
 /** Things a session needs from outside, swappable in tests. */
+/** Browser version: whose chat this is, so it gets that person's memory, name and chats. */
+export interface PersonalContext {
+  /** their own global memory, in place of the shared one */
+  memory: { get(): MemoryItem[]; set(items: MemoryItem[]): void }
+  /** their own settings over the shared ones (name, default model…) */
+  settings: Partial<AppSettings>
+  /** chats Claude may search and read for them */
+  canSee: (chatId: string) => boolean
+}
+
 export interface SessionDeps {
   /** whether Claude Code still has a session's transcript (it deletes them after 30 days by default) */
   transcriptExists: (sdkSessionId: string, cwd: string) => boolean
@@ -100,6 +110,8 @@ export interface SessionDeps {
   chatIndex?: ChatIndex
   /** searchable knowledge: big project files, linked folders, the Obsidian vault */
   knowledge?: KnowledgeService
+  /** browser version: the person a chat belongs to (null: the shared, single-user setup) */
+  personal?: (sessionId: string) => PersonalContext | null
 }
 
 class AgentSession {
@@ -226,19 +238,24 @@ class AgentSession {
           if (count !== this.meta.artifactCount) this.touchMeta({ artifactCount: count })
         }
       })
+    const personal = this.deps.personal?.(this.meta.id) ?? null
+    const globalMemory = (): MemoryItem[] => (personal ? personal.memory.get() : this.store.getGlobalMemory())
     if (s.memory)
       mcpServers['memory'] = createMemoryServer({
-        store: this.store,
+        // someone's own chat remembers into their own memory
+        store: personal
+          ? { getGlobalMemory: () => personal.memory.get(), setGlobalMemory: (items) => personal.memory.set(items), getProject: (id) => this.store.getProject(id), upsertProject: (p) => this.store.upsertProject(p) }
+          : this.store,
         sessionId: this.meta.id,
         projectId: project?.id,
         onChange: (projectId) => {
           const p = projectId ? this.store.getProject(projectId) : undefined
           if (p) this.emitRaw({ type: 'project', project: p })
-          else this.emitRaw({ type: 'global-memory', items: this.store.getGlobalMemory() })
+          else this.emitRaw({ type: 'global-memory', items: globalMemory(), sessionId: this.meta.id })
         }
       })
     if (s.chatSearch && this.deps.chatIndex)
-      mcpServers['chats'] = createChatsServer({ index: this.deps.chatIndex, store: this.store, sessionId: this.meta.id, projectId: project?.id })
+      mcpServers['chats'] = createChatsServer({ index: this.deps.chatIndex, store: this.store, sessionId: this.meta.id, projectId: project?.id, canSee: personal?.canSee })
     // These only read or write LocalClaude's own storage, so they never need a prompt.
     const autoAllowed = [...(artifacts ? ARTIFACT_TOOLS : []), ...(s.memory ? MEMORY_TOOLS : []), ...(s.chatSearch && this.deps.chatIndex ? CHAT_TOOLS : [])]
     const kb = this.knowledgeSetup(project)
@@ -279,7 +296,7 @@ class AgentSession {
           [s.userName?.trim() ? `The user's name is ${s.userName.trim()}.` : '', s.appendSystemPrompt].filter(Boolean).join('\n\n'),
           project,
           this.store,
-          s.memory ? { global: this.store.getGlobalMemory() } : null,
+          s.memory ? { global: globalMemory() } : null,
           resolveStyle(this.meta.style, s.defaultStyle, s.customStyles),
           kb?.vault,
           this.meta.design ? designPrompt(this.meta.design, this.meta.cwd) : undefined
@@ -1052,7 +1069,21 @@ export class SessionManager {
     deps: Partial<SessionDeps> = {}
   ) {
     this.index = new ChatIndex(store, (id) => this.sessions.get(id)?.history)
-    this.deps = { transcriptExists: deps.transcriptExists ?? transcriptExists, titleFor: deps.titleFor, chatIndex: this.index, knowledge: deps.knowledge }
+    this.deps = { transcriptExists: deps.transcriptExists ?? transcriptExists, titleFor: deps.titleFor, chatIndex: this.index, knowledge: deps.knowledge, personal: deps.personal }
+  }
+
+  /** Browser version: chats get their owner's memory, settings and chat search. */
+  setPersonal(fn: (sessionId: string) => PersonalContext | null): void {
+    this.deps.personal = fn
+  }
+
+  /** The settings a chat runs with: the shared ones, with its owner's own on top. */
+  private settingsFor(id: string): () => AppSettings {
+    return () => {
+      const base = this.store.getSettings()
+      const own = this.deps.personal?.(id)?.settings
+      return own ? { ...base, ...own } : base
+    }
   }
 
   searchChats(query: string): ChatSearchHit[] {
@@ -1065,7 +1096,7 @@ export class SessionManager {
       const meta = this.store.getSession(id)
       if (!meta) throw new Error('Unknown session ' + id)
       if (meta.engine === 'deepseek') {
-        const ds = new DeepSeekSession(meta, this.store, this.emit, () => this.store.getSettings(), {
+        const ds = new DeepSeekSession(meta, this.store, this.emit, this.settingsFor(id), {
           titleFor: this.deps.titleFor,
           onModels: (m) => (this.deepseekModels = m)
         })
@@ -1073,7 +1104,7 @@ export class SessionManager {
         return ds
       }
       if (meta.engine === 'opencode') {
-        const oc = new OpenCodeSession(meta, this.store, this.emit, () => this.store.getSettings(), {
+        const oc = new OpenCodeSession(meta, this.store, this.emit, this.settingsFor(id), {
           titleFor: this.deps.titleFor,
           onModels: (m) => (this.opencodeModels = m)
         })
@@ -1084,7 +1115,7 @@ export class SessionManager {
         meta,
         this.store,
         this.emit,
-        () => this.store.getSettings(),
+        this.settingsFor(id),
         (m) => {
           this.reportedModels = m
           try {

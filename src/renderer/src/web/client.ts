@@ -250,6 +250,9 @@ async function handleWebEvent(ch: string, payload: unknown): Promise<void> {
     const n = payload as { text: string; link?: { href: string; label: string } }
     // only links within this site (the admin pages)
     toast(n.text, n.link && n.link.href.startsWith('/') && !n.link.href.startsWith('//') ? n.link : undefined)
+  } else if (ch === 'web:refresh') {
+    // a chat was shared with this person, or stopped being: the app loads its chat list again
+    window.dispatchEvent(new CustomEvent('lc:refresh', { detail: payload }))
   } else if (ch === 'web:pick') {
     const p = payload as Pick
     let result: string[] | null = null

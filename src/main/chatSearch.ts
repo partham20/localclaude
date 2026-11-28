@@ -72,12 +72,13 @@ export class ChatIndex {
   }
 
   /** Chats containing every term, best first: title matches, then number of matches, then recency. */
-  search(query: string, opts: { limit?: number; projectId?: string | null; excludeId?: string } = {}): ChatSearchHit[] {
+  search(query: string, opts: { limit?: number; projectId?: string | null; excludeId?: string; canSee?: (chatId: string) => boolean } = {}): ChatSearchHit[] {
     const ts = terms(query)
     if (!ts.length) return []
     const hits: (ChatSearchHit & { score: number })[] = []
     for (const meta of this.store.listSessions()) {
       if (meta.id === opts.excludeId) continue
+      if (opts.canSee && !opts.canSee(meta.id)) continue
       if (opts.projectId !== undefined && (meta.projectId ?? null) !== opts.projectId) continue
       const d = this.doc(meta)
       const title = meta.title.toLowerCase()
@@ -111,7 +112,7 @@ export class ChatIndex {
 
 const GUIDE = `You can search the user's earlier LocalClaude chats and read one. Use this when the user refers to a past conversation ("like we discussed", "the script from last week") or when earlier context would clearly help. Search with a few distinctive words; then read the most relevant chat. Mention briefly which chat you're drawing on.`
 
-export function createChatsServer(ctx: { index: ChatIndex; store: Store; sessionId: string; projectId?: string }) {
+export function createChatsServer(ctx: { index: ChatIndex; store: Store; sessionId: string; projectId?: string; /** browser version: only chats this chat's owner may see */ canSee?: (chatId: string) => boolean }) {
   const ok = (text: string) => ({ content: [{ type: 'text' as const, text }] })
   return createSdkMcpServer({
     name: 'chats',
@@ -128,7 +129,7 @@ export function createChatsServer(ctx: { index: ChatIndex; store: Store; session
         },
         async (args) => {
           const projectId = args.scope === 'all' || !ctx.projectId ? undefined : ctx.projectId
-          const hits = ctx.index.search(args.query, { limit: args.limit ?? 8, projectId, excludeId: ctx.sessionId })
+          const hits = ctx.index.search(args.query, { limit: args.limit ?? 8, projectId, excludeId: ctx.sessionId, canSee: ctx.canSee })
           if (!hits.length) return ok(`No earlier chats match "${args.query}".`)
           return ok(hits.map((h) => `[${h.sessionId}] ${h.title} · ${new Date(h.updatedAt).toISOString().slice(0, 10)}\n  ${h.snippet}`).join('\n'))
         },
@@ -140,7 +141,7 @@ export function createChatsServer(ctx: { index: ChatIndex; store: Store; session
         { id: z.string(), max_chars: z.number().int().min(1000).max(100000).optional() },
         async (args) => {
           const meta = ctx.store.getSession(args.id)
-          if (!meta || meta.id === ctx.sessionId) return { ...ok(`No chat with id ${args.id}.`), isError: true }
+          if (!meta || meta.id === ctx.sessionId || (ctx.canSee && !ctx.canSee(meta.id))) return { ...ok(`No chat with id ${args.id}.`), isError: true }
           const md = chatMarkdown(meta, ctx.store.loadHistory(meta.id), { tools: 'summary', thinking: false, artifacts: 'none', knowledge: false, backup: false })
           const max = args.max_chars ?? 30000
           return ok(md.length > max ? md.slice(0, max) + `\n\n… (${md.length - max} more characters; ask with a larger max_chars to see more)` : md)

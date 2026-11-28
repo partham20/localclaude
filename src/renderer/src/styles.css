@@ -33,3 +33,7 @@
 /* a message that couldn't be sent (e.g. a usage limit): shown above the composer, the text is kept */
 .send-error { display: flex; align-items: center; gap: 8px; margin: 0 auto 8px; max-width: var(--chat-width, 760px); padding: 8px 10px 8px 14px; border-radius: 10px; background: color-mix(in srgb, var(--danger, #b3261e) 10%, transparent); color: var(--danger, #b3261e); font-size: 13px; }
 .send-error span { flex: 1; }
+
+/* browser version: chats shared with you */
+.readonly-note { display: flex; align-items: center; gap: 8px; margin: 0 auto; max-width: var(--chat-width, 760px); padding: 12px 16px; border: 1px solid var(--border); border-radius: 14px; background: var(--bg-elev, transparent); color: var(--muted); font-size: 14px; }
+.session-item .shared-tag { opacity: 0.7; }

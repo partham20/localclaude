@@ -1140,7 +1140,10 @@ app.whenReady().then(() => {
   serveImages()
   serveProtocol('lcmod', (req) => serveModFile(req.url, (id) => store.lock.ok && !!store.getSettings().mods?.[id]))
   if (SERVER) {
-    web = new WebServer({ ...SERVER, handlers, protocols, rendererDir: join(__dirname, '../renderer'), version: app.getVersion() })
+    web = new WebServer({ ...SERVER, handlers, protocols, personal: store, rendererDir: join(__dirname, '../renderer'), version: app.getVersion() })
+    // each chat runs with its owner's memory, name and settings
+    const server = web
+    manager.setPersonal((id) => server.personalFor(id))
     installDesktopStandIns(web, SERVER.dataDir)
     web.start().catch((e) => {
       log('error', 'web: could not start the server:', e)

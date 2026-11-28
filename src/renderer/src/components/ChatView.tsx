@@ -804,6 +804,12 @@ export function ChatView(props: {
             )}
             {liveTodos && <TaskBar todos={liveTodos} />}
 
+            {meta.shared?.level === 'view' ? (
+              <div className="readonly-note" role="note">
+                <Icon name="eye" size={15} /> {meta.shared.by} shared this chat with you to read. Only they can send messages in it.
+              </div>
+            ) : (
+            <>
             <div className={'composer mode-' + meta.permissionMode}>
               {cmdMatches.length > 0 && (
                 <div className="cmd-popup">
@@ -1002,6 +1008,8 @@ export function ChatView(props: {
                 entries={modeMenu}
               />
             </div>
+            </>
+            )}
           </div>
 
           {choice && (
