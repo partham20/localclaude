@@ -21,6 +21,7 @@ import { fakeRemoteCommand } from '../src/main/fakeRemote'
 import type { RemoteState } from '../src/shared/types'
 import { pathToFileURL } from 'node:url'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { CHAT_TOOLS, ChatIndex, chatText, createChatsServer, snippet, terms } from '../src/main/chatSearch'
 import { imageSize, referencedImages, resultImages, sniffImageType, storeImage } from '../src/main/images'
 import { docxText, extractBuffer, pptxText, xlsxText } from '../src/main/extract'
@@ -30,7 +31,9 @@ import { contextMenuTemplate } from '../src/main/contextMenu'
 import { notificationFor } from '../src/main/notify'
 import { cleanTitle } from '../src/main/titles'
 import { base32Decode, base32Encode, totpAt, verifyTotp } from '../src/main/server/totp'
-import { WebAuth, checkPassword, hashPassword, passwordProblem } from '../src/main/server/auth'
+import { WebAuth, checkPassword, hashPassword, passwordProblem, usernameProblem } from '../src/main/server/auth'
+import { checkCall, filterResult, guestArgs, guestMaySee } from '../src/main/server/roles'
+import { ChatOwners } from '../src/main/server/owners'
 import { decodeWire, encodeWire } from '../src/shared/wire'
 import { projectDirName, transcriptExists } from '../src/main/transcripts'
 import { mapUsage } from '../src/main/usage'
@@ -1694,27 +1697,103 @@ function serverMode() {
   assert.ok(passwordProblem('short') && passwordProblem('aaaaaaaaaaaaaaaa') && !passwordProblem('a fine long password'))
 
   const dir = mkdtempSync(join(tmpdir(), 'lc-webauth-'))
-  const auth = new WebAuth(join(dir, 'account.json'), join(dir, 'sessions.json'), 'test-secret-0123456789')
   const tSecret = base32Encode(Buffer.from('abcdefghijabcdefghij'))
   const cur = Math.floor(Date.now() / 30000)
-  auth.createAccount('a fine long password', tSecret, cur - 2)
-  assert.ok(!readFileSync(join(dir, 'account.json'), 'utf8').includes(tSecret), 'the 2FA secret is stored encrypted')
-  assert.ok(!auth.verify('wrong password here', totpAt(tSecret, cur)))
-  assert.ok(auth.verify('a fine long password', totpAt(tSecret, cur)))
-  assert.ok(!auth.verify('a fine long password', totpAt(tSecret, cur)), 'the same code twice is refused')
+  // an account from v1.9/1.10 (one account, no username) becomes the admin "admin", sessions and all
+  const legacy = new WebAuth(join(dir, 'old'), 'test-secret-0123456789')
+  ;(legacy as any).createUser({ username: 'xy', role: 'admin', password: 'a fine long password', totpSecret: tSecret, step: cur - 3 })
+  const oldUser = JSON.parse(readFileSync(join(dir, 'old', 'users.json'), 'utf8')).users[0]
+  mkdirSync(join(dir, 'web'), { recursive: true })
+  writeFileSync(join(dir, 'web', 'account.json'), JSON.stringify({ version: 1, password: oldUser.password, totp: oldUser.totp, totpLastStep: cur - 3, createdAt: 1, passwordChangedAt: 1 }))
+  writeFileSync(join(dir, 'web', 'sessions.json'), JSON.stringify([[createHash('sha256').update('old-token').digest('hex'), { id: 's1', created: Date.now(), lastSeen: Date.now(), shared: false, ip: '1.1.1.1', agent: 'old' }]]))
+  const auth = new WebAuth(join(dir, 'web'), 'test-secret-0123456789')
+  assert.ok(existsSync(join(dir, 'web', 'account.json.v1-backup')) && !existsSync(join(dir, 'web', 'account.json')), 'the old account file is kept as a backup')
+  const admin = auth.findByUsername('ADMIN ')!
+  assert.equal(admin.role, 'admin', 'usernames are case-insensitive and trimmed')
+  assert.equal(auth.check('old-token')?.user.id, admin.id, 'signed-in browsers stay signed in after the upgrade')
+  assert.ok(!readFileSync(join(dir, 'web', 'users.json'), 'utf8').includes(tSecret), 'the 2FA secret is stored encrypted')
+  assert.equal(auth.signIn('admin', 'wrong password here', totpAt(tSecret, cur)).ok, false)
+  assert.equal(auth.signIn('nobody', 'a fine long password', totpAt(tSecret, cur)).ok, false)
+  assert.ok(auth.signIn('admin', 'a fine long password', totpAt(tSecret, cur)).ok)
+  assert.equal(auth.signIn('admin', 'a fine long password', totpAt(tSecret, cur)).ok, false, 'the same code twice is refused')
   // with another server secret the 2FA secret can't be read, so nobody gets in
-  const other = new WebAuth(join(dir, 'account.json'), join(dir, 'sessions2.json'), 'another-secret-012345')
-  assert.ok(!other.verify('a fine long password', totpAt(tSecret, cur + 1)))
+  const other = new WebAuth(join(dir, 'web'), 'another-secret-012345')
+  assert.equal(other.signIn('admin', 'a fine long password', totpAt(tSecret, cur + 1)).ok, false)
 
-  const token = auth.createSession(false, '1.2.3.4', 'test')
+  // usernames
+  assert.equal(usernameProblem('a'), 'Use at least 2 characters for the username.')
+  assert.ok(usernameProblem('has space') && usernameProblem('-dash') && !usernameProblem('priya.k_2'))
+  assert.throws(() => auth.createUser({ username: 'Admin', role: 'member', password: 'another long password', totpSecret: tSecret, step: 0 }), /taken/)
+
+  // invite links: one use, a role, an expiry; the account can end after some days
+  const { token: inv, invite } = auth.createInvite(admin.id, { role: 'guest', ttlMs: 3600_000, maxUses: 1, accessDays: 2, note: 'Priya' })
+  assert.ok(!readFileSync(join(dir, 'web', 'users.json'), 'utf8').includes(inv), 'invite links are stored as hashes')
+  assert.equal(auth.findInvite(inv)?.id, invite.id)
+  assert.equal(auth.findInvite(inv + 'x'), null)
+  assert.equal(auth.findInvite(inv, Date.now() + 2 * 3600_000), null, 'an invite link expires')
+  const gSecret = base32Encode(Buffer.from('guestguestguestguest'))
+  const guest = auth.redeemInvite(inv, { username: 'Priya', name: 'Priya K', password: 'guest password long', totpSecret: gSecret, step: cur - 3 })
+  assert.equal(guest.role, 'guest')
+  assert.equal(guest.username, 'priya')
+  assert.equal(guest.invitedBy, admin.id)
+  assert.ok(guest.expiresAt! > Date.now() + 47 * 3600_000 && guest.expiresAt! < Date.now() + 49 * 3600_000)
+  assert.equal(auth.findInvite(inv), null, 'a one-use link works once')
+  assert.throws(() => auth.redeemInvite(inv, { username: 'again', password: 'guest password long', totpSecret: gSecret, step: 0 }), /expired or was already used/)
+  const gTok = auth.createSession(guest.id, false, '2.2.2.2', 'phone')
+  assert.equal(auth.check(gTok)?.user.role, 'guest')
+  assert.equal(auth.check(gTok, guest.expiresAt! + 1), null, 'an expired guest is signed out')
+  const later = guest.expiresAt! + 1
+  assert.deepEqual(auth.signIn('priya', 'guest password long', totpAt(gSecret, Math.floor(later / 30000)), later), { ok: false, reason: 'expired' }, 'an expired guest can\'t sign in')
+
+  // roles: members can't manage; there is always an admin who can sign in
+  const mTok0 = auth.createInvite(admin.id, { role: 'member', ttlMs: 3600_000 }).token
+  const member = auth.redeemInvite(mTok0, { username: 'sam', password: 'member password long', totpSecret: gSecret, step: cur - 3 })
+  assert.throws(() => auth.createInvite(member.id, { role: 'admin', ttlMs: 3600_000 }), /Only an admin/)
+  assert.match(auth.updateUser(member.id, guest.id, { role: 'admin' })!, /Only an admin/)
+  assert.match(auth.updateUser(admin.id, admin.id, { role: 'member' })!, /at least one admin/)
+  assert.match(auth.updateUser(admin.id, admin.id, { disabled: true })!, /at least one admin/)
+  assert.match(auth.deleteUser(admin.id, admin.id)!, /your own account/)
+  // turning someone off or changing their role signs them out
+  const mTok = auth.createSession(member.id, false, '3.3.3.3', 'laptop')
+  const ended: string[] = []
+  auth.onSessionsEnded = (h) => ended.push(...h)
+  assert.equal(auth.updateUser(admin.id, member.id, { disabled: true }), null)
+  assert.equal(auth.check(mTok), null)
+  assert.equal(ended.length, 1, 'open event streams are told to close')
+  assert.deepEqual(auth.signIn('sam', 'member password long', totpAt(gSecret, cur)), { ok: false, reason: 'disabled' })
+  assert.equal(auth.updateUser(admin.id, member.id, { disabled: false, role: 'admin' }), null)
+  assert.equal(auth.updateUser(admin.id, admin.id, { role: 'member' }), null, 'with another admin, the first can step down')
+  assert.equal(auth.updateUser(member.id, admin.id, { role: 'admin' }), null)
+
+  // a reset link: new password and authenticator, every browser of that account signed out
+  const gTok2 = auth.createSession(guest.id, false, '2.2.2.2', 'phone')
+  auth.updateUser(admin.id, guest.id, { expiresAt: null })
+  const { token: rTok } = auth.createResetLink(admin.id, guest.id)
+  const nSecret = base32Encode(Buffer.from('newnewnewnewnewnewne'))
+  const reset = auth.redeemInvite(rTok, { username: 'ignored', password: 'a brand new password', totpSecret: nSecret, step: cur - 3 })
+  assert.equal(reset.id, guest.id, 'a reset link changes the same account')
+  assert.equal(auth.listUsers().length, 3)
+  assert.equal(auth.check(gTok2), null)
+  assert.ok(auth.signIn('priya', 'a brand new password', totpAt(nSecret, cur)).ok)
+
+  // removing an account ends its sessions
+  const gTok3 = auth.createSession(guest.id, false, '2.2.2.2', 'phone')
+  assert.equal(auth.deleteUser(admin.id, guest.id), null)
+  assert.equal(auth.check(gTok3), null)
+  assert.equal(auth.listUsers().length, 2)
+
+  const token = auth.createSession(admin.id, false, '1.2.3.4', 'test')
   assert.ok(auth.check(token))
   assert.equal(auth.check(token + 'x'), null)
   assert.equal(auth.check(token, Date.now() + 8 * 24 * 3600_000), null, 'an idle session expires')
-  const shared = auth.createSession(true, '1.2.3.4', 'test')
+  const shared = auth.createSession(admin.id, true, '1.2.3.4', 'test')
   assert.equal(auth.check(shared, Date.now() + 31 * 60_000), null, 'a shared-computer session ends after 30 idle minutes')
-  const t2 = auth.createSession(false, '1.2.3.4', 'test')
-  auth.endAllSessions()
+  const t2 = auth.createSession(admin.id, false, '1.2.3.4', 'test')
+  const t3 = auth.createSession(member.id, false, '1.2.3.4', 'test')
+  auth.endUserSessions(admin.id)
   assert.equal(auth.check(t2), null)
+  assert.ok(auth.check(t3), "signing out everywhere doesn't sign out other people")
+  auth.flush()
 
   // lockout: 5 wrong tries from one address, then a wait (other addresses still get in)
   const t0 = Date.now()
@@ -1727,12 +1806,51 @@ function serverMode() {
   assert.ok(auth.lockedFor('8.8.8.8', t0) > 0)
   rmSync(dir, { recursive: true, force: true })
 
+  // what each role may call
+  const mine = (id: string): boolean => id === 'mine'
+  assert.equal(checkCall('admin', 'consoleKey:save', ['k'], mine), null)
+  assert.match(checkCall('member', 'consoleKey:save', ['k'], mine)!, /Only an admin/)
+  assert.match(checkCall('member', 'settings:set', [{}], mine)!, /Only an admin/)
+  assert.equal(checkCall('member', 'chat:send', [{ sessionId: 'theirs' }], mine), null, 'members share the chats')
+  assert.equal(checkCall('guest', 'chat:send', [{ sessionId: 'mine' }], mine), null)
+  assert.match(checkCall('guest', 'chat:send', [{ sessionId: 'theirs' }], mine)!, /someone else/)
+  assert.match(checkCall('guest', 'sessions:history', ['theirs'], mine)!, /someone else/)
+  assert.match(checkCall('guest', 'projects:create', [{}], mine)!, /only use their own chats/)
+  assert.match(checkCall('guest', 'web:listDir', ['/'], mine)!, /only use their own chats/)
+  assert.match(checkCall('guest', 'chat:setMode', ['mine', 'bypassPermissions'], mine)!, /without asking/)
+  assert.equal(checkCall('guest', 'chat:setMode', ['mine', 'plan'], mine), null)
+  assert.match(checkCall('guest', 'chat:respond', ['mine', 'r', { behavior: 'allow', switchMode: 'auto' }], mine)!, /without asking/)
+  assert.match(checkCall('guest', 'sessions:update', ['mine', { cwd: '/etc' }], mine)!, /rename or pin/)
+  assert.equal(checkCall('guest', 'sessions:update', ['mine', { title: 'x' }], mine), null)
+  assert.match(checkCall('member', 'admin:anything', [], mine)!, /Only an admin/)
+  assert.deepEqual(guestArgs('sessions:create', ['/etc', 'project-1']), [], 'guests start chats in the default folder, outside projects')
+  assert.deepEqual(filterResult('guest', 'sessions:list', [{ id: 'mine' }, { id: 'theirs' }], mine), [{ id: 'mine' }])
+  assert.deepEqual(filterResult('guest', 'search:chats', [{ sessionId: 'mine' }, { sessionId: 'theirs' }], mine), [{ sessionId: 'mine' }])
+  assert.deepEqual(filterResult('guest', 'projects:list', [{ id: 'p' }], mine), [])
+  assert.deepEqual(filterResult('member', 'sessions:list', [{ id: 'theirs' }], mine), [{ id: 'theirs' }])
+  assert.ok(guestMaySee('agent:event', { sessionId: 'mine' }, mine) && !guestMaySee('agent:event', { sessionId: 'theirs' }, mine))
+  assert.ok(!guestMaySee('remote:changed', {}, mine) && guestMaySee('web:notice', {}, mine))
+
+  // who started which chat
+  const odir = mkdtempSync(join(tmpdir(), 'lc-owners-'))
+  const owners = new ChatOwners(join(odir, 'owners.json'))
+  owners.set('c1', 'u1')
+  owners.set('c2', 'u2')
+  owners.flush()
+  const again = new ChatOwners(join(odir, 'owners.json'))
+  assert.equal(again.owner('c1'), 'u1')
+  assert.equal(again.owner('toString'), undefined, "no inherited keys")
+  again.forgetUser('u1')
+  assert.equal(again.owner('c1'), undefined)
+  assert.deepEqual(again.chatsOf('u2'), ['c2'])
+  rmSync(odir, { recursive: true, force: true })
+
   // undefined arguments survive the trip to the server (JSON alone would turn them into null)
   const back = decodeWire(encodeWire({ ch: 'x', args: [undefined, 'id', { a: undefined, b: 1 }] })) as { args: unknown[] }
   assert.equal(back.args[0], undefined)
   assert.equal(back.args[1], 'id')
   assert.deepEqual(back.args[2], { b: 1 })
-  console.log('✓ server mode: 2FA codes, passwords, sessions, lockout, undefined over the wire')
+  console.log('✓ server mode: 2FA codes, passwords, accounts, roles, invite and reset links, sessions, lockout, undefined over the wire')
 }
 
 function streamingJson() {

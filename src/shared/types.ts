@@ -704,3 +704,20 @@ export interface ChatSearchHit {
   snippet: string
   matches: number
 }
+
+/** Browser version: the signed-in LocalClaude account (not the Claude account). */
+export interface WebUserInfo {
+  id: string
+  username: string
+  name: string
+  role: 'admin' | 'member' | 'guest'
+  createdAt: number
+  lastLoginAt?: number
+  disabled: boolean
+  expiresAt?: number
+}
+
+export interface WebSessionInfo {
+  user: WebUserInfo
+  version: string
+}

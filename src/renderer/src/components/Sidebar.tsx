@@ -7,6 +7,7 @@ import { Avatar, pickAvatar } from './Avatar'
 import { AccountPlan } from './Billing'
 import { Icon } from './Icon'
 import { Menu, type MenuEntry } from './Menu'
+import { canManage, useWebUser } from '../web/useWebUser'
 
 const RECENT = ['Today', 'Yesterday', 'Previous 7 days', 'Previous 30 days']
 
@@ -161,6 +162,8 @@ export function Sidebar(props: {
   onSignOut: () => void
 }) {
   const [filter, setFilter] = useState('')
+  /** browser version: the LocalClaude account signed in here */
+  const webUser = useWebUser()
   const [editing, setEditing] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const [prefs, setPrefs] = useState(loadPrefs)
@@ -704,19 +707,31 @@ export function Sidebar(props: {
             }
             entries={[
               { section: props.auth.email ?? 'Signed in' },
-              { key: 'rename', label: 'Change name…', onSelect: editName },
-              { key: 'picture', label: props.userAvatar ? 'Change picture…' : 'Add profile picture…', onSelect: choosePicture },
-              ...(props.userAvatar ? [{ key: 'nopicture', label: 'Remove picture', onSelect: () => props.onProfile({ userAvatar: '' }) }] : []),
-              'divider',
+              // the name and picture are shared settings: only an admin changes them in the browser version
+              ...(canManage(webUser)
+                ? ([
+                    { key: 'rename', label: 'Change name…', onSelect: editName },
+                    { key: 'picture', label: props.userAvatar ? 'Change picture…' : 'Add profile picture…', onSelect: choosePicture },
+                    ...(props.userAvatar ? [{ key: 'nopicture', label: 'Remove picture', onSelect: () => props.onProfile({ userAvatar: '' }) }] : []),
+                    'divider'
+                  ] as const)
+                : []),
               { key: 'settings', label: 'Settings', onSelect: props.onSettings },
               ...(props.onPalette ? [{ key: 'palette', label: 'Command palette', onSelect: props.onPalette }] : []),
               { key: 'export', label: 'Export all chats…', onSelect: props.onExportAll },
               // a token from CLAUDE_CODE_OAUTH_TOKEN can't be signed out of here (Settings says how)
               // the browser version: this browser's own sign-in to LocalClaude (not Claude's)
               ...(api.isWeb
-                ? (['divider', { key: 'webaccount', label: 'Sign-ins and password…', onSelect: () => location.assign('/account') }, { key: 'weblogout', label: 'Sign out of this browser', onSelect: webSignOut }] as const)
+                ? ([
+                    'divider',
+                    ...(webUser ? [{ section: `${webUser.name} · ${webUser.role}` }] : []),
+                    { key: 'webaccount', label: 'Your account and sign-ins…', onSelect: () => location.assign('/account') },
+                    ...(webUser?.role === 'admin' ? [{ key: 'webadmin', label: 'Accounts and invite links…', onSelect: () => location.assign('/admin') }] : []),
+                    { key: 'weblogout', label: 'Sign out of this browser', onSelect: webSignOut }
+                  ] as const)
                 : []),
-              ...(props.auth.usingOAuthTokenEnv && !props.auth.apiKeyOnly ? [] : (['divider', { key: 'signout', label: api.isWeb ? 'Sign out of Claude' : 'Sign out', onSelect: props.onSignOut }] as const))
+              // only an admin can sign the server out of Claude
+              ...((props.auth.usingOAuthTokenEnv && !props.auth.apiKeyOnly) || !canManage(webUser) ? [] : (['divider', { key: 'signout', label: api.isWeb ? 'Sign out of Claude' : 'Sign out', onSelect: props.onSignOut }] as const))
             ]}
           />
         )}

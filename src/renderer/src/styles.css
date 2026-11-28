@@ -25,3 +25,8 @@
 @import './styles/customize.css';
 @import './styles/setup.css';
 @import './styles/responsive.css';
+
+/* Settings for members and guests in the browser version: shown, but read-only */
+.settings-fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.settings-fieldset:disabled { opacity: 0.75; }
+.web-role-note { margin-bottom: 12px; }
