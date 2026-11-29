@@ -1,6 +1,7 @@
 // Types shared between the Electron main process, preload and renderer.
 import { DEFAULT_APPEARANCE, type Appearance } from './customize'
 import type { GuardMode } from './guard'
+import type { FeatureAccess } from './features'
 export type { Appearance, ModInfo, ThemePreset } from './customize'
 
 /** auto = Claude Code's classifier approves or denies each action */
@@ -746,4 +747,6 @@ export interface WebUserInfo {
 export interface WebSessionInfo {
   user: WebUserInfo
   version: string
+  /** what an admin lets this person use on this device (Admin → Features) */
+  features?: FeatureAccess
 }

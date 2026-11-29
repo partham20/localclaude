@@ -1,4 +1,5 @@
 // The browser version's own pages: first-time setup, sign-in and account. Plain HTML forms, no scripts.
+import { FEATURE_GROUPS, FEATURES, GUARD_CHOICES, type FeatureKey, type GuardOverride } from '../../shared/features'
 
 const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
 
@@ -551,8 +552,8 @@ export function pendingPage(o: { device: string; username: string }): string {
   )
 }
 
-const adminNavFull = (cur: 'people' | 'devices' | 'usage' | 'activity' | 'server', pending: number): string =>
-  `<nav class="tabs"><a href="/admin"${cur === 'people' ? ' aria-current="page"' : ''}>People</a><a href="/admin/devices"${cur === 'devices' ? ' aria-current="page"' : ''}>Devices${pending ? ` <span class="badge admin">${pending} waiting</span>` : ''}</a><a href="/admin/usage"${cur === 'usage' ? ' aria-current="page"' : ''}>Usage</a><a href="/admin/activity"${cur === 'activity' ? ' aria-current="page"' : ''}>Activity</a><a href="/admin/server"${cur === 'server' ? ' aria-current="page"' : ''}>Server</a></nav>`
+const adminNavFull = (cur: 'people' | 'devices' | 'features' | 'usage' | 'activity' | 'server', pending: number): string =>
+  `<nav class="tabs"><a href="/admin"${cur === 'people' ? ' aria-current="page"' : ''}>People</a><a href="/admin/devices"${cur === 'devices' ? ' aria-current="page"' : ''}>Devices${pending ? ` <span class="badge admin">${pending} waiting</span>` : ''}</a><a href="/admin/features"${cur === 'features' ? ' aria-current="page"' : ''}>Features</a><a href="/admin/usage"${cur === 'usage' ? ' aria-current="page"' : ''}>Usage</a><a href="/admin/activity"${cur === 'activity' ? ' aria-current="page"' : ''}>Activity</a><a href="/admin/server"${cur === 'server' ? ' aria-current="page"' : ''}>Server</a></nav>`
 const adminNav = adminNavFull
 
 export interface RulesView {
@@ -1082,6 +1083,92 @@ ${backups}
         ? `Password-protected backups are on${i.chatBackups.lastAt ? `; the last one was ${relative(i.chatBackups.lastAt, now)}` : ''}.${i.chatBackups.lastError ? ` <b>The last one failed: ${esc(i.chatBackups.lastError)}</b>` : ''}`
         : '<b>Not backed up.</b> Set a backup password in the app under Settings → Backups, and they are copied every day.'
     }</p>
+<p style="margin-top:24px"><a href="/account">Your account</a> · <a href="/">Back to LocalClaude</a></p>`,
+    true
+  )
+}
+
+// ---------------------------------------------------------------- features (who may use what)
+export interface FeatureFormView {
+  scope: string
+  label: string
+  kind: 'role' | 'person' | 'device'
+  /** this layer's own choice: 'inherit' follows the layer below */
+  values: Record<FeatureKey, 'inherit' | 'on' | 'off'>
+  /** what the layer below gives (what "Default" means here) */
+  defaults: Record<FeatureKey, boolean>
+  guard: 'inherit' | GuardOverride
+  guardDefault: GuardOverride
+}
+
+interface FeatureTarget {
+  scope: string
+  label: string
+  own: boolean
+  off: number
+}
+
+const guardLabel = (g: GuardOverride): string => GUARD_CHOICES.find((c) => c.value === g)?.label ?? g
+
+export function adminFeaturesPage(o: {
+  pendingDevices: number
+  roles: FeatureTarget[]
+  people: (FeatureTarget & { role: RoleName; devices: (FeatureTarget & { online: boolean })[] })[]
+  form?: FeatureFormView
+  notice?: string
+  error?: string
+}): string {
+  const cur = o.form?.scope
+  const link = (t: FeatureTarget): string =>
+    `<a href="/admin/features?scope=${encodeURIComponent(t.scope)}"${t.scope === cur ? ' aria-current="page"' : ''}>${esc(t.label)}</a>${t.own ? ' <span class="badge admin">own choices</span>' : ''}${t.off ? ` <span class="badge off">${t.off} off</span>` : ''}`
+  const below = o.form?.kind === 'device' ? 'the person' : o.form?.kind === 'person' ? 'their role' : 'the built-in default'
+  const form = o.form
+    ? `<h2 id="edit">${esc(o.form.label)}</h2>
+<p>${o.form.kind === 'device' ? 'Choices for this browser only: they win over the person’s and their role’s.' : o.form.kind === 'person' ? 'Choices for this person on every device: they win over their role’s. A device can still have its own.' : 'Choices for everyone with this role, unless a person or device has their own.'} <b>Default</b> follows ${below}.</p>
+<form method="post" action="/admin/features" autocomplete="off">${hidden('scope', o.form.scope)}
+${FEATURE_GROUPS.map(
+  (g) => `<h3>${esc(g.label)}</h3><table class="features">${FEATURES.filter((f) => f.group === g.id)
+    .map((f) => {
+      const v = o.form!.values[f.key]
+      const def = o.form!.defaults[f.key] ? 'on' : 'off'
+      return `<tr data-feature="${f.key}"><td><b>${esc(f.label)}</b><br><small class="muted">${esc(f.hint)}</small></td><td style="white-space:nowrap"><select name="f_${f.key}" aria-label="${esc(f.label)}">
+<option value="inherit"${v === 'inherit' ? ' selected' : ''}>Default (${def})</option>
+<option value="on"${v === 'on' ? ' selected' : ''}>On</option>
+<option value="off"${v === 'off' ? ' selected' : ''}>Off</option></select></td></tr>`
+    })
+    .join('')}${
+    g.id === 'safety'
+      ? `<tr data-feature="guard"><td><b>Command guard</b><br><small class="muted">What happens to risky commands and file changes (Settings → Safety) in this person’s chats</small></td><td style="white-space:nowrap"><select name="guard" aria-label="Command guard">
+<option value="inherit"${o.form!.guard === 'inherit' ? ' selected' : ''}>Default (${esc(guardLabel(o.form!.guardDefault).toLowerCase())})</option>
+${GUARD_CHOICES.map((c) => `<option value="${c.value}"${o.form!.guard === c.value ? ' selected' : ''}>${esc(c.label)}</option>`).join('')}</select></td></tr>`
+      : ''
+  }</table>`
+).join('')}
+<div class="row"><button type="submit" class="primary btn-sm">Save</button><button type="submit" name="action" value="reset" class="secondary btn-sm">Reset to default</button></div>
+</form>
+<p class="muted small">Tools inside a chat (connectors, Chrome, computer use, memory, artifacts) follow whoever sent its latest message, on the device they sent it from.</p>`
+    : '<p class="muted">Pick a role, a person or a device to choose what they can use.</p>'
+  return page(
+    'Features',
+    `<h1>Accounts</h1>
+${adminNavFull('features', o.pendingDevices)}
+${notice(o.notice)}${err(o.error)}
+<p>Turn features on or off for a whole role, one person, or one of their devices. The server refuses what’s off, and the app hides it.</p>
+<div class="feature-layout">
+<div class="feature-targets">
+<h3>Roles</h3>
+<ul class="targets">${o.roles.map((r) => `<li>${link(r)}</li>`).join('')}</ul>
+<h3>People and their devices</h3>
+<ul class="targets">${o.people
+      .map(
+        (p) =>
+          `<li>${link(p)} <span class="muted small">${ROLE_LABEL[p.role]}</span>${p.devices.length ? `<ul>${p.devices.map((d) => `<li>${link(d)}${d.online ? ' <span class="badge on">online</span>' : ''}</li>`).join('')}</ul>` : ''}</li>`
+      )
+      .join('')}</ul>
+</div>
+<div class="feature-form">${form}</div>
+</div>
+<style>.feature-layout{display:grid;grid-template-columns:minmax(200px,260px) 1fr;gap:24px;align-items:start}ul.targets{list-style:none;padding:0;margin:4px 0;font-size:14px}ul.targets ul{list-style:none;padding-left:16px;margin:2px 0}ul.targets li{margin:4px 0}ul.targets a[aria-current]{font-weight:700;color:var(--text)}table.features select{font-size:13px;padding:6px 8px}@media (max-width:720px){.feature-layout{grid-template-columns:1fr}}</style>
 <p style="margin-top:24px"><a href="/account">Your account</a> · <a href="/">Back to LocalClaude</a></p>`,
     true
   )

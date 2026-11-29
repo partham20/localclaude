@@ -22,10 +22,12 @@ import { OFFLINE_HTML, OFFLINE_JS, serviceWorker } from './pwa'
 import { LIMITS, RateLimiter } from './ratelimit'
 import { PASSKEY_ALGS, rpIdFor, verifyAssertion, verifyRegistration } from './webauthn'
 import { MIN_COMPRESS, StaticCache, compress, compressible, pickEncoding } from './compress'
-import { sharePage, sharedChatPage, type LinkRow, type ShareRow, accountPage, adminActivityPage, type AuditRow, adminDevicesPage, adminPage, adminUsagePage, type QuotaForm, type UsageRow, invitePage, pendingPage, type DeviceRow, linkGonePage, loginPage, removeUserPage, setupPage, setupTotpPage, type AdminInviteRow, adminServerPage, type HealthInfo } from './pages'
+import { adminFeaturesPage, type FeatureFormView, sharePage, sharedChatPage, type LinkRow, type ShareRow, accountPage, adminActivityPage, type AuditRow, adminDevicesPage, adminPage, adminUsagePage, type QuotaForm, type UsageRow, invitePage, pendingPage, type DeviceRow, linkGonePage, loginPage, removeUserPage, setupPage, setupTotpPage, type AdminInviteRow, adminServerPage, type HealthInfo } from './pages'
 import { ServerBackups, UpdateCheck, RELEASES_URL, folderSize, metricsText, type Metric } from './ops'
 import { chatIdOf, checkCall, filterResult, GUEST_QUIET, guestArgs, isAdminOnly, isUnattendedMode, maySee, ROLES, type Role, type Scope } from './roles'
 import { Workspaces, type ChatAccess, type ShareLevel } from './workspaces'
+import { accessKey, emptyWhenOff, FeaturePolicy, featureOfCall, featureOffText, isUnattended, settingsOverlay, type FeatureRule } from './features'
+import { FEATURE_KEYS, type FeatureAccess, type FeatureKey, type GuardOverride } from '../../shared/features'
 import { addMemory, editMemory, removeMemory, setMemory } from '../memory'
 import type { PersonalContext } from '../agent'
 import type { AgentEvent, AppSettings, MemoryItem, Project } from '../../shared/types'
@@ -80,6 +82,8 @@ interface CallContext {
   downloads: string[]
   /** who made the call (every call over HTTP has one) */
   user?: WebUser
+  /** the browser they made it from */
+  deviceId?: string
 }
 
 interface Client {
@@ -143,6 +147,8 @@ export class WebServer {
   readonly usage: UsageLog
   readonly auditLog: AuditLog
   readonly workspaces: Workspaces
+  /** which features each role, person and device may use (Admin → Features) */
+  readonly features: FeaturePolicy
   /** open permission prompts: request id -> chat, so a cancel only reaches who saw the prompt */
   private permChat = new Map<string, string>()
   /** wrong sign-ins for someone's account since they last signed in: told on their next page */
@@ -187,6 +193,7 @@ export class WebServer {
     this.usage = new UsageLog(join(o.dataDir, 'web', 'usage.jsonl'))
     this.auditLog = new AuditLog(join(o.dataDir, 'web', 'audit.jsonl'), o.secret)
     this.workspaces = new Workspaces(join(o.dataDir, 'web', 'shares.json'))
+    this.features = new FeaturePolicy(join(o.dataDir, 'web', 'features.json'))
     this.backups = new ServerBackups(join(o.dataDir, 'web'), join(o.dataDir, 'backups', 'server'))
     this.push = new PushStore(join(o.dataDir, 'web', 'push.json'), () => {
       const contact = process.env.LOCALCLAUDE_PUSH_CONTACT
@@ -284,8 +291,13 @@ export class WebServer {
         this.toCaller('web:notice', { text: `You've used ${Math.floor(q.pct * 100)}% of ${q.what}.`, link: { href: '/account', label: 'See usage' } })
       }
     }
-    const metas = (await this.o.handlers.get('sessions:list')?.()) as { id: string; engine?: string; model?: string }[] | undefined
+    const metas = (await this.o.handlers.get('sessions:list')?.()) as { id: string; engine?: string; model?: string; permissionMode?: string }[] | undefined
     const meta = metas?.find((m) => m.id === chatId)
+    // a chat left in Full access or Auto by someone else, or from before the admin turned it off: it asks again
+    if (meta && isUnattended(meta.permissionMode) && !this.accessFor(user, deviceId).features.fullAccess) {
+      await this.o.handlers.get('chat:setMode')?.(chatId, 'default')
+      this.toCaller('web:notice', { text: 'Full access and Auto are turned off for you, so this chat now asks before Claude acts.' })
+    }
     const engine = meta?.engine || 'claude'
     const model = this.chatModel.get(chatId) || meta?.model || 'default'
     this.lastSender.set(chatId, { userId: user.id, deviceId, engine, model })
@@ -384,13 +396,37 @@ export class WebServer {
     const user = this.auth.getUser(userId)
     if (!user) return null
     const own = this.o.personal.getUserSettings(userId)
+    // tools follow whoever sent the latest message, on the device they sent it from
+    const sender = this.lastSender.get(chatId)
+    const by = (sender && this.auth.getUser(sender.userId)) || user
+    const access = this.accessFor(by, sender?.userId === by.id ? sender.deviceId : undefined)
     return {
       memory: this.memoryOf(userId),
-      settings: { userName: user.name, ...own },
+      settings: { userName: user.name, ...own, ...settingsOverlay(access) },
+      accessKey: accessKey(access),
+      strictMcp: !access.features.connectors,
       canSee: (id) => {
         const sc = this.scope(userId, user.role)
         return sc.listedChat ? sc.listedChat(id) : !!sc.chat(id)
       }
+    }
+  }
+
+  /** What's on for someone on a device (Admin → Features). */
+  accessFor(user: Pick<WebUser, 'id' | 'role'>, deviceId?: string): FeatureAccess {
+    return this.features.resolve(user.role, user.id, deviceId)
+  }
+
+  /** Whether a feature is off because of the device (not the person or their role). */
+  private offByDevice(user: WebUser, deviceId: string | undefined, key: FeatureKey): boolean {
+    return !!deviceId && this.features.explain(user.role, user.id, deviceId).features[key].from === 'device'
+  }
+
+  /** Every open page hears what's on for it now, after an admin changes the features. */
+  private pushFeatures(): void {
+    for (const c of this.clients.values()) {
+      const u = this.auth.getUser(c.userId)
+      if (u) c.res.write(`data: ${encodeWire({ ch: 'web:features', payload: this.accessFor(u, c.deviceId) })}\n\n`)
     }
   }
 
@@ -577,6 +613,7 @@ export class WebServer {
   private async shareRoute(req: IncomingMessage, res: ServerResponse, user: WebUser, deviceId: string, chatId: string): Promise<void> {
     const chat = await this.chatMeta(chatId)
     if (!chat || this.access(user.id, chatId) !== 'owner') return html(res, 404, this.accountHtml(user, deviceId, undefined, 'Only the person who started a chat can share it.'))
+    if (!this.accessFor(user, deviceId).features.sharing) return html(res, 403, this.accountHtml(user, deviceId, undefined, featureOffText('sharing', this.offByDevice(user, deviceId, 'sharing'))))
     if (req.method === 'GET') return html(res, 200, await this.shareHtml(user, chat))
     if (req.method !== 'POST') return send(res, 405, 'text/plain', 'Method not allowed')
     if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
@@ -722,8 +759,8 @@ export class WebServer {
     const h = this.o.handlers
     h.set('web:pickResult', (id, paths) => this.finishPick(String(id), Array.isArray(paths) ? paths.map(String) : null))
     h.set('web:session', () => {
-      const u = ctx.getStore()?.user
-      return u ? { user: publicUser(u), version: this.o.version } : null
+      const c = ctx.getStore()
+      return c?.user ? { user: publicUser(c.user), version: this.o.version, features: this.accessFor(c.user, c.deviceId) } : null
     })
     // answered for each person in personalCall; registered so the call is known
     h.set('web:push', () => null)
@@ -1177,6 +1214,60 @@ export class WebServer {
     })
   }
 
+  /** A layer on the Features page: every person of a role, one person, or one of their devices. */
+  private featureScope(raw: string): { key: { role?: Role; userId?: string; deviceId?: string }; label: string; target: AuditTarget; role: Role; userId?: string; deviceId?: string } | null {
+    const role = /^role:(admin|member|guest)$/.exec(raw)?.[1] as Role | undefined
+    if (role) return { key: { role }, label: `every ${role}`, target: { kind: 'server', name: `every ${role}` }, role }
+    if (raw.startsWith('user:')) {
+      const u = this.auth.getUser(raw.slice(5))
+      return u ? { key: { userId: u.id }, label: u.username, target: this.userTarget(u), role: u.role, userId: u.id } : null
+    }
+    if (raw.startsWith('device:')) {
+      const d = this.auth.getDevice(raw.slice(7))
+      const u = d && this.auth.getUser(d.userId)
+      return d && u ? { key: { deviceId: d.id }, label: `${this.auth.deviceName(d)} (${u.username})`, target: this.deviceTarget(d), role: u.role, userId: u.id, deviceId: d.id } : null
+    }
+    return null
+  }
+
+  private featuresHtml(scopeRaw: string, extra: { notice?: string; error?: string } = {}): string {
+    const devices = this.auth.listDevices()
+    const online = new Set([...this.clients.values()].map((c) => c.deviceId))
+    const layers = this.features.layers
+    const offCount = (role: Role, userId?: string, deviceId?: string): number => {
+      const a = this.features.resolve(role, userId, deviceId)
+      return FEATURE_KEYS.filter((k) => !a.features[k]).length
+    }
+    const people = this.auth.listUsers().map((u) => ({
+      scope: `user:${u.id}`,
+      label: u.name && u.name !== u.username ? `${u.name} (${u.username})` : u.username,
+      role: u.role,
+      own: !!layers.users[u.id],
+      off: offCount(u.role, u.id),
+      devices: devices
+        .filter((d) => d.userId === u.id && d.status !== 'blocked')
+        .map((d) => ({ scope: `device:${d.id}`, label: this.auth.deviceName(d), own: !!layers.devices[d.id], off: offCount(u.role, u.id, d.id), online: online.has(d.id) }))
+    }))
+    const roles = ROLES.map((r) => ({ scope: `role:${r}`, label: `Every ${r}`, own: !!layers.roles[r], off: offCount(r) }))
+    const sc = this.featureScope(scopeRaw)
+    let form: FeatureFormView | undefined
+    if (sc) {
+      const mine = this.features.rule(sc.key)
+      // what it would be without this layer: what "Default" means on the form
+      const below = sc.deviceId ? this.features.explain(sc.role, sc.userId) : sc.userId ? this.features.explain(sc.role) : this.features.explain(sc.role, undefined, undefined, true)
+      form = {
+        scope: scopeRaw,
+        label: sc.deviceId ? `${sc.label}` : sc.userId ? sc.label : `Every ${sc.role}`,
+        kind: sc.deviceId ? 'device' : sc.userId ? 'person' : 'role',
+        values: Object.fromEntries(FEATURE_KEYS.map((k) => [k, mine.features?.[k] === undefined ? 'inherit' : mine.features[k] ? 'on' : 'off'])) as FeatureFormView['values'],
+        defaults: Object.fromEntries(FEATURE_KEYS.map((k) => [k, below.features[k].on])) as FeatureFormView['defaults'],
+        guard: mine.guard === undefined ? 'inherit' : mine.guard,
+        guardDefault: below.guard.value
+      }
+    }
+    return adminFeaturesPage({ pendingDevices: devices.filter((d) => d.status === 'pending').length, roles, people, form, ...extra })
+  }
+
   private devicesHtml(user: WebUser, currentDevice: string, extra: { notice?: string; error?: string } = {}): string {
     return adminDevicesPage({ devices: this.deviceRows(undefined, currentDevice), rules: { ...this.auth.settings, choices: SETTING_CHOICES }, ...extra })
   }
@@ -1243,6 +1334,7 @@ export class WebServer {
       if (path === '/admin/usage') return html(res, 200, this.usageHtml(days))
       if (path === '/admin/activity') return html(res, 200, this.activityHtml(url))
       if (path === '/admin/server') return html(res, 200, await this.serverHtml())
+      if (path === '/admin/features') return html(res, 200, this.featuresHtml(url.searchParams.get('scope') ?? ''))
       if (path === '/admin/activity.csv') {
         const q = this.activityQuery(url)
         res.writeHead(200, {
@@ -1299,6 +1391,29 @@ export class WebServer {
       }
       return redirect(res, '/admin/server')
     }
+    if (path === '/admin/features') {
+      const scope = this.featureScope(f.scope ?? '')
+      if (!scope) return html(res, 400, this.featuresHtml('', { error: 'That person or device no longer exists.' }))
+      const rule: FeatureRule = { features: {} }
+      for (const k of FEATURE_KEYS) {
+        const v = f[`f_${k}`]
+        if (v === 'on') rule.features![k] = true
+        else if (v === 'off') rule.features![k] = false
+      }
+      if (f.guard !== undefined && f.guard !== 'inherit') rule.guard = f.guard as GuardOverride
+      if (f.action === 'reset') {
+        rule.features = undefined
+        rule.guard = undefined
+      }
+      this.features.setRule(scope.key, rule)
+      const off = FEATURE_KEYS.filter((k) => rule.features?.[k] === false).length
+      const on = FEATURE_KEYS.filter((k) => rule.features?.[k] === true).length
+      const detail = f.action === 'reset' ? 'follows the defaults again' : [off ? `${off} off` : '', on ? `${on} on` : '', rule.guard !== undefined ? `command guard: ${rule.guard || 'as in Settings'}` : ''].filter(Boolean).join(', ') || 'follows the defaults'
+      log('info', `web: ${user.username} changed the features for ${scope.label}: ${detail}`)
+      this.record('features.changed', { req, user, deviceId: currentDevice, target: scope.target, detail })
+      this.pushFeatures()
+      return html(res, 200, this.featuresHtml(f.scope ?? '', { notice: `Saved for ${scope.label}. It applies at once, and chats pick it up with their next message.` }))
+    }
     if (path === '/admin/invite') {
       const role = ROLES.includes(f.role as Role) ? (f.role as Role) : 'member'
       const ttl = { '1h': 3600_000, '1d': 86_400_000, '7d': 7 * 86_400_000, '30d': 30 * 86_400_000 }[f.ttl ?? '7d'] ?? 7 * 86_400_000
@@ -1337,6 +1452,7 @@ export class WebServer {
           break
         case 'forget':
           this.auth.forgetDevice(d.id)
+          this.features.forgetDevice(d.id)
           done = `${name} is forgotten and signed out.`
           break
         default:
@@ -1459,6 +1575,7 @@ export class WebServer {
             this.usage.forgetUser(target.id)
             this.o.personal?.forgetUser(target.id)
             this.push.forgetUser(target.id)
+            this.features.forgetUser(target.id)
           }
           done = `${target.username} was removed.`
           break
@@ -1843,6 +1960,17 @@ export class WebServer {
     if (!fn) return json(res, 404, { ok: false, error: `Unknown call ${ch}` })
     const scope = this.scope(user.id, user.role)
     if (user.role === 'guest' && Object.hasOwn(GUEST_QUIET, ch)) return json(res, 200, { ok: true, value: GUEST_QUIET[ch] })
+    // features an admin switched off for this person or device (Admin → Features)
+    const access = this.accessFor(user, deviceId)
+    const empty = emptyWhenOff(ch, access)
+    if (empty) return this.sendWire(req, res, encodeWire({ ok: true, value: empty.value }))
+    const need = featureOfCall(ch, args, ch === 'chat:send' ? await this.chatRunning(chatIdOf(ch, args)) : false)
+    if (need && !access.features[need]) {
+      const why = featureOffText(need, this.offByDevice(user, deviceId, need))
+      log('warn', `web: refused ${ch} for ${user.username}: ${need} is off`)
+      this.record('call.refused', { req, user, deviceId, detail: `${ch}: ${why}`, dedupe: `feature|${user.id}|${need}` })
+      return json(res, 200, { ok: false, error: why })
+    }
     // what each person keeps for themselves is answered here, before the role rules for the server's own
     const own = await this.personalCall(user, ch, args).catch((e: Error) => ({ error: e.message }))
     if (own) {
@@ -1867,7 +1995,7 @@ export class WebServer {
       this.record('super.chat', { req, user, deviceId, target: { kind: 'chat', id: otherChat, name: (await this.chatTitle(otherChat)) ?? 'a chat' }, detail: `${owner?.username ?? 'someone'}'s chat: ${describeCall(ch, args)}`, dedupe: `super|${user.id}|${otherChat}|${ch}` })
     }
     const clientId = typeof req.headers['x-localclaude-client'] === 'string' ? req.headers['x-localclaude-client'] : undefined
-    const call: CallContext = { clientId, downloads: [], user }
+    const call: CallContext = { clientId, downloads: [], user, deviceId }
     if (ch === 'chat:send') {
       const wait = this.limits.messages.hit(user.id)
       if (wait) {
@@ -1899,6 +2027,15 @@ export class WebServer {
       for (const p of call.downloads) this.offerDownload(p)
     })
     await this.sendWire(req, res, encodeWire(out))
+  }
+
+  private async chatRunning(id: unknown): Promise<boolean> {
+    if (typeof id !== 'string') return false
+    try {
+      return !!(await this.o.handlers.get('sessions:running')?.(id))
+    } catch {
+      return false
+    }
   }
 
   private async chatTitle(id: unknown): Promise<string | undefined> {

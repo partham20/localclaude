@@ -226,6 +226,25 @@ whether it's online now, and can:
   sees a waiting page until an admin approves it, and admins with LocalClaude open get a notice.
   Admins' own devices, and the browser someone uses to accept an invite or reset link, are let in.
 
+### Features
+
+**Accounts → Features** chooses what each role, person and device can use, one switch per feature:
+voice typing and read-aloud, typing while Claude works, scheduled tasks, keeping earlier replies on
+retry, research mode, temporary chats, projects, memory, artifacts, chat search, Design, DeepSeek and
+OpenCode, export, sharing, connectors, Chrome, computer use, Obsidian and Full access. It also picks the
+**command guard** mode (Ask, Block or Off) for that role, person or device.
+
+- Pick a role, a person or one of their devices on the left. Each switch is **Default** (follow the
+  level above), **On** or **Off**. The closest choice wins: a device's choice beats its owner's, which
+  beats the role's. Guests start with projects, memory, export, sharing, scheduled tasks, Design and
+  Full access off; everything else starts on.
+- The server enforces it, not just the screen: a switched-off feature's buttons disappear, and any call
+  for it is refused with "… is turned off on this device" (or "for your account") and noted in the
+  activity log. Open browsers update at once, and chats pick up the new tools and settings with their
+  next message.
+- Choices are kept in `./data/web/features.json`. **Reset to default** clears a role's, person's or
+  device's choices; forgetting a device or removing a person clears theirs too.
+
 ### Usage and limits
 
 **Accounts → Usage** shows who used LocalClaude over the last 7, 30 or 90 days: messages, tokens in

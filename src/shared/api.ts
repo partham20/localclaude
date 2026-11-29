@@ -40,6 +40,7 @@ import type {
   Engine
 } from './types'
 import type { DeepSeekInstallEvent, DeepSeekStatus } from './deepseek'
+import type { FeatureAccess } from './features'
 import type { OpenCodeDownloadEvent, OpenCodeStatus } from './opencode'
 import type { AvailablePlugin, ClaudeCodeMcpServer, McpAuthInfo, PluginAction, PluginActionResult, PluginState, SkillDraft, SkillInfo } from './extensions'
 
@@ -229,6 +230,8 @@ export function makeApi(t: ApiTransport) {
     backupSaveAs: (password: string) => inv<BackupResult>('backup:saveAs', password),
     /** browser version only: who is signed in to LocalClaude here, and their role */
     webSession: () => inv<WebSessionInfo | null>('web:session'),
+    /** browser version: an admin changed what this person may use here (Admin → Features) */
+    onFeatures: (cb: (a: FeatureAccess) => void) => on<FeatureAccess>('web:features', cb),
     platform: t.platform,
     /** true in the browser version (served by server mode) */
     isWeb: t.web

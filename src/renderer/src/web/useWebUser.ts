@@ -1,18 +1,20 @@
 // Browser version: who is signed in to LocalClaude, and their role (admin, member or guest).
 // Asked once per page load; the desktop app has no accounts, so it's always null there.
 import { useEffect, useState } from 'react'
-import type { WebUserInfo } from '../../../shared/types'
+import type { WebSessionInfo, WebUserInfo } from '../../../shared/types'
 import { api } from '../api'
 
-let cached: Promise<WebUserInfo | null> | null = null
+let cached: Promise<WebSessionInfo | null> | null = null
+
+/** Who is signed in here, and what they may use (asked once per page load). */
+export function webSession(): Promise<WebSessionInfo | null> {
+  if (!api.isWeb) return Promise.resolve(null)
+  cached ??= api.webSession().catch(() => null)
+  return cached
+}
 
 export function webUser(): Promise<WebUserInfo | null> {
-  if (!api.isWeb) return Promise.resolve(null)
-  cached ??= api.webSession().then(
-    (s) => s?.user ?? null,
-    () => null
-  )
-  return cached
+  return webSession().then((s) => s?.user ?? null)
 }
 
 export function useWebUser(): WebUserInfo | null {

@@ -16,6 +16,7 @@ import { ChoiceDialog } from './ChoiceDialog'
 import type { PendingFrame } from './DesignCanvas'
 import { DesignCanvas, RemoteDialog } from '../lazy'
 import { streamingFields } from '../../../shared/partialJson'
+import { useFeatures } from '../web/useFeatures'
 import { changedFiles, FilesPanel } from './FilesPanel'
 import { FindBar } from './FindBar'
 import { SessionBillingTag } from './Billing'
@@ -41,6 +42,7 @@ export const MODES: { value: PermissionModeUI; label: string; short: string; hin
 ]
 /** Shift+Tab cycles these, like Claude Code. Full access is only reachable from the menu. */
 const CYCLE: PermissionModeUI[] = ['default', 'acceptEdits', 'plan', 'auto']
+const SAFE_CYCLE: PermissionModeUI[] = ['default', 'acceptEdits', 'plan']
 
 export { MODEL_ALIASES } from '../../../shared/models'
 export const EFFORTS: { value: AppSettings['effort']; label: string }[] = [
@@ -220,6 +222,8 @@ export function ChatView(props: {
   const lastEsc = useRef(0)
 
   const busy = runtime.status !== 'idle'
+  // what an admin lets this person use here (browser version; everything on the desktop)
+  const can = useFeatures()
   const started = !!meta.sdkSessionId || history.length > 0
   const files = useMemo(() => changedFiles(history), [history])
   // the branch and changes of the chat's folder, checked again after each reply and when you come back to the window
@@ -444,7 +448,7 @@ export function ChatView(props: {
     },
     { key: 'pin', label: meta.pinned ? 'Unpin' : 'Pin', onSelect: () => props.onPin(!meta.pinned) },
     { key: 'rewind', label: 'Rewind…', hint: 'Esc Esc', disabled: !canRewind || busy, onSelect: () => setRewind({ messageId: null }) },
-    { key: 'export', label: 'Export chat…', hint: 'Markdown · Ctrl+Shift+E', onSelect: props.onExport },
+    ...(can.export ? [{ key: 'export', label: 'Export chat…', hint: 'Markdown · Ctrl+Shift+E', onSelect: props.onExport }] : []),
     'divider',
     { key: 'all', label: 'All designs', onSelect: props.onOpenDesigns },
     ...(design?.matchStyle ? [{ key: 'open', label: `Matching ${baseName(meta.cwd)}`, title: meta.cwd, hint: 'Open folder', onSelect: () => void api.openPath(meta.cwd) }] : []),
@@ -462,19 +466,19 @@ export function ChatView(props: {
     },
     { key: 'pin', label: meta.pinned ? 'Unpin' : 'Pin', onSelect: () => props.onPin(!meta.pinned) },
     { key: 'rewind', label: 'Rewind…', hint: 'Esc Esc', disabled: !canRewind || busy, onSelect: () => setRewind({ messageId: null }) },
-    { key: 'export', label: 'Export…', hint: 'Markdown · Ctrl+Shift+E', onSelect: props.onExport },
-    ...(props.settings.obsidianEnabled && props.settings.obsidianVault
+    ...(can.export ? [{ key: 'export', label: 'Export…', hint: 'Markdown · Ctrl+Shift+E', onSelect: props.onExport }] : []),
+    ...(can.obsidian && props.settings.obsidianEnabled && props.settings.obsidianVault
       ? [{ key: 'obsidian', label: 'Open in Obsidian', hint: 'Saves it as a note', disabled: !top.length, onSelect: () => void api.openChatInObsidian(meta.id) }]
       : []),
     // phones have no room for these top-bar buttons, so they live in this menu instead
     ...(phone && !design
       ? [
           { key: 'remote', label: 'Remote Control…', hint: props.remote.status === 'connected' ? 'On' : undefined, onSelect: () => setRemoteOpen(true) },
-          {
+          ...(can.chrome ? [{
             key: 'chrome',
             label: props.settings.chromeIntegration ? 'Turn off Chrome browser' : 'Let Claude use Chrome',
             onSelect: () => void props.onSettings({ chromeIntegration: !props.settings.chromeIntegration })
-          }
+          }] : [])
         ]
       : []),
     'divider',
@@ -487,15 +491,19 @@ export function ChatView(props: {
       : []),
     { key: 'add', label: props.project ? 'Add a folder to this chat only…' : 'Add a folder…', onSelect: () => void addDir() },
     ...(git && !started ? [{ key: 'worktree', label: 'Work in a new git worktree…', onSelect: () => setAskWorktree(true) }] : []),
-    'divider',
-    { section: 'Project' },
-    ...(props.project ? [{ key: 'proj-open', label: props.project.name, hint: 'Open project', onSelect: () => props.onOpenProject(props.project!.id) }] : []),
-    ...props.projects
-      .filter((p) => p.id !== meta.projectId)
-      .slice(0, 8)
-      .map((p) => ({ key: 'mv:' + p.id, label: 'Move to ' + p.name, onSelect: () => props.onMoveToProject(p.id) })),
-    ...(props.project ? [{ key: 'proj-remove', label: 'Remove from project', onSelect: () => props.onMoveToProject(undefined) }] : []),
-    ...(props.projects.length === 0 ? [{ key: 'proj-none', label: 'No projects yet', disabled: true, onSelect: () => {} }] : []),
+    ...(can.projects
+      ? ([
+          'divider',
+          { section: 'Project' },
+          ...(props.project ? [{ key: 'proj-open', label: props.project.name, hint: 'Open project', onSelect: () => props.onOpenProject(props.project!.id) }] : []),
+          ...props.projects
+            .filter((p) => p.id !== meta.projectId)
+            .slice(0, 8)
+            .map((p) => ({ key: 'mv:' + p.id, label: 'Move to ' + p.name, onSelect: () => props.onMoveToProject(p.id) })),
+          ...(props.project ? [{ key: 'proj-remove', label: 'Remove from project', onSelect: () => props.onMoveToProject(undefined) }] : []),
+          ...(props.projects.length === 0 ? [{ key: 'proj-none', label: 'No projects yet', disabled: true, onSelect: () => {} }] : [])
+        ] as MenuEntry[])
+      : []),
     'divider',
     { key: 'delete', label: 'Delete chat', danger: true, onSelect: () => confirm(`Delete "${meta.title}"? This removes it from LocalClaude.`) && props.onDelete() }
   ]
@@ -507,7 +515,7 @@ export function ChatView(props: {
     ? []
     : [
         { section: 'Harness' },
-        ...ENGINES.map((e) => ({
+        ...ENGINES.filter((e) => can.otherEngines || e.value === 'claude' || (meta.engine ?? 'claude') === e.value).map((e) => ({
           key: 'engine:' + e.value,
           label: e.label,
           hint: started && (meta.engine ?? 'claude') !== e.value ? 'Switch · keeps the chat' : e.hint,
@@ -555,7 +563,7 @@ export function ChatView(props: {
         ...EFFORTS.map((e) => ({ key: 'e:' + e.value, label: e.label, checked: props.settings.effort === e.value, onSelect: () => void props.onSettings({ effort: e.value }) }))
       ]
 
-  const modeMenu: MenuEntry[] = MODES.map((m) => ({
+  const modeMenu: MenuEntry[] = MODES.filter((m) => can.fullAccess || (m.value !== 'auto' && m.value !== 'bypassPermissions')).map((m) => ({
     key: m.value,
     label: m.label,
     hint: m.hint,
@@ -884,8 +892,9 @@ export function ChatView(props: {
                     }
                     if (e.key === 'Tab' && e.shiftKey) {
                       e.preventDefault()
-                      const i = CYCLE.indexOf(meta.permissionMode)
-                      setMode(CYCLE[(i + 1) % CYCLE.length])
+                      const cycle = can.fullAccess ? CYCLE : SAFE_CYCLE
+                      const i = cycle.indexOf(meta.permissionMode)
+                      setMode(cycle[(i + 1) % cycle.length])
                       return
                     }
                     if (e.key === 'Escape') {
