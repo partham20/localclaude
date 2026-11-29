@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { applyEvent } from '../../shared/reducer'
 import type {
   AgentEvent,
@@ -27,18 +27,13 @@ import { allThemes, useAppearance } from './appearance'
 import { applyFonts } from './fonts'
 import { modHost, useModHost } from './mods/host'
 import { CommandPalette, type PaletteItem } from './components/CommandPalette'
-import { SetupScreen } from './components/SetupScreen'
 import { KEY_ACTIONS, comboFromEvent, normalizeAppearance, resolveBindings, LIMITS } from '../../shared/customize'
 import type { ModInfo } from '../../shared/types'
-import { ArtifactsView } from './components/ArtifactsView'
 import { ChatView } from './components/ChatView'
-import { DesignsView } from './components/DesignsView'
+import { ArtifactsView, DesignsView, ExportDialog, ProjectView, ProjectsView, SettingsDialog, SetupScreen } from './lazy'
 import { LockScreen } from './components/LockScreen'
-import { ExportDialog } from './components/ExportDialog'
 import { PasswordDialog } from './components/PasswordDialog'
-import { ProjectView, ProjectsView } from './components/Projects'
 import type { TranscriptMode } from './components/MessageView'
-import { SettingsDialog } from './components/SettingsDialog'
 import { SIDEBAR_WIDTH, Sidebar } from './components/Sidebar'
 import { Icon } from './components/Icon'
 import { Spark } from './components/Spark'
@@ -733,6 +728,7 @@ export default function App() {
     )
   if (!ready || onboarding)
     return (
+      <Suspense fallback={<div className="splash">Opening…</div>}>
       <SetupScreen
         auth={auth}
         settings={settings}
@@ -744,6 +740,7 @@ export default function App() {
         onChange={updateSettings}
         onFinish={() => setOnboarding(false)}
       />
+      </Suspense>
     )
 
   const active = sessions.find((s) => s.id === activeId) ?? null
@@ -881,6 +878,7 @@ export default function App() {
         }))}
       />
       <main className="main">
+        <Suspense fallback={null}>
         {page.kind === 'artifacts' ? (
           <ArtifactsView headerLeft={headerLeft} projects={projects} onOpen={openArtifact} />
         ) : page.kind === 'designs' ? (
@@ -985,7 +983,9 @@ export default function App() {
             </button>
           </div>
         )}
+        </Suspense>
       </main>
+      <Suspense fallback={null}>
       {settingsOpen && (
         <SettingsDialog
           tab={settingsOpen}
@@ -1023,6 +1023,7 @@ export default function App() {
           onClose={() => setExportReq(null)}
         />
       )}
+      </Suspense>
       {restoreAsk && (
         <PasswordDialog
           title="Restore a backup"

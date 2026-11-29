@@ -21,6 +21,7 @@ import { deviceName, PushStore, type PushSubscriptionJSON } from './push'
 import { OFFLINE_HTML, OFFLINE_JS, serviceWorker } from './pwa'
 import { LIMITS, RateLimiter } from './ratelimit'
 import { PASSKEY_ALGS, rpIdFor, verifyAssertion, verifyRegistration } from './webauthn'
+import { MIN_COMPRESS, StaticCache, compress, compressible, pickEncoding } from './compress'
 import { sharePage, sharedChatPage, type LinkRow, type ShareRow, accountPage, adminActivityPage, type AuditRow, adminDevicesPage, adminPage, adminUsagePage, type QuotaForm, type UsageRow, invitePage, pendingPage, type DeviceRow, linkGonePage, loginPage, removeUserPage, setupPage, setupTotpPage, type AdminInviteRow, adminServerPage, type HealthInfo } from './pages'
 import { ServerBackups, UpdateCheck, RELEASES_URL, folderSize, metricsText, type Metric } from './ops'
 import { chatIdOf, checkCall, filterResult, GUEST_QUIET, guestArgs, isAdminOnly, isUnattendedMode, maySee, ROLES, type Role, type Scope } from './roles'
@@ -825,7 +826,7 @@ export class WebServer {
     if (path === '/metrics') return this.metrics(req, res)
     if (path === '/robots.txt') return send(res, 200, 'text/plain', 'User-agent: *\nDisallow: /\n')
     // the home-screen icon and app manifest, which browsers fetch without the session cookie
-    if (PUBLIC_FILES.has(path)) return this.static(res, path)
+    if (PUBLIC_FILES.has(path)) return this.static(req, res, path)
     if (path === '/sw.js') {
       res.writeHead(200, { 'content-type': MIME['.js'], 'cache-control': 'no-cache', 'service-worker-allowed': '/' })
       return void res.end(serviceWorker(this.o.version))
@@ -1033,7 +1034,7 @@ export class WebServer {
     }
 
     if (path.startsWith('/proto/')) return this.proto(req, res, url, user)
-    return this.static(res, path)
+    return this.static(req, res, path)
   }
 
   private accountHtml(user: WebUser, currentDevice: string, notice?: string, error?: string, freshBackupCodes?: string[]): string {
@@ -1850,8 +1851,7 @@ export class WebServer {
         this.record('call.refused', { req, user, deviceId, detail: `${ch}: ${own.error}`, dedupe: `refused|${user.id}|${ch}` })
       }
       if ('serverChange' in own && own.serverChange) this.record('server.changed', { req, user, deviceId, target: { kind: 'server', name: describeCall(ch, args) }, dedupe: `set|${user.id}|${describeCall(ch, args)}` })
-      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-      return void res.end(encodeWire('error' in own ? { ok: false, error: own.error } : { ok: true, value: own.value }))
+      return this.sendWire(req, res, encodeWire('error' in own ? { ok: false, error: own.error } : { ok: true, value: own.value }))
     }
     const refused = checkCall(user.role, ch, args, scope) ?? (ch === 'export:run' ? this.exportProblem(user, args, scope) : null) ?? this.guestFileProblem(user, ch, args)
     if (refused) {
@@ -1898,8 +1898,7 @@ export class WebServer {
     ctx.run(call, () => {
       for (const p of call.downloads) this.offerDownload(p)
     })
-    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-    res.end(encodeWire(out))
+    await this.sendWire(req, res, encodeWire(out))
   }
 
   private async chatTitle(id: unknown): Promise<string | undefined> {
@@ -2014,7 +2013,9 @@ export class WebServer {
     res.end(Buffer.from(await r.arrayBuffer()))
   }
 
-  private static(res: ServerResponse, path: string): void {
+  private staticCache = new StaticCache()
+
+  private async static(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
     const dir = this.o.rendererDir
     if (path === '/' || path === '/index.html') {
       if (!this.indexHtml) {
@@ -2026,11 +2027,40 @@ export class WebServer {
     }
     const file = normalize(join(dir, decodeURIComponent(path)))
     if (!file.startsWith(dir + sep) || !existsSync(file) || !statSync(file).isFile()) return send(res, 404, 'text/plain', 'Not found')
-    res.writeHead(200, {
-      'content-type': MIME[extname(file).toLowerCase()] ?? 'application/octet-stream',
+    const type = MIME[extname(file).toLowerCase()] ?? 'application/octet-stream'
+    const headers: Record<string, string | number> = {
+      'content-type': type,
       'cache-control': path.startsWith('/assets/') ? 'private, max-age=31536000, immutable' : 'no-cache'
-    })
-    createReadStream(file).pipe(res)
+    }
+    if (!compressible(type)) {
+      res.writeHead(200, headers)
+      return void createReadStream(file).pipe(res)
+    }
+    // the app's code and styles: compressed once, then served from memory to every device
+    const { body, encoding } = await this.staticCache.get(file, pickEncoding(req))
+    headers['vary'] = 'Accept-Encoding'
+    headers['content-length'] = body.length
+    if (encoding) headers['content-encoding'] = encoding
+    res.writeHead(200, headers)
+    res.end(req.method === 'HEAD' ? undefined : body)
+  }
+
+  /** An /api/invoke answer, compressed when it's big and the browser takes it (a long chat's history). */
+  private async sendWire(req: IncomingMessage, res: ServerResponse, text: string): Promise<void> {
+    const headers: Record<string, string | number> = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', vary: 'Accept-Encoding' }
+    const enc = pickEncoding(req)
+    let body: Buffer = Buffer.from(text)
+    if (enc && body.length >= MIN_COMPRESS) {
+      try {
+        body = await compress(body, enc)
+        headers['content-encoding'] = enc
+      } catch {
+        body = Buffer.from(text)
+      }
+    }
+    headers['content-length'] = body.length
+    res.writeHead(200, headers)
+    res.end(body)
   }
 }
 

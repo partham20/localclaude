@@ -34,6 +34,7 @@ Everything runs and is stored **on this machine only**. Chats, settings and MCP 
 | Full Claude Code toolset | Read/edit/create files, run shell commands, search the web, fetch pages, subagents, to-do lists |
 | Permission prompts | Allow once / Always allow / Deny with a note, like the Claude app |
 | 4 permission modes | Ask permissions · Auto-accept edits · Plan mode (approve the plan card) · Full access |
+| Command guard | Risky commands (deleting outside the chat's folder, sudo, wiping disks, force-push, `curl … \| sh`…) stop and ask you, even in Full access. Settings → Safety: Ask me, Block, or Off for full control (see below) |
 | Claude's questions | AskUserQuestion shows as clickable option cards |
 | Working folders | Pick a folder per chat, add extra folders anytime |
 | Attachments | Images (paste, drag-drop, 📎) go to Claude; other files are attached as `@path` mentions |
@@ -179,6 +180,18 @@ Turn it on in **Settings → Tools & computer → Let Claude use this computer**
 
 Anthropic's built-in computer use in the Claude Code CLI is macOS-only, and **Cowork** is a feature of the Claude desktop app with no SDK access, so neither can be used here directly. This tool is LocalClaude's own implementation of the same idea.
 
+## Command guard (Settings → Safety)
+
+LocalClaude checks every command and file change Claude Code is about to make, in every permission mode, and stops the risky ones. It runs as a Claude Code `PreToolUse` hook, so Full access doesn't skip it.
+
+- **Ask me** (the default): a risky call shows an amber card with the reason. *Allow once*, *Allow for this chat* (that kind of command won't ask again in this chat), or *Deny* with a note for Claude. Claude Code doesn't ask a second time about a call you allowed here. No answer within about 10 minutes counts as no.
+- **Block**: risky calls never run; Claude is told why and asks you to do it yourself.
+- **Off (full control)**: nothing is checked. With Full access, Claude can do anything on this machine without asking, as before.
+
+What it catches, each switchable on its own: recursive deletes outside the chat's folders (or of the folder itself, your home or `/`), edits to files outside the chat's folders, SSH/GPG keys and shell start-up files and Claude Code's own `settings.json`, `sudo`/`doas`/`su`, disk tools (`mkfs`, `dd of=/dev/…`, `wipefs`, `diskpart`…), shutdown and reboot, writes into system folders, `curl … | sh`-style scripts, `git push --force`/`reset --hard`/`clean -f`, removing system packages, `chmod 777`, and fork bombs. Two lists of your own sit under them: commands or paths that never stop, and ones that always stop (plain text, or `/regex/`). Everyday work (`rm -rf node_modules`, `npm install`, `git push --force-with-lease`, writing in the chat's folder or the temp folder) goes straight through.
+
+It covers Claude Code chats. DeepSeek Harness and OpenCode chats use their own sandboxes (see below), and Remote Control sessions are Claude Code's own.
+
 ## How "subscription only" is enforced
 
 LocalClaude removes `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` and the Bedrock/Vertex/Foundry switches from the environment of every Claude Code process it starts. It keeps `CLAUDE_CODE_OAUTH_TOKEN`, since that's a subscription token ([above](#sign-in-with-a-subscription-token-instead)). Requests go through your Claude.ai login or that token, with one exception: if you add a Console API key (below), chats and designs bill that key instead.
@@ -280,6 +293,7 @@ The end-to-end tests run the real app (main process, preload and UI) with a stan
 
 ```
 src/main/agent.ts       Agent SDK sessions → UI events, permissions, interrupt, resume; switching a chat's harness
+src/main/guard.ts       the command guard's checks (Settings → Safety); rule list in src/shared/guard.ts
 src/main/deepseek.ts    DeepSeek Harness chats: finding/installing dsh, ACP over stdio → UI events
 src/main/claude.ts      bundled binary lookup, subscription-only env, sign-in (browser, token, key)
 src/main/mods.ts        the mods folder: reading mod.json, CSS and themes, serving scripts (lcmod://)

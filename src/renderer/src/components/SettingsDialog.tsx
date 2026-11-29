@@ -15,6 +15,7 @@ import { ConsoleKeySettings, OAuthTokenSettings, SignOut } from './Billing'
 import { ShortcutField, StylesEditor, UsagePanel } from './SettingsExtras'
 import { DeepSeekPanel } from './DeepSeekSettings'
 import { OpenCodePanel } from './OpenCodeSettings'
+import { SafetyPanel } from './SafetyPanel'
 import { claudeModelMenu } from '../../../shared/models'
 import { PHONE, useMedia } from '../useMedia'
 import { canManage, useWebUser } from '../web/useWebUser'
@@ -28,6 +29,7 @@ const PERSONAL_TABS = new Set(['general', 'appearance', 'keyboard', 'memory'])
 
 const TABS: [string, string, string][] = [
   ['general', 'General', 'settings'],
+  ['safety', 'Safety', 'shield'],
   ['appearance', 'Appearance', 'palette'],
   ['keyboard', 'Keyboard', 'keyboard'],
   ['mods', 'Mods', 'puzzle'],
@@ -246,6 +248,14 @@ export function SettingsDialog(props: {
                   <option value="auto">Auto (a classifier approves actions)</option>
                   <option value="bypassPermissions">Full access (no prompts)</option>
                 </select>
+                <p className="muted small">
+                  {s.commandGuard === 'off'
+                    ? 'The command guard is off, so Full access really means no questions at all. '
+                    : 'Risky commands still stop for you in every mode, Full access included. '}
+                  <button type="button" className="link-btn" onClick={() => props.onTab('safety')}>
+                    Safety settings
+                  </button>
+                </p>
               </div>
               <div className="field">
                 <label>Default model</label>
@@ -321,6 +331,7 @@ export function SettingsDialog(props: {
             </>
           )}
 
+          {props.tab === 'safety' && <SafetyPanel settings={s} onChange={props.onChange} />}
           {props.tab === 'appearance' && <AppearancePanel settings={s} onChange={props.onChange} />}
           {props.tab === 'keyboard' && <KeyboardPanel settings={s} onChange={props.onChange} />}
           {props.tab === 'mods' && <ModsPanel settings={s} onChange={props.onChange} mods={props.mods} onReload={props.onReloadMods} />}
