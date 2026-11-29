@@ -1,5 +1,6 @@
 // The renderer's API to the main process. Built over a transport so the same API works in the
 // Electron window (preload, IPC) and in a browser (the self-hosted server mode).
+import type { Schedule, ScheduleInput } from './schedules'
 import type {
   WebSessionInfo,
   NewChatOptions,
@@ -205,6 +206,14 @@ export function makeApi(t: ApiTransport) {
     designHandoff: (sessionId: string, artifactId: string, version: number, folder: string) =>
       inv<{ meta: SessionMeta; path: string }>('design:handoff', sessionId, artifactId, version, folder),
     projectContext: (id: string) => inv<ProjectContextUsage | null>('projects:context', id),
+
+    /** Scheduled tasks (in the browser version, each person's own) */
+    schedules: () => inv<Schedule[]>('schedules:list'),
+    saveSchedule: (input: ScheduleInput) => inv<Schedule>('schedules:save', input),
+    deleteSchedule: (id: string) => inv<void>('schedules:delete', id),
+    runSchedule: (id: string) => inv<string>('schedules:runNow', id),
+    /** a scheduled task changed or ran */
+    onSchedulesChanged: (cb: () => void) => on<unknown>('schedules:changed', () => cb()),
 
     /** Memory: projectId null = global memory */
     globalMemory: () => inv<MemoryItem[]>('memory:global'),

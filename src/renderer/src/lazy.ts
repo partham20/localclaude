@@ -11,7 +11,8 @@ const loaders = {
   exporter: () => import('./components/ExportDialog'),
   setup: () => import('./components/SetupScreen'),
   remote: () => import('./components/RemoteDialog'),
-  canvas: () => import('./components/DesignCanvas')
+  canvas: () => import('./components/DesignCanvas'),
+  schedules: () => import('./components/SchedulesView')
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -28,6 +29,7 @@ export const ExportDialog = named(loaders.exporter, 'ExportDialog')
 export const SetupScreen = named(loaders.setup, 'SetupScreen')
 export const RemoteDialog = named(loaders.remote, 'RemoteDialog')
 export const DesignCanvas = named(loaders.canvas, 'DesignCanvas')
+export const SchedulesView = named(loaders.schedules, 'SchedulesView')
 
 let prefetched = false
 /** Fetch the other screens once the app has settled (a no-op after the first call). */

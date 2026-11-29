@@ -2,6 +2,7 @@
 // open chat: DeepSeek Harness (`dsh --profile acp`) and OpenCode (`opencode acp`). Their updates are
 // translated into the same UI events Claude Code chats use. What differs between them (how they're
 // found and started, their tool names, permission modes, errors) is an AcpEngine.
+import { researchPrompt } from '../shared/research'
 import type * as acp from '@agentclientprotocol/sdk'
 import { skillsForChat, skillsPreamble, enabledPluginMcpServers } from './extensions'
 import { withMcpAuth } from './mcpAuth'
@@ -439,7 +440,8 @@ export class AcpSession {
       parts: [{ kind: 'text', text: p.text }],
       images: images.length || undefined,
       imageRefs: images.length ? images : undefined,
-      ts: Date.now()
+      ts: Date.now(),
+      research: p.research || undefined
     }
     // a chat that switched engines (or was restored from an export) sends its earlier messages once
     const context = this.meta.imported && !this.meta.sdkSessionId && this.history.length ? importedContext(this.meta, this.history, this.spec.engine) : ''
@@ -451,7 +453,8 @@ export class AcpSession {
     if (context) blocks.push({ type: 'text', text: context })
     const pre = this.preamble()
     if (pre) blocks.push({ type: 'text', text: pre })
-    if (p.text.trim()) blocks.push({ type: 'text', text: p.text })
+    // research mode: the instructions go with your words (the chat shows only your words)
+    if (p.text.trim()) blocks.push({ type: 'text', text: p.research ? researchPrompt(p.text, false) : p.text })
     if (this.spec.images) images.forEach((ref, i) => blocks.push({ type: 'image', mimeType: ref.mediaType, data: data[i] }))
     if (!blocks.length) return
     this.queued++

@@ -47,6 +47,7 @@ import { PROJECT_KNOWLEDGE_LIMIT_CHARS } from './limits'
 import { removeTranscript, transcriptExists } from './transcripts'
 import { fetchUsage } from './usage'
 import { resolveStyle } from '../shared/styles'
+import { researchPrompt } from '../shared/research'
 import { log } from './log'
 import { MEMORY_TOOLS, createMemoryServer, memoryPrompt } from './memory'
 import type { SecureStore } from './store'
@@ -447,7 +448,8 @@ class AgentSession {
       const ref = storeImage(this.store, this.meta.id, Buffer.from(a.base64, 'base64'))
       if (ref) addImage(ref, a.base64)
     }
-    if (p.text.trim()) content.push({ type: 'text', text: p.text })
+    // research mode: Claude gets the research instructions with your words; the chat shows your words
+    if (p.text.trim()) content.push({ type: 'text', text: p.research ? researchPrompt(p.text, this.settings().artifacts) : p.text })
     if (!content.length) return
     // A chat restored from an export has no Claude Code transcript here: send the earlier messages as context once.
     if (this.meta.imported && !this.meta.sdkSessionId && this.history.length) content.unshift({ type: 'text', text: importedContext(this.meta, this.history) })
@@ -463,7 +465,8 @@ class AgentSession {
       uuid,
       // Unknown for chats that predate rewind support: conversation rewind is then unavailable for this message.
       forkAt: this.meta.tip ?? (this.meta.sdkSessionId ? undefined : FORK_START),
-      earlier: this.keptEarlier
+      earlier: this.keptEarlier,
+      research: p.research || undefined
     }
     this.keptEarlier = undefined
     this.emit({ type: 'message-start', sessionId: this.meta.id, message: userMsg })

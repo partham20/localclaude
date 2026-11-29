@@ -5,6 +5,9 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { MAX_EARLIER, PROJECT_KNOWLEDGE_LIMIT, SessionManager, keepEarlier, systemAppend } from '../src/main/agent'
 import { viewVersions } from '../src/shared/versions'
 import { removeTranscript } from '../src/main/transcripts'
+import { describeSchedule, nextRun, scheduleProblem, zonedToUtc, type Schedule } from '../src/shared/schedules'
+import { MISSED_GRACE_MS, Scheduler } from '../src/main/schedules'
+import { researchPrompt } from '../src/shared/research'
 import { ARTIFACT_TOOLS, createArtifactServer, renderArtifactPage } from '../src/main/artifacts'
 import { designPrompt, withDesignBridge } from '../src/main/design'
 import { streamingFields } from '../src/shared/partialJson'
@@ -2929,6 +2932,7 @@ designMode()
 streamingJson()
 featureAccess()
 await chatExtras()
+await schedulesAndResearch()
 await remoteControl()
 await serverMode()
 await webPush()
@@ -3056,4 +3060,85 @@ async function chatExtras(): Promise<void> {
   assert.equal(featureOfCall('chat:send', [{ sessionId: 'c', text: 'x' }], true), 'queue')
   mgr.delete(t.id)
   console.log('✓ temporary chats: no memory, chat search or notes, no projects, transcript removed, guests allowed')
+}
+
+async function schedulesAndResearch(): Promise<void> {
+  // when a scheduled task runs next, in the time zone of whoever set it up
+  const ist = 'Asia/Kolkata'
+  const base = { enabled: true, tz: ist, time: '08:00' }
+  // 2026-11-30 is a Monday; 06:00 IST that day
+  const mon6 = zonedToUtc(2026, 11, 30, 6, 0, ist)
+  assert.equal(new Date(mon6).toISOString(), '2026-11-30T00:30:00.000Z')
+  assert.equal(nextRun({ ...base, repeat: 'daily' }, mon6), zonedToUtc(2026, 11, 30, 8, 0, ist))
+  assert.equal(nextRun({ ...base, repeat: 'daily' }, zonedToUtc(2026, 11, 30, 8, 0, ist)), zonedToUtc(2026, 12, 1, 8, 0, ist), 'strictly after')
+  // Friday 09:00 → weekdays skip to Monday
+  assert.equal(nextRun({ ...base, repeat: 'weekdays' }, zonedToUtc(2026, 12, 4, 9, 0, ist)), zonedToUtc(2026, 12, 7, 8, 0, ist))
+  assert.equal(nextRun({ ...base, repeat: 'weekly', days: [3] }, mon6), zonedToUtc(2026, 12, 2, 8, 0, ist), 'Wednesday')
+  assert.equal(nextRun({ ...base, repeat: 'hourly', time: '00:15' }, mon6), zonedToUtc(2026, 11, 30, 6, 15, ist))
+  assert.equal(nextRun({ ...base, repeat: 'once', date: '2026-11-30' }, mon6), zonedToUtc(2026, 11, 30, 8, 0, ist))
+  assert.equal(nextRun({ ...base, repeat: 'once', date: '2026-11-29' }, mon6), undefined, 'a past one-time task')
+  assert.equal(nextRun({ ...base, enabled: false, repeat: 'daily' }, mon6), undefined)
+  // across a DST change (New York, 8 March 2026): 08:00 local is 12:00 UTC after it
+  assert.equal(new Date(nextRun({ ...base, tz: 'America/New_York', repeat: 'daily' }, Date.UTC(2026, 2, 8, 6))!).toISOString(), '2026-03-08T12:00:00.000Z')
+  assert.equal(scheduleProblem({ ...base, title: 'x', prompt: 'y', repeat: 'weekly', days: [] }), 'Pick at least one day.')
+  assert.equal(scheduleProblem({ ...base, title: 'x', prompt: 'y', repeat: 'daily', time: '25:00' }), 'Pick a time.')
+  assert.equal(describeSchedule({ repeat: 'weekly', time: '18:30', days: [3, 1] }), 'Mon, Wed at 18:30')
+
+  // the scheduler: runs what's due, moves it on, skips what was missed long ago, refuses what's blocked
+  let list: Schedule[] = []
+  let clock = mon6
+  const ran: string[] = []
+  let blocked: string | null = null
+  const sch = new Scheduler({
+    load: () => structuredClone(list),
+    save: (l) => (list = l),
+    run: async (s) => (ran.push(s.title), 'chat-' + ran.length),
+    blocked: () => blocked,
+    now: () => clock
+  })
+  const daily = sch.save({ title: 'Morning', prompt: 'news', repeat: 'daily', time: '08:00', tz: ist, enabled: true }, { owner: 'u1', deviceId: 'd1' })
+  assert.equal(daily.nextRun, zonedToUtc(2026, 11, 30, 8, 0, ist))
+  assert.equal(daily.owner, 'u1')
+  const once = sch.save({ title: 'Once', prompt: 'x', repeat: 'once', date: '2026-11-30', time: '07:00', tz: ist, enabled: true }, { owner: 'u2' })
+  assert.throws(() => sch.save({ ...daily, title: 'mine now' }, { owner: 'u2' }), /someone else/)
+  assert.deepEqual(sch.list('u1').map((s) => s.title), ['Morning'])
+  clock = zonedToUtc(2026, 11, 30, 8, 0, ist) + 30_000
+  await sch.tick()
+  assert.deepEqual([...ran].sort(), ['Morning', 'Once'])
+  const after = sch.list()
+  assert.equal(after.find((s) => s.id === once.id)!.enabled, false, 'a one-time task switches off once it has run')
+  assert.equal(after.find((s) => s.id === daily.id)!.nextRun, zonedToUtc(2026, 12, 1, 8, 0, ist))
+  assert.equal(after.find((s) => s.id === daily.id)!.lastChatId, 'chat-' + (ran.indexOf('Morning') + 1))
+  await sch.tick()
+  assert.equal(ran.length, 2, 'nothing runs twice')
+  // LocalClaude was off for two days: the run is skipped, not made up
+  clock = zonedToUtc(2026, 12, 1, 8, 0, ist) + MISSED_GRACE_MS + 60_000
+  await sch.tick()
+  assert.equal(ran.length, 2)
+  assert.match(sch.list()[0].lastError ?? '', /Skipped/)
+  assert.ok(sch.list()[0].nextRun! > clock)
+  // an admin switched scheduled tasks off for that person or device
+  blocked = 'Scheduled tasks are off for you.'
+  clock = sch.list()[0].nextRun! + 1000
+  await sch.tick()
+  assert.equal(ran.length, 2)
+  assert.equal(sch.list()[0].lastError, 'Scheduled tasks are off for you.')
+  await assert.rejects(sch.runNow(daily.id, 'u1'), /off for you/)
+  blocked = null
+  assert.equal(await sch.runNow(daily.id, 'u1'), 'chat-3')
+  await assert.rejects(sch.runNow(daily.id, 'u2'), /./, 'only its owner can run it')
+  assert.throws(() => sch.remove(daily.id, 'u2'))
+  sch.remove(daily.id, 'u1')
+  assert.equal(sch.list().length, 1)
+  console.log('✓ scheduled tasks: next run by time zone (weekdays, weekly, hourly, once, DST), runs due tasks once, skips long-missed runs, respects admin switches and owners')
+
+  // research mode
+  const rp = researchPrompt('Best RTOS for a Cortex-M4?', true)
+  assert.ok(rp.endsWith('Best RTOS for a Cortex-M4?'))
+  assert.match(rp, /create_artifact/)
+  assert.match(rp, /Sources/)
+  assert.doesNotMatch(researchPrompt('q', false), /create_artifact/)
+  assert.equal(featureOfCall('chat:send', [{ sessionId: 'c', text: 'x', research: true }]), 'research')
+  assert.equal(featureOfCall('schedules:save', [{}]), 'scheduled')
+  console.log('✓ research mode: many-source instructions, a cited report saved as an artifact, switchable per person')
 }

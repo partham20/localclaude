@@ -439,6 +439,7 @@ export const UserMessage = memo(function UserMessage({
           (text.trim() || !images.length) && (
             <div className="bubble">
               {message.images && !images.length ? <div className="muted small">📎 {plural(message.images, 'image')}</div> : null}
+              {message.research && <span className="msg-tag research-tag">Research</span>}
               <div className="user-text">{text}</div>
             </div>
           )

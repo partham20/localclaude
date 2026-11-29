@@ -32,7 +32,7 @@ import { CommandPalette, type PaletteItem } from './components/CommandPalette'
 import { KEY_ACTIONS, comboFromEvent, normalizeAppearance, resolveBindings, LIMITS } from '../../shared/customize'
 import type { ModInfo } from '../../shared/types'
 import { ChatView } from './components/ChatView'
-import { ArtifactsView, DesignsView, ExportDialog, ProjectView, ProjectsView, SettingsDialog, SetupScreen } from './lazy'
+import { ArtifactsView, DesignsView, ExportDialog, ProjectView, ProjectsView, SchedulesView, SettingsDialog, SetupScreen } from './lazy'
 import { LockScreen } from './components/LockScreen'
 import { PasswordDialog } from './components/PasswordDialog'
 import type { TranscriptMode } from './components/MessageView'
@@ -126,7 +126,7 @@ export default function App() {
     const w = Number(readPref('sidebarWidth'))
     return w >= SIDEBAR_WIDTH.min && w <= SIDEBAR_WIDTH.max ? w : SIDEBAR_WIDTH.default
   })
-  const [page, setPage] = useState<{ kind: 'chat' } | { kind: 'projects' } | { kind: 'artifacts' } | { kind: 'designs' } | { kind: 'project'; id: string }>({ kind: 'chat' })
+  const [page, setPage] = useState<{ kind: 'chat' } | { kind: 'projects' } | { kind: 'artifacts' } | { kind: 'designs' } | { kind: 'schedules' } | { kind: 'project'; id: string }>({ kind: 'chat' })
   const [projects, setProjects] = useState<Project[]>([])
   const [artifacts, setArtifacts] = useState<Record<string, Artifact[]>>({})
   /** the artifact Claude touched most recently, so the chat can open it in the side panel */
@@ -858,6 +858,11 @@ export default function App() {
           setPage({ kind: 'artifacts' })
           sidebar.close()
         }}
+        schedulesActive={page.kind === 'schedules'}
+        onSchedules={() => {
+          setPage({ kind: 'schedules' })
+          sidebar.close()
+        }}
         designActive={page.kind === 'designs' || (page.kind === 'chat' && !!active?.design)}
         onDesign={() => {
           setPage({ kind: 'designs' })
@@ -926,6 +931,8 @@ export default function App() {
         <Suspense fallback={null}>
         {page.kind === 'artifacts' ? (
           <ArtifactsView headerLeft={headerLeft} projects={projects} onOpen={openArtifact} />
+        ) : page.kind === 'schedules' ? (
+          <SchedulesView headerLeft={headerLeft} projects={projects} onOpenChat={openChat} />
         ) : page.kind === 'designs' ? (
           <DesignsView
             headerLeft={headerLeft}
