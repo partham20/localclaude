@@ -1,5 +1,6 @@
 // Types shared between the Electron main process, preload and renderer.
 import { DEFAULT_APPEARANCE, type Appearance } from './customize'
+import type { GuardMode } from './guard'
 export type { Appearance, ModInfo, ThemePreset } from './customize'
 
 /** auto = Claude Code's classifier approves or denies each action */
@@ -129,6 +130,17 @@ export interface AppSettings {
   remotePermissionMode: string
   /** Extra instructions appended to Claude Code's system prompt */
   appendSystemPrompt: string
+  /**
+   * The command guard (Settings → Safety): risky commands and file changes stop for you in every
+   * permission mode, Full access included. 'off' = full control, nothing is checked.
+   */
+  commandGuard: GuardMode
+  /** guard checks switched off, by rule id (absent = on) */
+  guardRules: Record<string, boolean>
+  /** your own list of commands or paths that never stop (one per line, /…/ for a regular expression) */
+  guardAllow: string
+  /** your own list of commands or paths that always stop */
+  guardBlock: string
 }
 
 /** The agent harness a chat runs on. */
@@ -297,6 +309,8 @@ export interface PermissionRequest {
   decisionReason?: string
   blockedPath?: string
   hasSuggestions: boolean
+  /** asked by LocalClaude's command guard (Settings → Safety), not by Claude Code */
+  guard?: { rule: string; label: string }
 }
 
 export type PermissionDecision =
@@ -424,6 +438,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   remoteSpawn: 'same-dir',
   remotePermissionMode: '',
   appendSystemPrompt: '',
+  commandGuard: 'ask',
+  guardRules: {},
+  guardAllow: '',
+  guardBlock: '',
   defaultEngine: 'claude',
   deepseekModel: '',
   deepseekEffort: '',

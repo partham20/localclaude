@@ -1,10 +1,11 @@
 // Runs Claude Code sessions through the Agent SDK and translates its message
 // stream into UI events. One long-lived streaming query per open chat.
-import type { Options, PermissionResult, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+import type { HookInput, HookJSONOutput, Options, PermissionResult, Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { skillOverrides } from './extensions'
 import { withMcpAuth } from './mcpAuth'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { basename } from 'node:path'
 import { applyEvent, toolResultToText } from '../shared/reducer'
 import type {
@@ -50,9 +51,17 @@ import type { SecureStore } from './store'
 import { DeepSeekSession } from './deepseek'
 import { OpenCodeSession } from './opencode'
 import { engineLabel } from '../shared/deepseek'
+import { checkToolUse, ruleLabel, type GuardContext, type GuardHit } from './guard'
 
 /** forkAt value for a chat's first message: rewinding there starts a fresh transcript. */
 const FORK_START = 'start'
+/**
+ * How long the command guard waits for your answer. Claude Code lets a tool call through when a hook
+ * runs out of time, so the guard says no itself a little before that.
+ */
+const GUARD_HOOK_TIMEOUT_S = 10 * 60
+const GUARD_ANSWER_MS = (GUARD_HOOK_TIMEOUT_S - 30) * 1000
+
 /** Titles a chat has until its first message names it. */
 const NEW_TITLES = new Set(['New chat', 'New design'])
 
@@ -86,6 +95,8 @@ interface PendingPermission {
   toolName: string
   input: Record<string, unknown>
   suggestions?: unknown[]
+  /** a command guard question: your answer goes here instead of to Claude Code */
+  guard?: (d: PermissionDecision) => void
 }
 
 type Emit = (e: AgentEvent) => void
@@ -126,6 +137,10 @@ class AgentSession {
   /** scope (parent tool id or 'main') -> streaming chat message id */
   private streaming = new Map<string, string>()
   private pending = new Map<string, PendingPermission>()
+  /** tool calls the command guard asked about and you allowed: Claude Code doesn't ask about them again */
+  private guardApproved = new Set<string>()
+  /** guard checks you allowed for the rest of this chat ("Allow for this chat") */
+  private guardAllowedRules = new Set<string>()
   private saveTimer?: NodeJS.Timeout
   /** UUID of the latest top-level transcript entry seen in this turn */
   private lastEntry?: string
@@ -280,6 +295,11 @@ class AgentSession {
       includePartialMessages: true,
       forwardSubagentText: true,
       canUseTool: (toolName, input, opts) => this.canUseTool(toolName, input, opts),
+      // The command guard runs before every tool call in every permission mode (Full access too).
+      // It reads Settings → Safety on each call, so switching it off or on applies at once.
+      hooks: {
+        PreToolUse: [{ hooks: [(input, toolUseID, o) => this.guardHook(input, toolUseID, o.signal)], timeout: GUARD_HOOK_TIMEOUT_S }]
+      },
       // A design's frames are written by subagents at the same time. They run in the foreground,
       // so the turn lasts until every frame is done (Claude Code would otherwise end the turn and
       // let them finish in the background).
@@ -667,12 +687,88 @@ class AgentSession {
     return { ok: true, text, filesChanged }
   }
 
+  // ---------------------------------------------------------------- command guard
+  private guardContext(cwd: string): GuardContext {
+    const project = this.meta.projectId ? this.store.getProject(this.meta.projectId) : undefined
+    const projectDirs = project ? [project.cwd, ...(project.dirs ?? [])].filter((d): d is string => !!d) : []
+    return { cwd: cwd || this.meta.cwd, dirs: [this.meta.cwd, ...this.meta.additionalDirs, ...projectDirs], home: homedir(), tmp: tmpdir(), platform: process.platform }
+  }
+
+  /** PreToolUse hook: stop risky tool calls (Settings → Safety). Never throws: anything unexpected says no. */
+  private async guardHook(input: HookInput, toolUseID: string | undefined, signal: AbortSignal): Promise<HookJSONOutput> {
+    if (input.hook_event_name !== 'PreToolUse') return {}
+    const deny = (reason: string): HookJSONOutput => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } })
+    try {
+      const s = this.settings()
+      if (s.commandGuard === 'off') return {}
+      const toolInput = (input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {}) as Record<string, unknown>
+      const hit = checkToolUse(input.tool_name, toolInput, this.guardContext(input.cwd), s)
+      if (!hit || this.guardAllowedRules.has(hit.rule)) return {}
+      log('info', `[guard] ${s.commandGuard === 'block' ? 'blocked' : 'asking about'} ${input.tool_name} (${hit.rule})`)
+      if (s.commandGuard === 'block')
+        return deny(`LocalClaude's command guard blocked this: ${hit.reason} The user can allow it in Settings → Safety. Don't try to get around the block another way; tell the user what you wanted to do.`)
+      const answer = await this.askGuard(input.tool_name, toolInput, hit, signal)
+      if (answer.behavior === 'allow') {
+        // Claude Code still applies the chat's own mode (plan mode, deny rules); it just won't ask you twice
+        this.guardApproved.add(toolUseID ?? input.tool_use_id)
+        if (answer.always) this.guardAllowedRules.add(hit.rule)
+        return {}
+      }
+      return deny(answer.message?.trim() || `The user said no (LocalClaude's command guard: ${hit.reason}).`)
+    } catch (e) {
+      log('warn', `[guard] ${e instanceof Error ? e.message : String(e)}`)
+      return deny('LocalClaude’s command guard couldn’t check this tool call, so it was stopped.')
+    }
+  }
+
+  /** Ask you about a tool call the guard stopped, with the same card as Claude Code's own questions. */
+  private askGuard(toolName: string, input: Record<string, unknown>, hit: GuardHit, signal: AbortSignal): Promise<PermissionDecision> {
+    const requestId = randomUUID()
+    return new Promise<PermissionDecision>((resolve) => {
+      const finish = (d: PermissionDecision): void => {
+        clearTimeout(timer)
+        if (this.pending.delete(requestId)) this.emitRaw({ type: 'permission-cancel', requestId })
+        resolve(d)
+      }
+      const timer = setTimeout(() => finish({ behavior: 'deny', message: 'The user didn’t answer LocalClaude’s command guard in time, so this was stopped.' }), GUARD_ANSWER_MS)
+      signal.addEventListener('abort', () => finish({ behavior: 'deny', message: 'Cancelled' }))
+      this.pending.set(requestId, {
+        toolName,
+        input,
+        guard: (d) => {
+          clearTimeout(timer)
+          resolve(d)
+        },
+        resolve: (r) => {
+          // cancelled with the rest (stop, shutdown)
+          clearTimeout(timer)
+          resolve(r.behavior === 'allow' ? { behavior: 'allow' } : { behavior: 'deny', message: r.message })
+        }
+      })
+      this.emitRaw({
+        type: 'permission',
+        request: {
+          requestId,
+          sessionId: this.meta.id,
+          toolName,
+          input,
+          title: `Risky: ${ruleLabel(hit.rule).replace(/^./, (c) => c.toLowerCase())}`,
+          decisionReason: hit.reason,
+          hasSuggestions: true,
+          guard: { rule: hit.rule, label: ruleLabel(hit.rule) }
+        }
+      })
+    })
+  }
+
   // ---------------------------------------------------------------- permissions
   private canUseTool(
     toolName: string,
     input: Record<string, unknown>,
-    opts: { signal: AbortSignal; suggestions?: unknown[]; title?: string; displayName?: string; decisionReason?: string; blockedPath?: string }
+    opts: { signal: AbortSignal; suggestions?: unknown[]; title?: string; displayName?: string; decisionReason?: string; blockedPath?: string; toolUseID?: string }
   ): Promise<PermissionResult> {
+    // you already allowed this exact call when the command guard asked
+    if (opts.toolUseID && this.guardApproved.delete(opts.toolUseID)) return Promise.resolve({ behavior: 'allow', updatedInput: input })
     const requestId = randomUUID()
     return new Promise<PermissionResult>((resolve) => {
       this.pending.set(requestId, { resolve, toolName, input, suggestions: opts.suggestions })
@@ -703,6 +799,7 @@ class AgentSession {
     const p = this.pending.get(requestId)
     if (!p) return
     this.pending.delete(requestId)
+    if (p.guard) return p.guard(d)
     if (d.behavior === 'allow') {
       const res: PermissionResult = { behavior: 'allow', updatedInput: d.updatedInput ?? p.input }
       if (d.always && p.suggestions?.length) res.updatedPermissions = p.suggestions as never
@@ -719,6 +816,7 @@ class AgentSession {
       this.emitRaw({ type: 'permission-cancel', requestId: id })
     }
     this.pending.clear()
+    this.guardApproved.clear()
   }
 
   // ---------------------------------------------------------------- SDK stream → UI events

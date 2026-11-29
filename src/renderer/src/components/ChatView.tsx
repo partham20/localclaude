@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { fenced } from '../../../shared/format'
 import { isArtifactTool, parsedInput, type ToolPart } from '../../../shared/steps'
 import type { AppSettings, Artifact, Attachment, ChatMessage, GitStatus, ImageRef, PermissionModeUI, PermissionRequest, Project, RateLimitInfo, RemoteState, SessionMeta } from '../../../shared/types'
@@ -13,7 +13,8 @@ import { OPENCODE_MODELS, opencodeModelLabel, opencodeProvider } from '../../../
 import type { Engine } from '../../../shared/types'
 import { ArtifactPanel, type PanelState } from './ArtifactPanel'
 import { ChoiceDialog } from './ChoiceDialog'
-import { DesignCanvas, type PendingFrame } from './DesignCanvas'
+import type { PendingFrame } from './DesignCanvas'
+import { DesignCanvas, RemoteDialog } from '../lazy'
 import { streamingFields } from '../../../shared/partialJson'
 import { changedFiles, FilesPanel } from './FilesPanel'
 import { FindBar } from './FindBar'
@@ -24,7 +25,6 @@ import { Menu, type MenuEntry } from './Menu'
 import { Turn, UserMessage, type TranscriptMode } from './MessageView'
 import { PermissionDialog } from './PermissionDialog'
 import { PromptDialog } from './PromptDialog'
-import { RemoteDialog } from './RemoteDialog'
 import { RewindDialog } from './RewindDialog'
 import { Spark } from './Spark'
 import { ContextRing, McpButton, Working } from './StatusWidgets'
@@ -37,7 +37,7 @@ export const MODES: { value: PermissionModeUI; label: string; short: string; hin
   { value: 'acceptEdits', label: 'Auto-accept edits', short: 'Edits', hint: 'File edits go through; commands still ask' },
   { value: 'plan', label: 'Plan mode', short: 'Plan', hint: 'Claude researches and proposes a plan without changing anything' },
   { value: 'auto', label: 'Auto', short: 'Auto', hint: 'A safety classifier approves or blocks each action for you' },
-  { value: 'bypassPermissions', label: 'Full access', short: 'Full access', hint: 'No prompts at all. Claude can do anything on this machine.' }
+  { value: 'bypassPermissions', label: 'Full access', short: 'Full access', hint: 'No prompts, except risky commands the command guard stops (Settings → Safety).' }
 ]
 /** Shift+Tab cycles these, like Claude Code. Full access is only reachable from the menu. */
 const CYCLE: PermissionModeUI[] = ['default', 'acceptEdits', 'plan', 'auto']
@@ -1024,7 +1024,9 @@ export function ChatView(props: {
             />
           )}
           {remoteOpen && (
-            <RemoteDialog cwd={meta.cwd} state={props.remote} settings={props.settings} onSettings={props.onSettings} onClose={() => setRemoteOpen(false)} />
+            <Suspense fallback={null}>
+              <RemoteDialog cwd={meta.cwd} state={props.remote} settings={props.settings} onSettings={props.onSettings} onClose={() => setRemoteOpen(false)} />
+            </Suspense>
           )}
           {askWorktree && (
             <PromptDialog
@@ -1059,6 +1061,7 @@ export function ChatView(props: {
           )}
         </div>
         {design && (
+          <Suspense fallback={null}>
           <DesignCanvas
             sessionId={meta.id}
             design={design}
@@ -1075,6 +1078,7 @@ export function ChatView(props: {
             onFix={fixArtifact}
             onHandoff={props.onHandoff}
           />
+          </Suspense>
         )}
         {panel && !design && (
           <ArtifactPanel sessionId={meta.id} artifacts={props.artifacts} state={panel} onState={setPanel} onClose={() => setPanel(null)} busy={busy} onFix={fixArtifact} />

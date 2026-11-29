@@ -939,6 +939,12 @@
   max-height: 60vh;
   overflow: auto;
 }
+.perm-card.perm-guard {
+  border-color: var(--warn);
+}
+.perm-guard .perm-title svg {
+  color: var(--warn);
+}
 .perm-title {
   font-weight: 600;
   display: flex;
@@ -1165,4 +1171,38 @@
 }
 .billing-tag.mismatch {
   font-weight: 600;
+}
+
+/* Settings → Safety: the command guard's three modes */
+.guard-modes {
+  display: grid;
+  gap: 8px;
+}
+.guard-mode {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  cursor: pointer;
+}
+.guard-mode input {
+  margin-top: 4px;
+  accent-color: var(--accent);
+}
+.guard-mode > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.guard-mode.on {
+  border-color: var(--accent);
+}
+.guard-mode.danger.on {
+  border-color: var(--danger);
+}
+.mono-hint {
+  font-family: var(--mono, monospace);
+  font-size: 12px;
 }

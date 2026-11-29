@@ -26,6 +26,9 @@ export default defineConfig({
     root: 'src/renderer',
     plugins: [react()],
     build: {
+      // electron-vite leaves the renderer unminified by default: minifying halves the code the
+      // window (and the browser version on a phone) has to download and parse when it opens
+      minify: 'esbuild',
       rollupOptions: { input: { index: resolve('src/renderer/index.html') } }
     }
   }

@@ -12,6 +12,7 @@ import '@fontsource-variable/source-serif-4/opsz-italic.css'
 import 'highlight.js/styles/github-dark.css'
 import './styles.css'
 import App from './App'
+import { prefetchScreens } from './lazy'
 
 // errors in the window go to the log file too
 const report = (what: unknown): void => void window.api?.logError(String((what as Error)?.stack ?? what)).catch(() => {})
@@ -23,3 +24,6 @@ createRoot(document.getElementById('root')!).render(
     <App />
   </StrictMode>
 )
+
+// the screens that load on first use: fetch them once the app has settled
+prefetchScreens()

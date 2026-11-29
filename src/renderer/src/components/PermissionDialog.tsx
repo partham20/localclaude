@@ -133,13 +133,14 @@ export function PermissionDialog({ req, onDone }: { req: PermissionRequest; onDo
   }
 
   return (
-    <div className="perm-card" onKeyDown={(e) => e.key === 'Escape' && respond(false)}>
+    <div className={'perm-card' + (req.guard ? ' perm-guard' : '')} onKeyDown={(e) => e.key === 'Escape' && respond(false)}>
       <div className="perm-title">
-        <Icon name={d.icon} size={16} /> {req.title ?? `Allow Claude to use ${req.displayName ?? req.toolName}?`}
+        <Icon name={req.guard ? 'shield' : d.icon} size={16} /> {req.title ?? `Allow Claude to use ${req.displayName ?? req.toolName}?`}
       </div>
       {cmd !== undefined && <pre className="tool-pre">{String(cmd)}</pre>}
       {req.decisionReason && <div className="muted small">{req.decisionReason}</div>}
       {req.blockedPath && <div className="muted small">Outside allowed folders: {req.blockedPath}</div>}
+      {req.guard && <div className="muted small">Stopped by LocalClaude’s command guard, in every permission mode. You can change what it checks, or switch it off, in Settings → Safety.</div>}
       <details className="muted small">
         <summary>Details</summary>
         <pre className="tool-pre">{JSON.stringify(req.input, null, 2)}</pre>
@@ -159,8 +160,8 @@ export function PermissionDialog({ req, onDone }: { req: PermissionRequest; onDo
           {showDeny ? 'Deny' : 'Deny…'}
         </button>
         {req.hasSuggestions && (
-          <button className="btn" onClick={() => respond(true, true)}>
-            Always allow
+          <button className="btn" onClick={() => respond(true, true)} title={req.guard ? `Don’t ask about “${req.guard.label}” again in this chat` : undefined}>
+            {req.guard ? 'Allow for this chat' : 'Always allow'}
           </button>
         )}
         <button className="btn primary" autoFocus onClick={() => respond(true)}>
