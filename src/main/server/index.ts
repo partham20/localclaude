@@ -108,6 +108,8 @@ interface PendingSignup {
 }
 
 const ctx = new AsyncLocalStorage<CallContext>()
+/** the parts of a chat the server looks at */
+type SessionMetaLite = { id: string; engine?: string; model?: string; permissionMode?: string }
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -231,6 +233,12 @@ export class WebServer {
     const routed = e?.type === 'permission-cancel' && e.requestId ? { type: 'cancel-for', sessionId: this.permChat.get(e.requestId) } : payload
     if (e?.type === 'permission-cancel' && e.requestId) this.permChat.delete(e.requestId)
     const data = `data: ${encodeWire({ ch: channel, payload })}\n\n`
+    // a scheduled task changed: only its owner hears
+    if (channel === 'schedules:changed') {
+      const owner = (payload as { owner?: string } | null)?.owner
+      for (const c of this.clients.values()) if (c.userId === owner) c.res.write(data)
+      return
+    }
     for (const c of this.clients.values()) {
       // everyone only hears about their own chats and projects, and the chats shared with them
       const scope = this.scope(c.userId, c.role)
@@ -412,6 +420,50 @@ export class WebServer {
     }
   }
 
+  /** Why someone's scheduled task can't run now (their account, Admin → Features or a limit), or null. */
+  scheduleBlocked(userId: string, deviceId?: string, research = false): string | null {
+    const user = this.auth.getUser(userId)
+    if (!user || user.disabled) return 'Its owner’s account is turned off or removed.'
+    if (user.expiresAt && user.expiresAt < Date.now()) return 'Its owner’s account has expired.'
+    if (user.role === 'guest') return 'Guest accounts can’t run scheduled tasks.'
+    const access = this.accessFor(user, deviceId)
+    if (!access.features.scheduled) return featureOffText('scheduled', this.offByDevice(user, deviceId, 'scheduled'))
+    if (research && !access.features.research) return featureOffText('research', this.offByDevice(user, deviceId, 'research'))
+    const q = this.usage.check(user.id, user.role)
+    if (q.state === 'blocked') return `Its owner has reached ${q.what}.`
+    return null
+  }
+
+  /**
+   * A chat started for someone without a call of theirs (a scheduled task): it's theirs, starts with
+   * their own model and permission mode, and runs with what they may use on the device they set it up from.
+   */
+  async adoptChat(chatId: string, userId: string, deviceId?: string): Promise<void> {
+    const user = this.auth.getUser(userId)
+    if (!user) return
+    this.owners.set(chatId, userId)
+    const metas = (await this.o.handlers.get('sessions:list')?.()) as SessionMetaLite[] | undefined
+    const meta = metas?.find((m) => m.id === chatId)
+    if (meta) await this.applyOwnDefaults(meta, user, deviceId)
+    this.lastSender.set(chatId, { userId, deviceId, engine: meta?.engine || 'claude', model: meta?.model || 'default' })
+    this.usage.add({ t: Date.now(), kind: 'message', userId, deviceId, chatId, engine: meta?.engine || 'claude', model: meta?.model || 'default', in: 0, out: 0, cost: 0 })
+  }
+
+  /** A new chat takes the person's own model and permission mode, when they've picked them (and may use it). */
+  private async applyOwnDefaults(meta: SessionMetaLite, user: WebUser, deviceId?: string): Promise<void> {
+    const own = this.o.personal?.getUserSettings(user.id) ?? {}
+    if (own.defaultModel !== undefined && own.defaultModel !== meta.model) {
+      await this.o.handlers.get('chat:setModel')?.(meta.id, own.defaultModel)
+      meta.model = own.defaultModel
+    }
+    let mode = own.defaultPermissionMode ?? meta.permissionMode
+    if ((user.role === 'guest' || !this.accessFor(user, deviceId).features.fullAccess) && isUnattendedMode(mode)) mode = 'default'
+    if (mode && mode !== meta.permissionMode) {
+      await this.o.handlers.get('chat:setMode')?.(meta.id, mode)
+      meta.permissionMode = mode
+    }
+  }
+
   /** What's on for someone on a device (Admin → Features). */
   accessFor(user: Pick<WebUser, 'id' | 'role'>, deviceId?: string): FeatureAccess {
     return this.features.resolve(user.role, user.id, deviceId)
@@ -440,7 +492,7 @@ export class WebServer {
    * Calls about what each person keeps for themselves (settings, their own memory), answered here.
    * Returns undefined for calls the app answers.
    */
-  private async personalCall(user: WebUser, ch: string, args: unknown[]): Promise<{ value: unknown; serverChange?: boolean } | { error: string } | undefined> {
+  private async personalCall(user: WebUser, ch: string, args: unknown[], deviceId?: string): Promise<{ value: unknown; serverChange?: boolean } | { error: string } | undefined> {
     const p = this.o.personal
     if (!p) return undefined
     if (ch === 'web:push') return { value: await this.pushCall(user, String(args[0]), args[1], args[2]) }
@@ -465,6 +517,25 @@ export class WebServer {
       if (Object.keys(mine).length) p.setUserSettings(user.id, mine)
       const base = Object.keys(patch).length && user.role === 'admin' ? await this.o.handlers.get('settings:set')!(patch) : await this.o.handlers.get('settings:get')!()
       return { value: this.settingsFor(user, base as AppSettings), serverChange: !!Object.keys(patch).length && user.role === 'admin' }
+    }
+    // scheduled tasks are each person's own: the server says whose (and from which device)
+    if (ch.startsWith('schedules:')) {
+      if (user.role === 'guest') return { error: 'Guest accounts can’t schedule tasks.' }
+      const fn = this.o.handlers.get(ch)
+      if (!fn) return undefined
+      if (ch === 'schedules:list') return { value: await fn(user.id) }
+      if (ch === 'schedules:save') {
+        const input = (args[0] ?? {}) as { projectId?: unknown; research?: unknown }
+        if (input.research && !this.accessFor(user, deviceId).features.research) return { error: featureOffText('research', this.offByDevice(user, deviceId, 'research')) }
+        // only a project of theirs
+        if (typeof input.projectId === 'string' && input.projectId && !this.scope(user.id, user.role).project(input.projectId)) return { error: 'That project belongs to someone else.' }
+        return { value: await fn(args[0], { owner: user.id, deviceId }) }
+      }
+      if (ch === 'schedules:runNow') {
+        const why = this.scheduleBlocked(user.id, deviceId)
+        if (why) return { error: why }
+      }
+      return { value: await fn(args[0], user.id) }
     }
     if (ch === 'memory:global') return { value: user.role === 'guest' ? [] : this.memoryOf(user.id).get() }
     if (ch.startsWith('memory:') && (args[0] === null || args[0] === undefined)) {
@@ -1973,7 +2044,7 @@ export class WebServer {
     }
     args = featureArgs(ch, args, access)
     // what each person keeps for themselves is answered here, before the role rules for the server's own
-    const own = await this.personalCall(user, ch, args).catch((e: Error) => ({ error: e.message }))
+    const own = await this.personalCall(user, ch, args, deviceId).catch((e: Error) => ({ error: e.message }))
     if (own) {
       if ('error' in own) {
         log('warn', `web: refused ${ch} for ${user.username} (${user.role})`)
@@ -2010,7 +2081,7 @@ export class WebServer {
     const chatTitle = ch === 'sessions:delete' ? await this.chatTitle(args[0]) : undefined
     try {
       let value = await ctx.run(call, () => fn(...args))
-      value = await this.afterCall(user, ch, args, value)
+      value = await this.afterCall(user, ch, args, value, deviceId)
       value = filterResult(user.role, ch, value, scope)
       if (ch === 'sessions:list' && Array.isArray(value)) value = value.map((m: { id: string }) => this.annotate(m, user.id))
       out = { ok: true, value }
@@ -2070,24 +2141,13 @@ export class WebServer {
   }
 
   /** Keep track of who started which chat; guests' new chats always ask before Claude acts. */
-  private async afterCall(user: WebUser, ch: string, args: unknown[], value: unknown): Promise<unknown> {
+  private async afterCall(user: WebUser, ch: string, args: unknown[], value: unknown, deviceId?: string): Promise<unknown> {
     if (ch === 'sessions:create' && value && typeof value === 'object') {
-      const meta = value as { id?: string; permissionMode?: string }
+      const meta = value as SessionMetaLite
       if (typeof meta.id === 'string') {
         this.owners.set(meta.id, user.id)
         // new chats start with the person's own model and permission mode, when they've picked them
-        const own = this.o.personal?.getUserSettings(user.id) ?? {}
-        const m = meta as { model?: string }
-        if (own.defaultModel !== undefined && own.defaultModel !== m.model) {
-          await this.o.handlers.get('chat:setModel')?.(meta.id, own.defaultModel)
-          m.model = own.defaultModel
-        }
-        let mode = own.defaultPermissionMode ?? meta.permissionMode
-        if (user.role === 'guest' && isUnattendedMode(mode)) mode = 'default'
-        if (mode && mode !== meta.permissionMode) {
-          await this.o.handlers.get('chat:setMode')?.(meta.id, mode)
-          meta.permissionMode = mode
-        }
+        await this.applyOwnDefaults(meta, user, deviceId)
       }
     }
     if (ch === 'sessions:delete' && typeof args[0] === 'string') {

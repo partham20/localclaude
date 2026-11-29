@@ -30,6 +30,8 @@ import {
   type NewChatOptions
 } from '../shared/types'
 import { SessionManager } from './agent'
+import { Scheduler } from './schedules'
+import type { ScheduleInput } from '../shared/schedules'
 import { renderArtifactPage } from './artifacts'
 import { DRAFT_PAGE, withDesignBridge } from './design'
 import { exportDesign, exportFramesPdf } from './designExport'
@@ -120,6 +122,21 @@ let win: BrowserWindow | null = null
 const store = new SecureStore()
 let manager: SessionManager
 let web: WebServer | null = null
+/** scheduled tasks: a new chat with a prompt at set times */
+const scheduler = new Scheduler({
+  load: () => store.getSchedules(),
+  save: (list) => store.setSchedules(list),
+  blocked: (s) => (s.owner && web ? web.scheduleBlocked(s.owner, s.deviceId, !!s.research) : null),
+  run: async (s) => {
+    const meta = manager.create(s.cwd, s.projectId)
+    manager.updateMeta(meta.id, { title: s.title })
+    // the browser version: the chat is its owner's, with their settings
+    if (s.owner && web) await web.adoptChat(meta.id, s.owner, s.deviceId)
+    manager.send({ sessionId: meta.id, text: s.prompt, attachments: [], research: s.research || undefined })
+    return meta.id
+  },
+  onChange: (s) => send('schedules:changed', s.owner ? { id: s.id, owner: s.owner } : { id: s.id })
+})
 /** Every IPC handler, so server mode can answer the same calls over HTTP. */
 const handlers = new Map<string, Handler>()
 /** artifact://, lcimg:// and lcmod:// handlers, also served over HTTP in server mode. */
@@ -773,6 +790,11 @@ function registerIpc(): void {
   handle('chat:send', (p: SendPayload) => manager.send(p))
   handle('chat:interrupt', (id: string) => manager.interrupt(id))
   handle('chat:queued', (id: string) => manager.queued(id))
+  // scheduled tasks (the browser version passes whose they are)
+  handle('schedules:list', (owner?: string) => scheduler.list(owner))
+  handle('schedules:save', (input: ScheduleInput, who?: { owner: string; deviceId?: string }) => scheduler.save(input, who))
+  handle('schedules:delete', (id: string, owner?: string) => scheduler.remove(id, owner))
+  handle('schedules:runNow', (id: string, owner?: string) => scheduler.runNow(id, owner))
   handle('chat:unqueue', (id: string, queuedId: string) => manager.unqueue(id, queuedId))
   handle('chat:respond', (sessionId: string, requestId: string, d: PermissionDecision & { switchMode?: PermissionModeUI }) =>
     manager.respond(sessionId, requestId, d)
@@ -1160,6 +1182,7 @@ app.whenReady().then(() => {
     if (store.lock.ok) applyQuickShortcut(store.getSettings().quickShortcut)
   }
   if (!TEST_MODE) scheduleBackups()
+  scheduler.start()
 })
 
 app.on('second-instance', () => bringToFront())
@@ -1169,6 +1192,7 @@ if (SERVER) process.on('SIGTERM', () => app.quit())
 app.on('before-quit', () => {
   remote.stop()
   manager?.shutdownAll()
+  scheduler.stop()
   stopComputerHelper()
 })
 app.on('will-quit', () => globalShortcut.unregisterAll())

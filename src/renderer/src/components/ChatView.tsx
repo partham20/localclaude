@@ -197,7 +197,7 @@ export function ChatView(props: {
     if (!r.ok) return setNotice(r.error ?? 'Couldn’t go back to that message.')
     stick.current = true
     setShownVersion({})
-    await api.send({ sessionId: meta.id, text: text.trim(), attachments: [], reuseImages: msg.imageRefs })
+    await api.send({ sessionId: meta.id, text: text.trim(), attachments: [], reuseImages: msg.imageRefs, research: (msg.research && can.research) || undefined })
   }
   // Open the side panel on an artifact as soon as Claude creates or updates it.
   useEffect(() => {
@@ -232,6 +232,9 @@ export function ChatView(props: {
   const queue = runtime.queue ?? []
   // type your next message while Claude works: it's sent when the reply finishes (not in designs)
   const canQueue = can.queue && !design
+  // research mode: many searches, then a cited report (stays on in this chat until turned off)
+  const [research, setResearch] = useState(false)
+  const researchOn = research && can.research && !design
   // after Stop, waiting messages come back to the box you type in
   useEffect(() => {
     const onReturned = (e: Event): void => {
@@ -351,7 +354,7 @@ export function ChatView(props: {
     setSendError(null)
     if (taRef.current) taRef.current.style.height = 'auto'
     try {
-      await api.send({ sessionId: meta.id, text: t, attachments: sent })
+      await api.send({ sessionId: meta.id, text: t, attachments: sent, research: (researchOn && !t.startsWith('/')) || undefined })
     } catch (e) {
       // not sent (e.g. a usage limit in the browser version): give the message back and say why
       setText((cur) => cur || t)
@@ -1025,6 +1028,17 @@ export function ChatView(props: {
               >
                 <Icon name="plus" size={18} />
               </button>
+              {can.research && !design && (
+                <button
+                  className={'icon-btn research-btn' + (researchOn ? ' on' : '')}
+                  title={researchOn ? 'Research mode is on: Claude searches many sources and ends with a cited report. Click to turn off.' : 'Research mode: many searches, then a cited report'}
+                  aria-pressed={researchOn}
+                  onClick={() => setResearch((r) => !r)}
+                >
+                  <Icon name="telescope" size={17} />
+                  {researchOn && <span className="small">Research</span>}
+                </button>
+              )}
               <Menu
                 className={'below-menu style-menu' + (styleId && styleId !== 'default' ? ' on' : '')}
                 direction="up"

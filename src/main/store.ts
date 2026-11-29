@@ -14,6 +14,7 @@ import { readMachineId } from './machineId'
 import { normalizeAppearance } from '../shared/customize'
 import type { McpAuthRecord } from './mcpAuth'
 import { AppSettings, Artifact, ChatMessage, DEFAULT_SETTINGS, LockStatus, MemoryItem, ModelOption, Project, SessionMeta } from '../shared/types'
+import type { Schedule } from '../shared/schedules'
 
 interface Vault {
   version: 1
@@ -42,6 +43,8 @@ interface Vault {
   /** browser version: each person's own memory and settings, by account id (the first admin uses the shared ones) */
   userMemory?: Record<string, MemoryItem[]>
   userSettings?: Record<string, Partial<AppSettings>>
+  /** scheduled tasks (browser version: each has its owner) */
+  schedules?: Schedule[]
 }
 
 export interface BackupState {
@@ -348,6 +351,15 @@ export class SecureStore {
   }
 
   // ---------- memory ----------
+  // ---------- scheduled tasks ----------
+  getSchedules(): Schedule[] {
+    return this.vault.schedules ?? []
+  }
+  setSchedules(list: Schedule[]): void {
+    this.vault.schedules = list
+    this.saveVault()
+  }
+
   getGlobalMemory(): MemoryItem[] {
     return this.vault.memory ?? []
   }

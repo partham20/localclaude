@@ -149,6 +149,8 @@ export function Sidebar(props: {
   onProjects: () => void
   artifactsActive: boolean
   onArtifacts: () => void
+  schedulesActive: boolean
+  onSchedules: () => void
   /** the Design page, or a design, is open */
   designActive: boolean
   onDesign: () => void
@@ -516,6 +518,7 @@ export function Sidebar(props: {
             { key: 'new', label: 'New chat', hint: 'Ctrl+N', onSelect: props.onNew },
             ...(can.projects ? [{ key: 'projects', label: 'Projects', onSelect: props.onProjects }] : []),
             { key: 'artifacts', label: 'Artifacts', onSelect: props.onArtifacts },
+            ...(can.scheduled && webUser?.role !== 'guest' ? [{ key: 'schedules', label: 'Scheduled', onSelect: props.onSchedules }] : []),
             ...(can.design ? [{ key: 'design', label: 'Design', onSelect: props.onDesign }] : []),
             'divider',
             ...(can.export ? [{ key: 'export', label: 'Export all chats…', hint: 'Markdown + artifacts + projects, as a ZIP', onSelect: props.onExportAll }] : []),
@@ -561,6 +564,12 @@ export function Sidebar(props: {
         <Icon name="shapes" size={16} />
         Artifacts
       </button>
+      {can.scheduled && webUser?.role !== 'guest' && (
+        <button className={'side-nav' + (props.schedulesActive ? ' active' : '')} onClick={props.onSchedules}>
+          <Icon name="clock" size={16} />
+          Scheduled
+        </button>
+      )}
       {can.design && (
         <button className={'side-nav' + (props.designActive ? ' active' : '')} onClick={props.onDesign}>
           <Icon name="penTool" size={16} />

@@ -245,6 +245,20 @@ OpenCode, export, sharing, connectors, Chrome, computer use, Obsidian and Full a
 - Choices are kept in `./data/web/features.json`. **Reset to default** clears a role's, person's or
   device's choices; forgetting a device or removing a person clears theirs too.
 
+### Scheduled tasks
+
+Everyone except guests can set up **Scheduled** tasks (sidebar): a prompt the server runs by itself at
+set times, in that person's time zone. Each run is a new chat that belongs to them, uses their own
+settings, and sends them the usual push notification when it's done.
+
+- The server runs them, so the person's browser can be closed. A run missed by more than 12 hours
+  (the server was down) is skipped and noted on the task.
+- Before each run the server checks **Features** again for that person and the device they set the
+  task up from. If scheduled tasks (or research mode, for a research task) are off, the run is skipped
+  and the reason shows on the task.
+- Tasks are kept in the vault with the rest of the server's data (and in its backups); each person can
+  have up to 50.
+
 ### Usage and limits
 
 **Accounts → Usage** shows who used LocalClaude over the last 7, 30 or 90 days: messages, tokens in

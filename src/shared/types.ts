@@ -246,6 +246,8 @@ export interface ChatMessage {
   /** user messages: the earlier versions of this exchange (from this message to the end of the chat
    *  as it was), kept when you retried or edited it; oldest first */
   earlier?: ChatMessage[][]
+  /** user messages: sent in research mode */
+  research?: boolean
 }
 
 /** A message waiting to be sent when Claude finishes the current reply. */
@@ -413,6 +415,8 @@ export interface SendPayload {
   attachments: Attachment[]
   /** images already saved with this chat to send again (editing or retrying a message) */
   reuseImages?: ImageRef[]
+  /** research mode: Claude searches widely and writes a cited report */
+  research?: boolean
 }
 
 export interface LoginEvent {
