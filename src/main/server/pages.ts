@@ -19,9 +19,11 @@ function page(title: string, body: string, wide = false): string {
 :root{--bg:#faf9f5;--card:#fff;--text:#2b2a27;--muted:#76746d;--accent:#c2603e;--border:rgba(0,0,0,.12);--err:#b3261e}
 @media (prefers-color-scheme:dark){:root{--bg:#151515;--card:#1d1d1d;--text:#e8e6df;--muted:#a19f97;--accent:#d97757;--border:rgba(255,255,255,.14);--err:#f28b82}}
 *{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 input[type=radio],input[type=checkbox]{accent-color:var(--accent)}
 body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;padding:16px}
-main{width:100%;max-width:400px;background:var(--card);border:1px solid var(--border);border-radius:16px;padding:28px}
+main{width:100%;max-width:400px;background:var(--card);border:1px solid var(--border);border-radius:16px;padding:28px;overflow-x:auto}
+@media (max-width:480px){body{padding:10px}main{padding:20px 16px}}
 h1{font-size:20px;margin:0 0 4px}
 p{margin:0 0 16px;color:var(--muted)}
 label{display:block;font-size:13px;font-weight:600;margin:14px 0 6px}
@@ -42,7 +44,7 @@ button.secondary{background:transparent;color:var(--text);border:1px solid var(-
 .secret{font:13px ui-monospace,monospace;word-break:break-all;background:rgba(128,128,128,.12);padding:8px;border-radius:8px}
 .mark{font-weight:700;color:var(--accent);margin-bottom:14px;font-size:14px;letter-spacing:.02em}
 table{width:100%;font-size:13px;border-collapse:collapse;margin-top:8px}
-td{padding:6px 4px;border-top:1px solid var(--border);vertical-align:top}
+td{padding:6px 4px;border-top:1px solid var(--border);vertical-align:top;overflow-wrap:anywhere}
 a{color:var(--accent)}
 main.wide{max-width:880px}
 .narrow{max-width:440px}
@@ -78,6 +80,7 @@ h3{font-size:14px;margin:18px 0 4px}
 .bars{margin:8px 0}
 .qbar{margin:6px 0;font-size:13px}
 .qrow{display:flex;justify-content:space-between;gap:8px}
+@media (hover:none) and (pointer:coarse){select,input.small-input{font-size:16px}}
 .track{height:6px;border-radius:3px;background:rgba(128,128,128,.18);overflow:hidden;margin-top:3px}
 .fill{height:100%;background:var(--accent)}
 .fill.near,.qrow .near{background:#d39e00;color:#9a7300}

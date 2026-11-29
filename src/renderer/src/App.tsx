@@ -201,6 +201,15 @@ export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false)
   /** the look-picking step after signing in on the setup screen */
   const [onboarding, setOnboarding] = useState(false)
+  // On a phone or narrow window the sidebar slides over the page. Anything that takes over the screen
+  // (Settings, the command palette, an export, another page) closes it, however it was opened.
+  const closeSidebar = sidebar.close
+  useEffect(() => {
+    if (settingsOpen || paletteOpen || exportReq) closeSidebar()
+  }, [settingsOpen, paletteOpen, exportReq, closeSidebar])
+  useEffect(() => {
+    closeSidebar()
+  }, [page, closeSidebar])
   // signed in to Claude, or set up with DeepSeek Harness only (a DeepSeek key, no Claude sign-in)
   const ready = !!auth && (auth.loggedIn || (settings?.signInMethod === 'deepseek' && !!auth.deepseekKey) || (settings?.signInMethod === 'opencode' && !!auth.opencodeReady))
 
@@ -793,7 +802,10 @@ export default function App() {
         }}
         onPinProject={(id, p) => void pinProject(id, p)}
         onExportAll={() => setExportReq({ scope: 'all' })}
-        onImport={() => void runImport()}
+        onImport={() => {
+          sidebar.close()
+          void runImport()
+        }}
         projectsActive={page.kind === 'projects'}
         onProjects={() => {
           setPage({ kind: 'projects' })
@@ -843,14 +855,23 @@ export default function App() {
         onMoveChats={(ids, pid) => void moveChats(ids, pid)}
         onExportChats={(ids) => setExportReq({ scope: 'chats', sessionIds: ids })}
         onRename={(id, t) => void renameChat(id, t)}
-        onSettings={() => setSettingsOpen('general')}
-        onPalette={() => setPaletteOpen(true)}
+        onSettings={() => {
+          sidebar.close()
+          setSettingsOpen('general')
+        }}
+        onPalette={() => {
+          sidebar.close()
+          setPaletteOpen(true)
+        }}
         modItems={modSnap.sidebar.map((m) => ({
           key: `${m.modId}:${m.id}`,
           label: m.label,
           icon: m.icon,
           title: m.title,
-          onClick: () => void Promise.resolve(m.onClick()).catch((e) => setToast({ text: String(e), error: true }))
+          onClick: () => {
+            sidebar.close()
+            void Promise.resolve(m.onClick()).catch((e) => setToast({ text: String(e), error: true }))
+          }
         }))}
         statusItems={modSnap.status.map((m) => ({
           key: `${m.modId}:${m.id}`,
