@@ -8,6 +8,7 @@ import { AccountPlan } from './Billing'
 import { Icon } from './Icon'
 import { Menu, type MenuEntry } from './Menu'
 import { canManage, useWebUser } from '../web/useWebUser'
+import { useFeatures } from '../web/useFeatures'
 
 const RECENT = ['Today', 'Yesterday', 'Previous 7 days', 'Previous 30 days']
 
@@ -166,6 +167,7 @@ export function Sidebar(props: {
   const [filter, setFilter] = useState('')
   /** browser version: the LocalClaude account signed in here */
   const webUser = useWebUser()
+  const can = useFeatures()
   const [editing, setEditing] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const [prefs, setPrefs] = useState(loadPrefs)
@@ -512,11 +514,11 @@ export function Sidebar(props: {
           trigger={<Icon name="menu" size={18} />}
           entries={[
             { key: 'new', label: 'New chat', hint: 'Ctrl+N', onSelect: props.onNew },
-            { key: 'projects', label: 'Projects', onSelect: props.onProjects },
+            ...(can.projects ? [{ key: 'projects', label: 'Projects', onSelect: props.onProjects }] : []),
             { key: 'artifacts', label: 'Artifacts', onSelect: props.onArtifacts },
-            { key: 'design', label: 'Design', onSelect: props.onDesign },
+            ...(can.design ? [{ key: 'design', label: 'Design', onSelect: props.onDesign }] : []),
             'divider',
-            { key: 'export', label: 'Export all chats…', hint: 'Markdown + artifacts + projects, as a ZIP', onSelect: props.onExportAll },
+            ...(can.export ? [{ key: 'export', label: 'Export all chats…', hint: 'Markdown + artifacts + projects, as a ZIP', onSelect: props.onExportAll }] : []),
             { key: 'import', label: 'Import an export or backup…', onSelect: props.onImport },
             'divider',
             { key: 'settings', label: 'Settings', hint: 'Ctrl+,', onSelect: props.onSettings },
@@ -549,18 +551,22 @@ export function Sidebar(props: {
         </span>
         New
       </button>
-      <button className={'side-nav' + (props.projectsActive ? ' active' : '')} onClick={props.onProjects}>
-        <Icon name="project" size={16} />
-        Projects
-      </button>
+      {can.projects && (
+        <button className={'side-nav' + (props.projectsActive ? ' active' : '')} onClick={props.onProjects}>
+          <Icon name="project" size={16} />
+          Projects
+        </button>
+      )}
       <button className={'side-nav' + (props.artifactsActive ? ' active' : '')} onClick={props.onArtifacts}>
         <Icon name="shapes" size={16} />
         Artifacts
       </button>
-      <button className={'side-nav' + (props.designActive ? ' active' : '')} onClick={props.onDesign}>
-        <Icon name="penTool" size={16} />
-        Design
-      </button>
+      {can.design && (
+        <button className={'side-nav' + (props.designActive ? ' active' : '')} onClick={props.onDesign}>
+          <Icon name="penTool" size={16} />
+          Design
+        </button>
+      )}
       {props.modItems?.map((m) => (
         <button key={m.key} className="side-nav mod-nav" onClick={m.onClick} title={m.title}>
           <Icon name={m.icon ?? 'sparkle'} size={16} />
@@ -743,7 +749,7 @@ export function Sidebar(props: {
                 : []),
               { key: 'settings', label: 'Settings', onSelect: props.onSettings },
               ...(props.onPalette ? [{ key: 'palette', label: 'Command palette', onSelect: props.onPalette }] : []),
-              { key: 'export', label: 'Export all chats…', onSelect: props.onExportAll },
+              ...(can.export ? [{ key: 'export', label: 'Export all chats…', onSelect: props.onExportAll }] : []),
               // a token from CLAUDE_CODE_OAUTH_TOKEN can't be signed out of here (Settings says how)
               // the browser version: this browser's own sign-in to LocalClaude (not Claude's)
               ...(api.isWeb
@@ -751,7 +757,12 @@ export function Sidebar(props: {
                     'divider',
                     ...(webUser ? [{ section: `${webUser.name} · ${webUser.role}` }] : []),
                     { key: 'webaccount', label: 'Your account and sign-ins…', onSelect: () => location.assign('/account') },
-                    ...(webUser?.role === 'admin' ? [{ key: 'webadmin', label: 'Accounts and invite links…', onSelect: () => location.assign('/admin') }] : []),
+                    ...(webUser?.role === 'admin'
+                      ? [
+                          { key: 'webadmin', label: 'Accounts and invite links…', onSelect: () => location.assign('/admin') },
+                          { key: 'webfeatures', label: 'Who can use which features…', onSelect: () => location.assign('/admin/features') }
+                        ]
+                      : []),
                     ...(webUser?.superAdmin
                       ? [{ key: 'showall', label: 'Show everyone’s chats', hint: 'Super admin: open and do everything in every chat and project. Each use is logged.', checked: !!props.showAllChats, onSelect: () => props.onProfile({ showAllChats: !props.showAllChats }) }]
                       : []),

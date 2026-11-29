@@ -63,6 +63,7 @@ export const ACTIONS: Record<string, { label: string; cat: AuditCategory; bad?: 
   'rules.changed': { label: 'Changed the sign-in rules', cat: 'admin' },
   'signout.others': { label: 'Signed out everyone else', cat: 'admin' },
   'limits.changed': { label: 'Changed usage limits', cat: 'admin' },
+  'features.changed': { label: 'Changed which features someone can use', cat: 'admin' },
   'rates.changed': { label: 'Changed cost rates', cat: 'admin' },
   'server.changed': { label: 'Changed a server setting', cat: 'server' },
   'chat.deleted': { label: 'Deleted a chat', cat: 'chat' },

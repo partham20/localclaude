@@ -110,6 +110,10 @@ export interface PersonalContext {
   settings: Partial<AppSettings>
   /** chats Claude may search and read for them */
   canSee: (chatId: string) => boolean
+  /** what the chat's settings depend on (the features on for whoever sends): a change restarts Claude Code before the next message */
+  accessKey?: string
+  /** connectors are off: leave out the MCP servers from Claude Code's own settings and plugins too */
+  strictMcp?: boolean
 }
 
 export interface SessionDeps {
@@ -134,6 +138,8 @@ class AgentSession {
   private interrupted = false
   private startedWithBypass = false
   private restartAfterTurn = false
+  /** the features the running Claude Code process was started with (browser version) */
+  private startedKey?: string
   /** scope (parent tool id or 'main') -> streaming chat message id */
   private streaming = new Map<string, string>()
   private pending = new Map<string, PendingPermission>()
@@ -328,7 +334,7 @@ class AgentSession {
       settings: { autoMemoryEnabled: false, enableArtifact: false, ...(skillOverrides(s) && !design ? { skillOverrides: skillOverrides(s) } : {}) },
       mcpServers,
       // designs leave out the MCP servers from your Claude Code settings and plugins too
-      strictMcpConfig: design || undefined,
+      strictMcpConfig: design || personal?.strictMcp || undefined,
       extraArgs: s.chromeIntegration && !design ? { chrome: null } : undefined,
       effort: s.effort || undefined,
       resume: this.meta.sdkSessionId,
@@ -347,6 +353,7 @@ class AgentSession {
   /** Start the Claude Code process. `quiet` starts it for a control request (rewind) without showing "Starting…". */
   private ensureStarted(quiet = false): void {
     if (this.q) return
+    this.startedKey = this.deps.personal?.(this.meta.id)?.accessKey
     this.queue = new AsyncQueue<SDKUserMessage>()
     this.streaming.clear()
     if (!quiet) this.setStatus('starting')
@@ -418,6 +425,8 @@ class AgentSession {
 
   // ---------------------------------------------------------------- input
   send(p: SendPayload): void {
+    // an admin changed what this person may use, or someone else sends now: start again with their tools
+    if (this.q && !this.running && this.deps.personal?.(this.meta.id)?.accessKey !== this.startedKey) this.shutdown()
     if (!this.q && this.meta.sdkSessionId && !this.deps.transcriptExists(this.meta.sdkSessionId, this.meta.cwd)) this.recoverMissingTranscript()
     const content: SDKUserMessage['message']['content'] = []
     const images: ImageRef[] = []

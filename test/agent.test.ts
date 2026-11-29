@@ -40,6 +40,8 @@ import { Workspaces } from '../src/main/server/workspaces'
 import { ServerBackups, UpdateCheck, isNewer, metricsText } from '../src/main/server/ops'
 import { markdownHtml } from '../src/main/server/pages'
 import { ChatOwners } from '../src/main/server/owners'
+import { FeaturePolicy, accessKey, emptyWhenOff, featureOfCall, featureOffText, settingsOverlay } from '../src/main/server/features'
+import { FEATURE_KEYS } from '../src/shared/features'
 import { describeAgent } from '../src/main/server/devices'
 import { UsageLog, dayStart, limitFromForm, toCsv, type UsageEvent } from '../src/main/server/usage'
 import { AuditLog, auditCsv, describeCall } from '../src/main/server/audit'
@@ -2293,6 +2295,85 @@ async function serverMode(): Promise<void> {
   console.log('✓ server mode: 2FA codes, passwords, accounts, roles, invite and reset links, devices, approval, timeouts, usage and limits, audit log, passkeys, request limits, private chats and sharing, server backups, update check, metrics, sessions, lockout, undefined over the wire')
 }
 
+function featureAccess(): void {
+  const dir = mkdtempSync(join(tmpdir(), 'lc-features-'))
+  const file = join(dir, 'features.json')
+  const p = new FeaturePolicy(file)
+  // everything on by default; guests start without what they can't use anyway
+  assert.ok(FEATURE_KEYS.every((k) => p.resolve('member', 'u1').features[k]))
+  assert.equal(p.resolve('guest', 'g1').features.projects, false)
+  assert.equal(p.resolve('guest', 'g1').features.voice, true)
+  // role, then person, then device: the closest layer wins
+  p.setRule({ role: 'member' }, { features: { research: false, voice: false } })
+  p.setRule({ userId: 'u1' }, { features: { research: true } })
+  p.setRule({ deviceId: 'd1' }, { features: { voice: true, research: false }, guard: 'block' })
+  assert.equal(p.resolve('member', 'u2').features.research, false, 'role')
+  assert.equal(p.resolve('member', 'u1').features.research, true, 'person over role')
+  assert.equal(p.resolve('member', 'u1', 'd2').features.voice, false, 'other device follows the role')
+  const d1 = p.resolve('member', 'u1', 'd1')
+  assert.equal(d1.features.voice, true, 'device over role')
+  assert.equal(d1.features.research, false, 'device over person')
+  assert.equal(d1.guard, 'block')
+  const ex = p.explain('member', 'u1', 'd1')
+  assert.equal(ex.features.research.from, 'device')
+  assert.equal(ex.features.memory.from, 'built-in')
+  assert.equal(p.explain('member', undefined, undefined, true).features.voice.on, true, 'without the role layer')
+  // saved, and read back (bad values dropped)
+  const again = new FeaturePolicy(file)
+  assert.deepEqual(again.resolve('member', 'u1', 'd1'), d1)
+  writeFileSync(file, JSON.stringify({ users: { u9: { features: { voice: 'no', research: false, nope: true }, guard: 'whatever' } } }))
+  const odd = new FeaturePolicy(file)
+  assert.deepEqual(odd.rule({ userId: 'u9' }), { features: { research: false } })
+  // an empty rule follows the defaults again; forgotten people and devices lose theirs
+  again.setRule({ userId: 'u1' }, {})
+  assert.deepEqual(again.rule({ userId: 'u1' }), {})
+  again.forgetDevice('d1')
+  assert.equal(again.resolve('member', 'u1', 'd1').guard, '')
+  writeFileSync(file, '{not json')
+  assert.ok(new FeaturePolicy(file).resolve('member').features.research, 'a damaged file falls back to defaults')
+
+  // which feature a call needs
+  assert.equal(featureOfCall('chat:send', [{ sessionId: 'c' }]), null)
+  assert.equal(featureOfCall('chat:send', [{ sessionId: 'c' }], true), 'queue', 'sending to a busy chat queues it')
+  assert.equal(featureOfCall('chat:send', [{ sessionId: 'c', research: true }]), 'research')
+  assert.equal(featureOfCall('sessions:create', []), null)
+  assert.equal(featureOfCall('sessions:create', [undefined, 'p1']), 'projects')
+  assert.equal(featureOfCall('sessions:create', [undefined, undefined, { kind: 'web' }]), 'design')
+  assert.equal(featureOfCall('sessions:create', [undefined, undefined, undefined, { temporary: true }]), 'temporaryChat')
+  assert.equal(featureOfCall('sessions:update', ['c', { projectId: 'p' }]), 'projects')
+  assert.equal(featureOfCall('sessions:update', ['c', { title: 'x' }]), null)
+  assert.equal(featureOfCall('projects:list', []), null, 'reads are answered empty instead')
+  assert.equal(featureOfCall('projects:create', [{ name: 'x' }]), 'projects')
+  assert.equal(featureOfCall('chat:setEngine', ['c', 'deepseek']), 'otherEngines')
+  assert.equal(featureOfCall('chat:setEngine', ['c', 'claude']), null)
+  assert.equal(featureOfCall('chat:setMode', ['c', 'bypassPermissions']), 'fullAccess')
+  assert.equal(featureOfCall('chat:setMode', ['c', 'plan']), null)
+  assert.equal(featureOfCall('chat:respond', ['c', 'r', { behavior: 'allow', switchMode: 'auto' }]), 'fullAccess')
+  assert.equal(featureOfCall('settings:set', [{ defaultPermissionMode: 'auto' }]), 'fullAccess')
+  assert.equal(featureOfCall('voice:transcribe', []), 'voice')
+  assert.equal(featureOfCall('schedules:list', []), 'scheduled')
+  assert.equal(featureOfCall('memory:add', [null, 'x']), 'memory')
+  assert.equal(featureOfCall('export:run', [{}]), 'export')
+  assert.match(featureOffText('research', true), /Research mode is turned off on this device/)
+  assert.match(featureOffText('research', false), /for your account/)
+
+  // reads come back empty; tools that are off are off in the chat
+  const off = p.resolve('member', 'u3')
+  off.features.projects = false
+  off.features.memory = false
+  off.features.connectors = false
+  off.features.chrome = false
+  assert.deepEqual(emptyWhenOff('projects:list', off), { value: [] })
+  assert.deepEqual(emptyWhenOff('memory:global', off), { value: [] })
+  assert.equal(emptyWhenOff('sessions:list', off), undefined)
+  const o = settingsOverlay({ ...off, guard: 'ask' })
+  assert.deepEqual(o, { memory: false, chromeIntegration: false, mcpServers: {}, commandGuard: 'ask' })
+  assert.deepEqual(settingsOverlay(p.resolve('admin', 'a')), {})
+  assert.notEqual(accessKey(off), accessKey(p.resolve('admin', 'a')))
+  rmSync(dir, { recursive: true, force: true })
+  console.log('✓ features: on or off per role, person and device, the closest wins; calls checked, reads empty, chat tools follow')
+}
+
 function streamingJson() {
   const full = JSON.stringify({ id: 'shop', type: 'html', n: 3, opts: { a: '}', b: [1, '"'] }, title: 'Tea "Shop"', content: '<h1>Hi</h1>\n<p>Ünïcode ☕ \\ done</p>' })
   // every cut-off point reads without throwing, and what's there so far is right
@@ -2841,6 +2922,7 @@ yourName()
 await extensionsAndConnectors()
 designMode()
 streamingJson()
+featureAccess()
 await remoteControl()
 await serverMode()
 await webPush()
