@@ -29,7 +29,9 @@ import type {
   RewindRequest,
   SendPayload,
   SessionMeta,
-  Engine
+  Engine,
+  NewChatOptions,
+  QueuedMessage
 } from '../shared/types'
 import { agentEnv, resolveClaudeBinary } from './claude'
 import { ARTIFACT_TOOLS, createArtifactServer } from './artifacts'
@@ -42,7 +44,7 @@ import { activeVault } from './obsidian'
 import { query } from './sdk'
 import { importedContext } from './exporter'
 import { PROJECT_KNOWLEDGE_LIMIT_CHARS } from './limits'
-import { transcriptExists } from './transcripts'
+import { removeTranscript, transcriptExists } from './transcripts'
 import { fetchUsage } from './usage'
 import { resolveStyle } from '../shared/styles'
 import { log } from './log'
@@ -153,6 +155,8 @@ class AgentSession {
   /** whether this turn showed anything (assistant text, tools or command output) */
   private turnHadOutput = false
   private titleAttempts = 0
+  /** earlier versions removed by a retry or edit: the next message you send keeps them */
+  private keptEarlier?: ChatMessage[][]
 
   constructor(
     public meta: SessionMeta,
@@ -458,8 +462,10 @@ class AgentSession {
       ts: Date.now(),
       uuid,
       // Unknown for chats that predate rewind support: conversation rewind is then unavailable for this message.
-      forkAt: this.meta.tip ?? (this.meta.sdkSessionId ? undefined : FORK_START)
+      forkAt: this.meta.tip ?? (this.meta.sdkSessionId ? undefined : FORK_START),
+      earlier: this.keptEarlier
     }
+    this.keptEarlier = undefined
     this.emit({ type: 'message-start', sessionId: this.meta.id, message: userMsg })
     if (NEW_TITLES.has(this.meta.title) && p.text.trim()) {
       this.touchMeta({ title: p.text.trim().replace(/\s+/g, ' ').slice(0, 60) })
@@ -675,6 +681,8 @@ class AgentSession {
     if (req.conversation) {
       if (!msg.forkAt) return { ok: false, error: 'This chat started before conversation rewind was available, so only code can be restored.' }
       this.shutdown()
+      // retry and edit keep what they replace, as earlier versions of the next message
+      this.keptEarlier = req.keep ? keepEarlier(this.history.slice(idx)) : undefined
       this.history = this.history.slice(0, idx)
       this.store.saveHistory(this.meta.id, this.history)
       if (msg.forkAt === FORK_START) this.touchMeta({ sdkSessionId: undefined, resumeAt: undefined, tip: undefined })
@@ -1077,6 +1085,23 @@ export interface VaultPrompt {
   notesFolder?: string
 }
 
+/** A temporary chat nobody has written in for this long is deleted (one left open in a closed browser). */
+export const TEMPORARY_IDLE_MS = 12 * 60 * 60_000
+
+/** The most earlier versions a message keeps (the oldest go first). */
+export const MAX_EARLIER = 10
+
+/**
+ * What a retry or edit removes (your message and everything after it), as one earlier version, after
+ * the versions that message already had. A version doesn't carry versions of its own first message.
+ */
+export function keepEarlier(tail: ChatMessage[]): ChatMessage[][] | undefined {
+  if (!tail.length) return undefined
+  const [first, ...rest] = tail
+  const { earlier, ...plain } = first
+  return [...(earlier ?? []), [plain, ...rest]].slice(-MAX_EARLIER)
+}
+
 export function systemAppend(
   personal: string,
   project: Project | undefined,
@@ -1169,13 +1194,38 @@ export class SessionManager {
   private deps: SessionDeps
   /** full-text search over every chat */
   readonly index: ChatIndex
+  private emit: Emit
+  /** messages sent while Claude was still replying: they go one by one as each reply finishes */
+  private waiting = new Map<string, { id: string; payload: SendPayload }[]>()
+  /** chats stopped while messages waited: those messages go back to you instead of being sent */
+  private stopped = new Set<string>()
 
   constructor(
     private store: SecureStore,
-    private emit: Emit,
+    emit: Emit,
     deps: Partial<SessionDeps> = {}
   ) {
+    this.emit = (e) => {
+      emit(e)
+      // a reply finished: send the next waiting message once the chat has saved where it got to
+      if (e.type === 'status' && e.status === 'idle' && this.waiting.get(e.sessionId)?.length) setTimeout(() => this.next(e.sessionId), 0)
+    }
     this.index = new ChatIndex(store, (id) => this.sessions.get(id)?.history)
+    // temporary chats don't outlive the app (or the server) that made them
+    try {
+      for (const m of store.listSessions()) if (m.temporary) this.forgetTemporary(m)
+    } catch {
+      /* store locked: cleaned up next time */
+    }
+    // one left open in a browser that went away: gone after half a day without a message
+    setInterval(() => {
+      try {
+        for (const m of this.store.listSessions())
+          if (m.temporary && !this.isRunning(m.id) && Date.now() - m.updatedAt > TEMPORARY_IDLE_MS) this.delete(m.id)
+      } catch {
+        /* store locked */
+      }
+    }, 60 * 60_000).unref()
     this.deps = { transcriptExists: deps.transcriptExists ?? transcriptExists, titleFor: deps.titleFor, chatIndex: this.index, knowledge: deps.knowledge, personal: deps.personal }
   }
 
@@ -1189,7 +1239,10 @@ export class SessionManager {
     return () => {
       const base = this.store.getSettings()
       const own = this.deps.personal?.(id)?.settings
-      return own ? { ...base, ...own } : base
+      const merged = own ? { ...base, ...own } : base
+      // a temporary chat neither reads nor writes memory, other chats or notes
+      const temporary = (this.sessions.get(id)?.meta ?? this.store.getSession(id))?.temporary
+      return temporary ? { ...merged, memory: false, chatSearch: false, obsidianWrite: false } : merged
     }
   }
 
@@ -1290,8 +1343,11 @@ export class SessionManager {
     this.get(id).setStyle(style)
   }
 
-  create(cwd?: string, projectId?: string, design?: DesignInfo): SessionMeta {
+  create(cwd?: string, projectId?: string, design?: DesignInfo, opts?: NewChatOptions): SessionMeta {
     const st = this.store.getSettings()
+    // a temporary chat stays on its own: no project (its instructions and memory) and no design
+    const temporary = !!opts?.temporary && !design
+    if (temporary) projectId = undefined
     const project = projectId ? this.store.getProject(projectId) : undefined
     const meta: SessionMeta = {
       id: randomUUID(),
@@ -1304,6 +1360,7 @@ export class SessionManager {
       model: design || st.defaultEngine === 'claude' ? st.defaultModel : st.defaultEngine === 'deepseek' ? st.deepseekModel : st.opencodeModel,
       permissionMode: st.defaultPermissionMode,
       titleSource: 'auto',
+      temporary: temporary || undefined,
       createdAt: Date.now(),
       updatedAt: Date.now()
     }
@@ -1318,10 +1375,60 @@ export class SessionManager {
     return this.sessions.get(id)?.running ?? false
   }
   send(p: SendPayload): void {
-    this.get(p.sessionId).send(p)
+    const s = this.get(p.sessionId)
+    const waiting = this.waiting.get(p.sessionId) ?? []
+    // Claude is still replying: the message waits its turn (and keeps its place behind earlier ones)
+    if (s.running || waiting.length) {
+      this.waiting.set(p.sessionId, [...waiting, { id: randomUUID(), payload: p }])
+      this.emitQueue(p.sessionId)
+      return
+    }
+    s.send(p)
+  }
+  /** the messages waiting in a chat */
+  queued(id: string): QueuedMessage[] {
+    return (this.waiting.get(id) ?? []).map(({ id, payload }) => ({ id, text: payload.text, images: payload.attachments.length + (payload.reuseImages?.length ?? 0) }))
+  }
+  /** take a waiting message back out */
+  unqueue(id: string, queuedId: string): void {
+    const waiting = this.waiting.get(id)
+    if (!waiting?.some((w) => w.id === queuedId)) return
+    this.waiting.set(id, waiting.filter((w) => w.id !== queuedId))
+    this.emitQueue(id)
+  }
+  private emitQueue(id: string, returned?: string[]): void {
+    this.emit({ type: 'queue', sessionId: id, items: this.queued(id), returned })
+  }
+  /** The reply finished: send the next waiting message, or give them all back after Stop. */
+  private next(id: string): void {
+    const s = this.sessions.get(id)
+    const waiting = this.waiting.get(id) ?? []
+    if (!s || s.running || !waiting.length) return
+    if (this.stopped.delete(id)) {
+      this.waiting.delete(id)
+      return this.emitQueue(id, waiting.map((w) => w.payload.text).filter((t) => t.trim()))
+    }
+    const [first, ...rest] = waiting
+    this.waiting.set(id, rest)
+    this.emitQueue(id)
+    try {
+      s.send(first.payload)
+    } catch (err) {
+      this.emit({ type: 'error', sessionId: id, text: err instanceof Error ? err.message : String(err) })
+    }
   }
   interrupt(id: string): Promise<void> {
-    return this.get(id).interrupt()
+    const s = this.get(id)
+    if (this.waiting.get(id)?.length) {
+      // Stop: the waiting messages go back to you rather than starting a new reply
+      if (s.running) this.stopped.add(id)
+      else {
+        const texts = this.waiting.get(id)!.map((w) => w.payload.text).filter((t) => t.trim())
+        this.waiting.delete(id)
+        this.emitQueue(id, texts)
+      }
+    }
+    return s.interrupt()
   }
   respond(sessionId: string, requestId: string, d: PermissionDecision & { switchMode?: PermissionModeUI }): void {
     this.get(sessionId).respondPermission(requestId, d)
@@ -1354,15 +1461,26 @@ export class SessionManager {
     const s = this.get(id)
     // The working folder can only change before the first message (the transcript is tied to it).
     if (patch.cwd && s.meta.sdkSessionId) delete patch.cwd
+    // a temporary chat stays out of projects
+    if (s.meta.temporary) delete patch.projectId
     s.meta = { ...s.meta, ...patch, ...(patch.title ? { titleSource: 'user' as const } : {}) }
     this.store.upsertSession(s.meta)
     // Moving a chat in or out of a project changes its instructions: restart Claude Code when idle.
     if ('projectId' in patch) s.restartIfIdle()
     return s.meta
   }
+  /** A temporary chat leaves nothing behind: its messages, and Claude Code's transcript of it. */
+  private forgetTemporary(meta: SessionMeta): void {
+    this.store.deleteSession(meta.id)
+    if (meta.sdkSessionId && !meta.engine) removeTranscript(meta.sdkSessionId, meta.cwd)
+  }
   delete(id: string): void {
+    const meta = this.sessions.get(id)?.meta ?? this.store.getSession(id)
     this.sessions.get(id)?.shutdown()
     this.sessions.delete(id)
+    this.waiting.delete(id)
+    this.stopped.delete(id)
+    if (meta?.temporary) this.forgetTemporary(meta)
     this.store.deleteSession(id)
     this.index.forget(id)
   }

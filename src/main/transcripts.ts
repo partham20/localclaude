@@ -1,7 +1,7 @@
 // Where Claude Code keeps chat transcripts, and whether one still exists.
 // Claude Code deletes transcripts it hasn't touched for `cleanupPeriodDays` (30 by default),
 // even ones LocalClaude still shows, so chats check before resuming.
-import { existsSync, readdirSync } from 'node:fs'
+import { existsSync, readdirSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -41,4 +41,23 @@ export function transcriptIds(base = claudeProjectsDir()): Set<string> {
     }
   }
   return ids
+}
+
+/** Delete a chat's transcript (a temporary chat leaves nothing behind). Only a plain session id is accepted. */
+export function removeTranscript(sessionId: string, cwd: string, base = claudeProjectsDir()): void {
+  if (!/^[0-9a-f-]{36}$/i.test(sessionId)) return
+  const dirs = [projectDirName(cwd)]
+  try {
+    for (const d of readdirSync(base, { withFileTypes: true })) if (d.isDirectory() && d.name !== dirs[0]) dirs.push(d.name)
+  } catch {
+    return
+  }
+  for (const d of dirs) {
+    const file = join(base, d, sessionId + '.jsonl')
+    if (!existsSync(file)) continue
+    rmSync(file, { force: true })
+    // subagent transcripts live in a folder named after the session
+    rmSync(join(base, d, sessionId), { recursive: true, force: true })
+    return
+  }
 }

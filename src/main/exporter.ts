@@ -406,7 +406,7 @@ export function buildFullExport(store: Store, opts: ExportOptions): Built {
   const name = `LocalClaude export ${day(Date.now())}`
   const root = `${name}/`
   const projects = store.listProjects()
-  const loose = store.listSessions().filter((s) => !s.projectId || !projects.some((p) => p.id === s.projectId))
+  const loose = store.listSessions().filter((s) => !s.temporary).filter((s) => !s.projectId || !projects.some((p) => p.id === s.projectId))
   const projectDirs = projects.map((p) => {
     const dir = `${root}projects/${safeFileName(p.name)}/`
     addProject(bundle, store, p, dir, opts)
@@ -457,7 +457,7 @@ export interface Backup {
 /** Everything needed to restore chats, projects and memory (a whole app, one project, or some chats). */
 export function buildBackup(store: Store, scope: { projectId?: string; sessionIds?: string[] }): Backup {
   const projects = scope.sessionIds ? [] : store.listProjects().filter((p) => !scope.projectId || p.id === scope.projectId)
-  const sessions = store.listSessions().filter((s) => (!scope.projectId || s.projectId === scope.projectId) && (!scope.sessionIds || scope.sessionIds.includes(s.id)))
+  const sessions = store.listSessions().filter((s) => !s.temporary && (!scope.projectId || s.projectId === scope.projectId) && (!scope.sessionIds || scope.sessionIds.includes(s.id)))
   return {
     format: 'localclaude-backup',
     version: 1,

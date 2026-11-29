@@ -385,12 +385,15 @@ export function CopyButton({ text, title = 'Copy' }: { text: string; title?: str
 export const UserMessage = memo(function UserMessage({
   message,
   onRewind,
-  onEdit
+  onEdit,
+  version
 }: {
   message: ChatMessage
   onRewind?: (messageId: string) => void
   /** resend this message with new text (the conversation continues from before it) */
   onEdit?: (messageId: string, text: string) => void
+  /** earlier versions kept on retry: which one shows (0 = the first), of how many */
+  version?: { index: number; count: number; onPick: (index: number) => void }
 }) {
   const text = message.parts.map((p) => (p.kind === 'text' ? p.text : '')).join('')
   const [draft, setDraft] = useState<string | null>(null)
@@ -441,7 +444,20 @@ export const UserMessage = memo(function UserMessage({
           )
         )}
         {draft === null && (
-          <div className="msg-actions">
+          <div className={'msg-actions' + (version ? ' has-versions' : '')}>
+            {version && (
+              <span className="versions" aria-label={`Version ${version.index + 1} of ${version.count}`}>
+                <button className="icon-btn" disabled={version.index === 0} onClick={() => version.onPick(version.index - 1)} title="Earlier version">
+                  <Icon name="chevronLeft" size={13} />
+                </button>
+                <span className="small">
+                  {version.index + 1} / {version.count}
+                </span>
+                <button className="icon-btn" disabled={version.index === version.count - 1} onClick={() => version.onPick(version.index + 1)} title="Later version">
+                  <Icon name="chevron" size={13} />
+                </button>
+              </span>
+            )}
             <CopyButton text={text} />
             {canEdit && (
               <button className="icon-btn" title="Edit and resend" onClick={() => setDraft(text)}>

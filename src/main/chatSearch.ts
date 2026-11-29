@@ -77,7 +77,7 @@ export class ChatIndex {
     if (!ts.length) return []
     const hits: (ChatSearchHit & { score: number })[] = []
     for (const meta of this.store.listSessions()) {
-      if (meta.id === opts.excludeId) continue
+      if (meta.id === opts.excludeId || meta.temporary) continue
       if (opts.canSee && !opts.canSee(meta.id)) continue
       if (opts.projectId !== undefined && (meta.projectId ?? null) !== opts.projectId) continue
       const d = this.doc(meta)
@@ -141,7 +141,7 @@ export function createChatsServer(ctx: { index: ChatIndex; store: Store; session
         { id: z.string(), max_chars: z.number().int().min(1000).max(100000).optional() },
         async (args) => {
           const meta = ctx.store.getSession(args.id)
-          if (!meta || meta.id === ctx.sessionId || (ctx.canSee && !ctx.canSee(meta.id))) return { ...ok(`No chat with id ${args.id}.`), isError: true }
+          if (!meta || meta.temporary || meta.id === ctx.sessionId || (ctx.canSee && !ctx.canSee(meta.id))) return { ...ok(`No chat with id ${args.id}.`), isError: true }
           const md = chatMarkdown(meta, ctx.store.loadHistory(meta.id), { tools: 'summary', thinking: false, artifacts: 'none', knowledge: false, backup: false })
           const max = args.max_chars ?? 30000
           return ok(md.length > max ? md.slice(0, max) + `\n\n… (${md.length - max} more characters; ask with a larger max_chars to see more)` : md)

@@ -182,6 +182,14 @@ export interface SessionMeta {
   tip?: string
   /** Pending conversation rewind: resume the transcript only up to this entry */
   resumeAt?: string
+  /** a temporary chat: kept out of the chat list, chat search and memory, and deleted when you leave it */
+  temporary?: boolean
+}
+
+/** Options for a new chat. */
+export interface NewChatOptions {
+  /** not saved: no chat list, no memory, no chat search, deleted when you leave it */
+  temporary?: boolean
 }
 
 /** One hunk of a unified diff, as Claude Code reports it for Edit/Write */
@@ -235,6 +243,16 @@ export interface ChatMessage {
   uuid?: string
   /** user messages: transcript entry this message followed (conversation rewind point) */
   forkAt?: string
+  /** user messages: the earlier versions of this exchange (from this message to the end of the chat
+   *  as it was), kept when you retried or edited it; oldest first */
+  earlier?: ChatMessage[][]
+}
+
+/** A message waiting to be sent when Claude finishes the current reply. */
+export interface QueuedMessage {
+  id: string
+  text: string
+  images: number
 }
 
 export interface SlashCommandInfo {
@@ -269,6 +287,8 @@ export interface RewindRequest {
   messageId: string
   code: boolean
   conversation: boolean
+  /** keep the replies this rewind removes, so the next message shows them as an earlier version */
+  keep?: boolean
 }
 
 export interface TurnStats {
@@ -341,6 +361,8 @@ export type AgentEvent =
   | { type: 'commands'; sessionId: string; commands: SlashCommandInfo[] }
   | { type: 'mcp-status'; sessionId: string; servers: McpStatus[] }
   | { type: 'history-reset'; sessionId: string; history: ChatMessage[] }
+  /** the messages waiting for the current reply to finish; `returned` are given back after Stop */
+  | { type: 'queue'; sessionId: string; items: QueuedMessage[]; returned?: string[] }
   | { type: 'artifact'; sessionId: string; artifact: Artifact }
   | { type: 'project'; project: Project }
   | { type: 'global-memory'; items: MemoryItem[]; /** the chat whose memory tool changed it (browser version: only its owner hears) */ sessionId?: string }

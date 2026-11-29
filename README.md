@@ -11,7 +11,9 @@ Everything runs and is stored **on this machine only**. Chats, settings and MCP 
 | Feature | Notes |
 |---|---|
 | Chat with streaming replies | Markdown, tables, code with copy button, collapsible thinking |
-| Message actions | Copy a message or reply, edit a message and send it again, retry the last reply (you choose whether to undo file changes first) |
+| Message actions | Copy a message or reply, edit a message and send it again, retry the last reply (you choose whether to undo file changes first). The replies a retry or edit replaces are kept: switch between them with **‹ 1 / 2 ›** under your message (new messages continue from the latest) |
+| Type while Claude works | Send your next message while Claude is still replying: it waits above the reply box (with × to take it back) and goes as soon as the reply finishes. **Stop** puts waiting messages back in the box |
+| Temporary chat | In a new, empty chat, the eye button makes it temporary: it doesn't show in your chats, doesn't use or change memory, chat search or Obsidian notes, and is deleted (with Claude Code's transcript of it) when you leave it |
 | Search | The sidebar search covers chat titles and the text inside messages; **Ctrl+F** finds words in the open chat. Claude can also look up and read your earlier chats when you mention them |
 | Images | Images you attach show as thumbnails in the chat, and so do screenshots tools return (computer use, image files Claude reads). Click for full size, copy or save; editing or retrying a message sends its images again |
 | Claude Code-style transcript | `● Update(file)` tool rows with `⎿` summaries, numbered diffs for every edit, Normal/Verbose view (Ctrl+O), animated working status |

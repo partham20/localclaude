@@ -87,6 +87,8 @@ const GUEST_ALLOWED = new Set([
   'search:chats',
   'chat:send',
   'chat:interrupt',
+  'chat:queued',
+  'chat:unqueue',
   'chat:respond',
   'chat:setMode',
   'chat:setModel',
@@ -126,6 +128,8 @@ const CHAT_SCOPED = new Set([
   'sessions:history',
   'sessions:running',
   'chat:interrupt',
+  'chat:queued',
+  'chat:unqueue',
   'chat:respond',
   'chat:setMode',
   'chat:setModel',
@@ -159,6 +163,7 @@ const OWNER_ONLY = new Set(['sessions:delete', 'sessions:update', 'chat:setDirs'
 const READ_ONLY = new Set([
   'sessions:history',
   'sessions:running',
+  'chat:queued',
   'chat:rewindPreview',
   'artifacts:list',
   'artifacts:save',
@@ -252,9 +257,9 @@ export function checkCall(role: Role, ch: string, args: unknown[], scope: Scope)
   return null
 }
 
-/** Guests' arguments, made safe: new chats start in the default folder, outside any project. */
+/** Guests' arguments, made safe: new chats start in the default folder, outside any project (they may be temporary). */
 export function guestArgs(ch: string, args: unknown[]): unknown[] {
-  if (ch === 'sessions:create') return []
+  if (ch === 'sessions:create') return (args[3] as { temporary?: unknown } | undefined)?.temporary ? [undefined, undefined, undefined, { temporary: true }] : []
   return args
 }
 
