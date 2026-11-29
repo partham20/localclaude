@@ -4,8 +4,167 @@ import type { AppSettings, PlanUsage, ResponseStyle } from '../../../shared/type
 import { api } from '../api'
 import { UsageIntro } from './Billing'
 import { Icon } from './Icon'
+import { DEFAULT_GEMINI_MODEL, DEFAULT_GROQ_MODEL, VOICE_MODELS, VOICE_PROVIDERS, voiceProviderFor, type VoiceProvider, type VoiceStatus } from '../../../shared/voice'
+import { useFeatures } from '../web/useFeatures'
 
 type OnChange = (p: Partial<AppSettings>) => Promise<void>
+
+const VOICE_LANGUAGES: [string, string][] = [
+  ['auto', 'Detect it'],
+  ['en', 'English'],
+  ['ta', 'Tamil'],
+  ['hi', 'Hindi'],
+  ['te', 'Telugu'],
+  ['kn', 'Kannada'],
+  ['ml', 'Malayalam'],
+  ['mr', 'Marathi'],
+  ['bn', 'Bengali'],
+  ['es', 'Spanish'],
+  ['fr', 'French'],
+  ['de', 'German'],
+  ['ja', 'Japanese'],
+  ['zh', 'Chinese']
+]
+
+/** Voice typing: which language you speak, who writes it out, and (admin, or the desktop app) the model and the cloud keys. */
+export function VoiceSettings({ settings, onChange, admin }: { settings: AppSettings; onChange: OnChange; admin: boolean }) {
+  const [status, setStatus] = useState<VoiceStatus | null>(null)
+  const can = useFeatures()
+  useEffect(() => {
+    void api.voiceStatus().then(setStatus, () => {})
+    return api.onVoiceStatus(setStatus)
+  }, [settings.voiceModel])
+  const state = !status
+    ? ''
+    : status.state === 'ready'
+      ? 'Downloaded and ready.'
+      : status.state === 'loading'
+        ? `Downloading… ${status.progress !== undefined ? Math.round(status.progress * 100) + '%' : ''}`
+        : status.state === 'error'
+          ? status.error ?? 'Couldn’t load it.'
+          : `Not downloaded yet (${status.size}). It downloads the first time anyone uses the mic.`
+  const where = api.isWeb ? 'the LocalClaude server' : 'this computer'
+  // the services you may pick: Whisper always; a cloud one where it's allowed and has a key
+  const offered = VOICE_PROVIDERS.filter((p) => p.value === 'local' || (p.value === 'gemini' ? can.voiceGemini && status?.keys?.gemini : can.voiceGroq && status?.keys?.groq))
+  const picked = voiceProviderFor(settings.voiceProvider, can)
+  const current = offered.find((p) => p.value === picked) ?? offered[0]
+  return (
+    <div className="field">
+      <label>Voice typing</label>
+      <p className="muted small">
+        The mic button under the reply box writes out what you say, for you to check before sending. Replies have a Read aloud button that uses your
+        device’s own voices.
+      </p>
+      {offered.length > 1 && (
+        <div className="row gap">
+          <span className="small">Written out by</span>
+          <select className="select" value={current.value} onChange={(e) => void onChange({ voiceProvider: e.target.value as VoiceProvider })}>
+            {offered.map((p) => (
+              <option key={p.value} value={p.value}>
+                {p.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+      <span className="muted small">
+        {current.value === 'local'
+          ? `Whisper on ${where} writes it out. The recording never leaves ${where}.`
+          : `${current.hint} If it fails or the free limit is used up, Whisper on ${where} writes it out instead.`}
+      </span>
+      <div className="row gap">
+        <span className="small">I speak</span>
+        <select className="select" value={settings.voiceLanguage || 'auto'} onChange={(e) => void onChange({ voiceLanguage: e.target.value })}>
+          {VOICE_LANGUAGES.map(([v, l]) => (
+            <option key={v} value={v}>
+              {l}
+            </option>
+          ))}
+        </select>
+      </div>
+      {admin && (
+        <div className="row gap">
+          <span className="small">Whisper model</span>
+          <select className="select" value={settings.voiceModel ?? 'base'} onChange={(e) => void onChange({ voiceModel: e.target.value as AppSettings['voiceModel'] })}>
+            {VOICE_MODELS.map((m) => (
+              <option key={m.value} value={m.value}>
+                {m.label} ({m.size})
+              </option>
+            ))}
+          </select>
+          {status && status.state !== 'ready' && status.state !== 'loading' && (
+            <button className="btn small-btn" onClick={() => void api.prepareVoice().then(setStatus)}>
+              Download now
+            </button>
+          )}
+        </div>
+      )}
+      {admin && state && <span className="muted small">{state} Models come from Hugging Face (onnx-community) and are kept in LocalClaude’s data folder.</span>}
+      {admin && (
+        <>
+          <p className="muted small">
+            Cloud speech services (optional). Add a key to let people pick Gemini or Groq, which handle mixed languages well. The key stays on {where} and
+            is never sent to the app. Only recordings from people who pick that service go to it. Turn them on or off for each person or device under
+            Features.
+          </p>
+          <VoiceKey provider="gemini" label="Gemini API key" hint="From Google AI Studio" has={!!status?.keys?.gemini} onStatus={setStatus} />
+          <ModelField label="Gemini model" value={settings.voiceGeminiModel} placeholder={DEFAULT_GEMINI_MODEL} onSave={(v) => onChange({ voiceGeminiModel: v })} />
+          <VoiceKey provider="groq" label="Groq API key" hint="From the Groq console" has={!!status?.keys?.groq} onStatus={setStatus} />
+          <ModelField label="Groq model" value={settings.voiceGroqModel} placeholder={DEFAULT_GROQ_MODEL} onSave={(v) => onChange({ voiceGroqModel: v })} />
+        </>
+      )}
+    </div>
+  )
+}
+
+/** An API key box that saves to the server and never shows the key again. */
+function VoiceKey({ provider, label, hint, has, onStatus }: { provider: 'gemini' | 'groq'; label: string; hint: string; has: boolean; onStatus: (s: VoiceStatus) => void }) {
+  const [key, setKey] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const run = (p: Promise<VoiceStatus>): void =>
+    void p.then(
+      (s) => {
+        onStatus(s)
+        setKey('')
+        setError(null)
+      },
+      (e: unknown) => setError(e instanceof Error ? e.message : String(e))
+    )
+  return (
+    <div className="row gap">
+      <span className="small">{label}</span>
+      <input
+        className="input"
+        type="password"
+        autoComplete="off"
+        placeholder={has ? 'Saved (type a new one to replace it)' : hint}
+        value={key}
+        onChange={(e) => setKey(e.target.value)}
+      />
+      <button className="btn small-btn" disabled={!key.trim()} onClick={() => run(api.saveVoiceKey(provider, key))}>
+        Save
+      </button>
+      {has && (
+        <button className="btn small-btn" onClick={() => run(api.removeVoiceKey(provider))}>
+          Remove
+        </button>
+      )}
+      {error && <span className="small danger-text">{error}</span>}
+    </div>
+  )
+}
+
+/** A model name, saved when you leave the box (empty: the default). */
+function ModelField({ label, value, placeholder, onSave }: { label: string; value?: string; placeholder: string; onSave: (v: string) => Promise<void> }) {
+  const [v, setV] = useState(value ?? '')
+  useEffect(() => setV(value ?? ''), [value])
+  return (
+    <div className="row gap">
+      <span className="small">{label}</span>
+      <input className="input" placeholder={placeholder} value={v} onChange={(e) => setV(e.target.value)} onBlur={() => v.trim() !== (value ?? '') && void onSave(v.trim())} />
+    </div>
+  )
+}
 
 /** Default style for new chats, plus your own styles. */
 export function StylesEditor({ settings, onChange }: { settings: AppSettings; onChange: OnChange }) {

@@ -5,6 +5,8 @@ import type { GuardMode } from './guard'
 
 export type FeatureKey =
   | 'voice'
+  | 'voiceGemini'
+  | 'voiceGroq'
   | 'queue'
   | 'scheduled'
   | 'retryVariants'
@@ -44,6 +46,8 @@ export const FEATURE_GROUPS: { id: FeatureGroup; label: string }[] = [
 /** Every feature, in the order the admin page lists them. */
 export const FEATURES: FeatureInfo[] = [
   { key: 'voice', label: 'Voice typing and read-aloud', hint: 'The mic button in the reply box, and reading replies aloud', group: 'chat' },
+  { key: 'voiceGemini', label: 'Voice typing with Gemini', hint: 'Picking Gemini to write out speech: the recording goes to Google', group: 'chat' },
+  { key: 'voiceGroq', label: 'Voice typing with Groq', hint: 'Picking Groq (Whisper large) to write out speech: the recording goes to Groq', group: 'chat' },
   { key: 'queue', label: 'Type while Claude works', hint: 'Sending the next message before the reply finishes (it waits its turn)', group: 'chat' },
   { key: 'retryVariants', label: 'Keep earlier replies on retry', hint: 'Retry keeps the old reply, with a 1/2 switcher to go back to it', group: 'chat' },
   { key: 'temporaryChat', label: 'Temporary chats', hint: 'Chats that aren’t saved and don’t touch memory', group: 'chat' },

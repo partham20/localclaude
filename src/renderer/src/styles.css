@@ -81,3 +81,10 @@
   .schedule-item { flex-direction: column; }
   .schedule-actions { align-self: flex-end; }
 }
+/* voice typing and read-aloud */
+.icon-btn.mic-btn { gap: 4px; }
+.icon-btn.mic-btn.recording { color: var(--danger, #d33); background: color-mix(in srgb, var(--danger, #d33) 12%, transparent); animation: mic-pulse 1.4s ease-in-out infinite; }
+.icon-btn.mic-btn.transcribing { color: var(--accent); }
+@keyframes mic-pulse { 50% { opacity: 0.6; } }
+.msg-actions .icon-btn.on { color: var(--accent); }
+@media (prefers-reduced-motion: reduce) { .icon-btn.mic-btn.recording { animation: none; } }

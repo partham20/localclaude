@@ -31,6 +31,8 @@ import {
 } from '../shared/types'
 import { SessionManager } from './agent'
 import { Scheduler } from './schedules'
+import { Voice } from './voice'
+import type { VoiceProvider } from '../shared/voice'
 import type { ScheduleInput } from '../shared/schedules'
 import { renderArtifactPage } from './artifacts'
 import { DRAFT_PAGE, withDesignBridge } from './design'
@@ -136,6 +138,15 @@ const scheduler = new Scheduler({
     return meta.id
   },
   onChange: (s) => send('schedules:changed', s.owner ? { id: s.id, owner: s.owner } : { id: s.id })
+})
+// voice typing: Whisper on this computer (the server, in server mode), downloaded on first use, or
+// Gemini or Groq with a key the admin added (the keys stay here and are never sent to the app)
+const voice = new Voice({
+  cacheDir: join(app.getPath('userData'), 'models'),
+  model: () => store.getSettings().voiceModel ?? 'base',
+  onStatus: (s) => send('voice:status', s),
+  keys: (p) => store.getVoiceKey(p),
+  models: () => ({ gemini: store.getSettings().voiceGeminiModel, groq: store.getSettings().voiceGroqModel })
 })
 /** Every IPC handler, so server mode can answer the same calls over HTTP. */
 const handlers = new Map<string, Handler>()
@@ -483,6 +494,26 @@ function registerIpc(): void {
       .sort((a, b) => b.updatedAt - a.updatedAt)
   handle('projects:artifacts', (id: string) => artifactRefs(id))
   handle('artifacts:all', () => artifactRefs())
+  handle('voice:status', () => voice.status())
+  handle('voice:prepare', () => voice.prepare())
+  handle('voice:transcribe', (pcm: string, language?: string, provider?: VoiceProvider) =>
+    voice.transcribe(pcm, language ?? store.getSettings().voiceLanguage, provider ?? store.getSettings().voiceProvider ?? 'local')
+  )
+  // the admin's cloud speech keys: saved here, never read back by the app
+  handle('voice:saveKey', (provider: unknown, raw: unknown) => {
+    if (provider !== 'gemini' && provider !== 'groq') throw new Error('Unknown speech service.')
+    const key = typeof raw === 'string' ? raw.trim() : ''
+    if (!key || key.length > 500 || /\s/.test(key)) throw new Error('That doesn’t look like an API key.')
+    store.setVoiceKey(provider, key)
+    send('voice:status', voice.status())
+    return voice.status()
+  })
+  handle('voice:removeKey', (provider: unknown) => {
+    if (provider !== 'gemini' && provider !== 'groq') throw new Error('Unknown speech service.')
+    store.setVoiceKey(provider, undefined)
+    send('voice:status', voice.status())
+    return voice.status()
+  })
   // A page you can open in your browser (React apps and diagrams load their libraries from the web).
   handle('artifacts:openInBrowser', (sessionId: string, artifactId: string, version?: number) => {
     const a = store.loadArtifacts(sessionId).find((x) => x.id === artifactId)

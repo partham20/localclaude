@@ -16,6 +16,11 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund \
  && npm install --no-save --no-audit --no-fund "electron@$(node -p "require('./package-lock.json').packages['node_modules/electron'].version")" \
  && node node_modules/electron/install.js \
+ # voice typing (Whisper on the CPU): keep only this machine's ONNX Runtime, without its GPU add-ons (~500 MB)
+ && ort=node_modules/onnxruntime-node/bin \
+ && rm -rf $ort/napi-v*/darwin $ort/napi-v*/win32 node_modules/onnxruntime-web \
+ && find $ort/napi-v*/linux -mindepth 1 -maxdepth 1 ! -name "$(node -p process.arch)" -exec rm -rf {} + \
+ && rm -f $ort/napi-v*/linux/*/libonnxruntime_providers_cuda.so $ort/napi-v*/linux/*/libonnxruntime_providers_tensorrt.so \
  && npm cache clean --force
 
 # ---- the image

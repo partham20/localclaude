@@ -31,6 +31,8 @@ import { RewindDialog } from './RewindDialog'
 import { Spark } from './Spark'
 import { ContextRing, McpButton, Working } from './StatusWidgets'
 import { TaskBar, type Todo } from './TaskBar'
+import { useVoiceTyping, voiceSupported } from '../voice'
+import { voiceProviderFor } from '../../../shared/voice'
 
 type Segment = { kind: 'user'; message: ChatMessage } | { kind: 'turn'; key: string; messages: ChatMessage[] }
 
@@ -363,6 +365,17 @@ export function ChatView(props: {
     }
   }
   const [sendError, setSendError] = useState<string | null>(null)
+  // voice typing: what you say lands in the reply box, for you to check before sending
+  const voice = useVoiceTyping((said) => {
+    setText((cur) => (cur.trim() ? cur.replace(/\s*$/, ' ') + said : said))
+    taRef.current?.focus()
+  }, props.settings.voiceLanguage, voiceProviderFor(props.settings.voiceProvider, can))
+  useEffect(() => {
+    if (voice.error) {
+      setSendError(voice.error)
+      voice.clearError()
+    }
+  }, [voice.error])
 
   const addPaths = async (paths: string[]): Promise<void> => {
     const imgs = await api.readImages(paths)
@@ -1028,6 +1041,19 @@ export function ChatView(props: {
               >
                 <Icon name="plus" size={18} />
               </button>
+              {can.voice && voiceSupported() && (
+                <button
+                  className={'icon-btn mic-btn' + (voice.state !== 'idle' ? ' on ' + voice.state : '')}
+                  title={voice.state === 'recording' ? 'Stop and write it out' : voice.state === 'transcribing' ? 'Writing out what you said…' : 'Voice typing: talk, then click again'}
+                  aria-pressed={voice.state === 'recording'}
+                  disabled={voice.state === 'transcribing'}
+                  onClick={() => (voice.state === 'recording' ? voice.stop() : void voice.start())}
+                >
+                  <Icon name={voice.state === 'recording' ? 'stop' : 'mic'} size={17} />
+                  {voice.state === 'recording' && <span className="small">{Math.floor(voice.seconds / 60)}:{String(voice.seconds % 60).padStart(2, '0')}</span>}
+                  {voice.state === 'transcribing' && <span className="small">Writing…</span>}
+                </button>
+              )}
               {can.research && !design && (
                 <button
                   className={'icon-btn research-btn' + (researchOn ? ' on' : '')}

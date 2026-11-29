@@ -10,10 +10,19 @@ files:
   - '!**/*.map'
   # Only the glibc binary is needed on normal Linux desktops
   - '!node_modules/@anthropic-ai/claude-agent-sdk-linux-*-musl/**'
+  # voice typing (Whisper): only this platform's ONNX Runtime, and not its GPU (CUDA/TensorRT) add-ons
+  - '!node_modules/onnxruntime-node/bin/napi-v*/linux/*/libonnxruntime_providers_{cuda,tensorrt}.so'
+  - '!node_modules/onnxruntime-web/**'
 # The native Claude Code binary must live outside the asar archive to be executable.
 asarUnpack:
   - node_modules/@anthropic-ai/claude-agent-sdk-*/**
+  # native libraries for voice typing load from disk
+  - node_modules/onnxruntime-node/bin/**
+  - node_modules/@img/**
+  - node_modules/sharp/**
 linux:
+  files:
+    - '!node_modules/onnxruntime-node/bin/napi-v*/{darwin,win32}/**'
   target:
     - AppImage
     - deb
@@ -30,6 +39,8 @@ appImage:
 deb:
   artifactName: ${name}_${version}_${arch}.${ext}
 win:
+  files:
+    - '!node_modules/onnxruntime-node/bin/napi-v*/{darwin,linux}/**'
   target:
     - nsis
     # portable: unzip anywhere and run LocalClaude.exe, nothing installed

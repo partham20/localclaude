@@ -12,7 +12,8 @@ import { MemoryList } from './Memory'
 import { ObsidianPanel } from './ObsidianPanel'
 import { billsConsoleKey } from '../../../shared/billing'
 import { ConsoleKeySettings, OAuthTokenSettings, SignOut } from './Billing'
-import { ShortcutField, StylesEditor, UsagePanel } from './SettingsExtras'
+import { ShortcutField, StylesEditor, UsagePanel, VoiceSettings } from './SettingsExtras'
+import { useFeatures } from '../web/useFeatures'
 import { DeepSeekPanel } from './DeepSeekSettings'
 import { OpenCodePanel } from './OpenCodeSettings'
 import { SafetyPanel } from './SafetyPanel'
@@ -111,6 +112,7 @@ export function SettingsDialog(props: {
 
   const webUser = useWebUser()
   const admin = canManage(webUser)
+  const can = useFeatures()
   const tabs = admin ? TABS : TABS.filter(([k]) => (webUser?.role === 'guest' ? GUEST_TABS : MEMBER_TABS).has(k))
   const tabLabel = TABS.find(([k]) => k === props.tab)?.[1] ?? 'Settings'
   // a section this account can't see (e.g. opened from a link): show the first one it can
@@ -308,6 +310,7 @@ export function SettingsDialog(props: {
                 />
               </div>
               <StylesEditor settings={s} onChange={props.onChange} />
+              {can.voice && <VoiceSettings settings={s} onChange={props.onChange} admin={admin} />}
               {api.isWeb ? (
                 <DeviceSettings />
               ) : (
