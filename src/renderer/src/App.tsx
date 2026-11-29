@@ -12,10 +12,12 @@ import type {
   ContextUsage,
   DesignInfo,
   InitInfo,
+  NewChatOptions,
   LockStatus,
   McpStatus,
   PermissionRequest,
   Project,
+  QueuedMessage,
   RateLimitInfo,
   RemoteState,
   SessionMeta,
@@ -49,6 +51,8 @@ export interface SessionRuntime {
   mcp?: McpStatus[]
   /** when the current turn started (for the working timer) */
   turnStartedAt?: number
+  /** messages waiting for the current reply to finish */
+  queue?: QueuedMessage[]
 }
 
 const NARROW = '(max-width: 900px)'
@@ -225,8 +229,10 @@ export default function App() {
     setSessions(list)
     setProjects(projs)
     setGlobalMemory(memory)
-    if (list.length) setActiveId((cur) => cur ?? list[0].id)
-    if (list.length && nav.current.i < 0) nav.current = { stack: [list[0].id], i: 0 }
+    // temporary chats left open somewhere else don't come back here
+    const first = list.find((x) => !x.temporary)
+    if (first) setActiveId((cur) => cur ?? first.id)
+    if (first && nav.current.i < 0) nav.current = { stack: [first.id], i: 0 }
     void refreshAuth()
     void api.listMods().then(setMods)
   }, [refreshAuth])
@@ -266,6 +272,11 @@ export default function App() {
           return
         case 'commands':
           setRuntime((r) => ({ ...r, [e.sessionId]: { ...(r[e.sessionId] ?? { status: 'idle' }), commands: e.commands } }))
+          return
+        case 'queue':
+          setRuntime((r) => ({ ...r, [e.sessionId]: { ...(r[e.sessionId] ?? { status: 'idle' }), queue: e.items } }))
+          // after Stop, the messages that were waiting go back to the box you type in
+          if (e.returned?.length) window.dispatchEvent(new CustomEvent('lc:queue-returned', { detail: { sessionId: e.sessionId, texts: e.returned } }))
           return
         case 'mcp-status':
           setRuntime((r) => ({ ...r, [e.sessionId]: { ...(r[e.sessionId] ?? { status: 'idle' }), mcp: e.servers } }))
@@ -325,10 +336,11 @@ export default function App() {
   useEffect(() => {
     if (!activeId || loaded.current.has(activeId)) return
     loaded.current.add(activeId)
-    void Promise.all([api.history(activeId), api.isRunning(activeId), api.listArtifacts(activeId)]).then(([h, running, arts]) => {
+    void Promise.all([api.history(activeId), api.isRunning(activeId), api.listArtifacts(activeId), api.queued(activeId).catch(() => [])]).then(([h, running, arts, queue]) => {
       setHistories((cur) => ({ ...cur, [activeId]: cur[activeId] ?? h }))
       setArtifacts((cur) => ({ ...cur, [activeId]: cur[activeId] ?? arts }))
       if (running) setRuntime((r) => ({ ...r, [activeId]: { ...r[activeId], status: 'running' } }))
+      if (queue.length) setRuntime((r) => ({ ...r, [activeId]: { ...(r[activeId] ?? { status: 'idle' }), queue } }))
     })
   }, [activeId])
 
@@ -344,8 +356,41 @@ export default function App() {
     [openChat]
   )
   const newChat = useCallback(
-    async (cwd?: string, projectId?: string, design?: DesignInfo) => adoptChat(await api.createSession(cwd, projectId, design)),
+    async (cwd?: string, projectId?: string, design?: DesignInfo, opts?: NewChatOptions) => adoptChat(await api.createSession(cwd, projectId, design, opts)),
     [adoptChat]
+  )
+
+  // chats in lists: temporary ones never show there
+  const listedSessions = useMemo(() => sessions.filter((x) => !x.temporary), [sessions])
+
+  // A temporary chat is deleted as soon as you leave it (and the app deletes any left over when it starts).
+  const lastActive = useRef<string | null>(null)
+  const sessionsRef = useRef<SessionMeta[]>([])
+  sessionsRef.current = sessions
+  useEffect(() => {
+    const prev = lastActive.current
+    lastActive.current = activeId
+    if (!prev || prev === activeId || !sessionsRef.current.find((s) => s.id === prev)?.temporary) return
+    void api.deleteSession(prev).catch(() => undefined)
+    loaded.current.delete(prev)
+    setSessions((list) => list.filter((s) => s.id !== prev))
+    nav.current.stack = nav.current.stack.filter((x) => x !== prev)
+    nav.current.i = Math.min(nav.current.i, nav.current.stack.length - 1)
+  }, [activeId])
+  /** Turn an empty chat into a temporary one, or back. */
+  const switchTemporary = useCallback(
+    async (from: SessionMeta, on: boolean) => {
+      if (histories[from.id]?.length) return
+      const next = await newChat(from.cwd, on ? undefined : from.projectId, undefined, on ? { temporary: true } : undefined)
+      // the empty chat it replaces isn't needed (a temporary one goes when you leave it)
+      if (!from.temporary) {
+        void api.deleteSession(from.id).catch(() => undefined)
+        setSessions((list) => list.filter((s) => s.id !== from.id))
+        nav.current.stack = nav.current.stack.filter((x) => x !== from.id)
+        nav.current.i = nav.current.stack.indexOf(next.id)
+      }
+    },
+    [histories, newChat]
   )
 
   /** Build a design in code: a new chat in your project's folder, which reads the design's file. */
@@ -774,7 +819,7 @@ export default function App() {
         open={sidebar.open}
         overlay={sidebar.narrow}
         onCollapse={sidebar.toggle}
-        sessions={sessions}
+        sessions={listedSessions}
         projects={projects}
         activeId={page.kind === 'chat' ? activeId : null}
         activeProjectId={page.kind === 'project' ? page.id : null}
@@ -884,7 +929,7 @@ export default function App() {
         ) : page.kind === 'designs' ? (
           <DesignsView
             headerLeft={headerLeft}
-            sessions={sessions}
+            sessions={listedSessions}
             onOpen={openChat}
             onCreate={async (d) => {
               const meta = await newChat(d.cwd, undefined, d.design)
@@ -900,7 +945,7 @@ export default function App() {
         ) : page.kind === 'projects' ? (
           <ProjectsView
             projects={projects}
-            sessions={sessions}
+            sessions={listedSessions}
             headerLeft={headerLeft}
             onOpen={(id) => setPage({ kind: 'project', id })}
             onCreated={(p) => {
@@ -916,7 +961,7 @@ export default function App() {
           <ProjectView
             key={page.id}
             project={projects.find((p) => p.id === page.id)!}
-            sessions={sessions}
+            sessions={listedSessions}
             headerLeft={headerLeft}
             defaultCwd={settings.defaultCwd}
             memoryEnabled={settings.memory}
@@ -967,6 +1012,7 @@ export default function App() {
               if (active.design) setPage({ kind: 'designs' })
             }}
             onExport={() => setExportReq({ scope: 'chat', sessionId: active.id })}
+            onTemporary={(on) => void switchTemporary(active, on)}
             findRequest={findRequest}
             onFindHandled={() => setFindRequest(null)}
             onOpenDesigns={() => setPage({ kind: 'designs' })}
@@ -1018,7 +1064,7 @@ export default function App() {
           sessionId={exportReq.sessionId}
           sessionIds={exportReq.sessionIds}
           projectId={exportReq.projectId}
-          sessions={sessions}
+          sessions={listedSessions}
           projects={projects}
           onClose={() => setExportReq(null)}
         />

@@ -17,6 +17,7 @@ import type { PendingFrame } from './DesignCanvas'
 import { DesignCanvas, RemoteDialog } from '../lazy'
 import { streamingFields } from '../../../shared/partialJson'
 import { useFeatures } from '../web/useFeatures'
+import { viewVersions } from '../../../shared/versions'
 import { changedFiles, FilesPanel } from './FilesPanel'
 import { FindBar } from './FindBar'
 import { SessionBillingTag } from './Billing'
@@ -117,6 +118,8 @@ export function ChatView(props: {
   onPin: (pinned: boolean) => void
   onDelete: () => void
   onExport: () => void
+  /** start this (empty) chat over as a temporary chat, or as a normal one */
+  onTemporary: (on: boolean) => void
   /** open the find bar (Ctrl+F, or from a search result) */
   findRequest?: { query: string; n: number } | null
   /** the find request was picked up (so it doesn't reopen in the next chat) */
@@ -189,9 +192,11 @@ export function ChatView(props: {
         code = pick === 'undo'
       }
     }
-    const r = await api.rewind(meta.id, { messageId, code, conversation: true })
+    // the replies this replaces stay as earlier versions (1 / 2) when that's on
+    const r = await api.rewind(meta.id, { messageId, code, conversation: true, keep: can.retryVariants })
     if (!r.ok) return setNotice(r.error ?? 'Couldn’t go back to that message.')
     stick.current = true
+    setShownVersion({})
     await api.send({ sessionId: meta.id, text: text.trim(), attachments: [], reuseImages: msg.imageRefs })
   }
   // Open the side panel on an artifact as soon as Claude creates or updates it.
@@ -224,6 +229,18 @@ export function ChatView(props: {
   const busy = runtime.status !== 'idle'
   // what an admin lets this person use here (browser version; everything on the desktop)
   const can = useFeatures()
+  const queue = runtime.queue ?? []
+  // type your next message while Claude works: it's sent when the reply finishes (not in designs)
+  const canQueue = can.queue && !design
+  // after Stop, waiting messages come back to the box you type in
+  useEffect(() => {
+    const onReturned = (e: Event): void => {
+      const d = (e as CustomEvent<{ sessionId: string; texts: string[] }>).detail
+      if (d.sessionId === meta.id) setText((cur) => [cur, ...d.texts].filter((x) => x.trim()).join('\n\n'))
+    }
+    window.addEventListener('lc:queue-returned', onReturned)
+    return () => window.removeEventListener('lc:queue-returned', onReturned)
+  }, [meta.id])
   const started = !!meta.sdkSessionId || history.length > 0
   const files = useMemo(() => changedFiles(history), [history])
   // the branch and changes of the chat's folder, checked again after each reply and when you come back to the window
@@ -267,11 +284,15 @@ export function ChatView(props: {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' })
   }
 
+  // ---- earlier versions kept on retry: which one you're looking at (the latest unless you pick one)
+  const [shownVersion, setShownVersion] = useState<Record<string, number>>({})
+  const { display, versions, olderShown } = useMemo(() => viewVersions(history, shownVersion), [history, shownVersion])
+
   // ---- subagent messages are shown inside their Agent step
   const { top, byParent } = useMemo(() => {
     const byParent = new Map<string, ChatMessage[]>()
     const top: ChatMessage[] = []
-    for (const m of history) {
+    for (const m of display) {
       if (m.parentToolUseId) {
         const arr = byParent.get(m.parentToolUseId) ?? []
         arr.push(m)
@@ -279,7 +300,7 @@ export function ChatView(props: {
       } else top.push(m)
     }
     return { top, byParent }
-  }, [history])
+  }, [display])
   const childrenOf = (id: string): ChatMessage[] => byParent.get(id) ?? []
 
   // ---- your messages, and Claude's turn after each one
@@ -318,8 +339,12 @@ export function ChatView(props: {
       setRemoteOpen(true)
       return
     }
-    if ((!t && !attachments.length) || busy) return
+    // while Claude works, the message waits its turn (when typing ahead is on)
+    if ((!t && !attachments.length) || (busy && !canQueue)) return
+    // a slash command waits for an idle chat: Claude Code runs it at once
+    if (busy && t.startsWith('/')) return setSendError('Commands run when Claude has finished. Stop it, or send this afterwards.')
     stick.current = true
+    setShownVersion({})
     const sent = attachments
     setText('')
     setAttachments([])
@@ -627,6 +652,23 @@ export function ChatView(props: {
         )}
         <div className="grow" />
         {!design && <div className="title-actions no-drag">
+          {meta.temporary && started ? (
+            <span className="temporary-tag" title="This chat isn’t kept, and is deleted when you leave it">
+              <Icon name="eyeOff" size={14} /> Temporary
+            </span>
+          ) : (
+            !started &&
+            (can.temporaryChat || meta.temporary) &&
+            meta.shared === undefined && (
+              <button
+                className={'icon-btn temporary-btn' + (meta.temporary ? ' on' : '')}
+                onClick={() => props.onTemporary(!meta.temporary)}
+                title={meta.temporary ? 'Temporary chat is on (click for a normal chat)' : 'Temporary chat: not kept, no memory'}
+              >
+                <Icon name="eyeOff" size={18} />
+              </button>
+            )
+          )}
           <button
             className={'icon-btn remote-btn phone-hide' + (remoteOn ? ' on' : '')}
             onClick={() => setRemoteOpen(true)}
@@ -750,18 +792,21 @@ export function ChatView(props: {
                     </div>
                   ))}
                 {segments.map((seg, i) => {
-                  if (seg.kind === 'user')
+                  if (seg.kind === 'user') {
+                    const v = versions.get(seg.message.id)
                     return (
                       <UserMessage
                         key={seg.message.id}
                         message={seg.message}
-                        onRewind={busy ? undefined : (id) => setRewind({ messageId: id })}
-                        onEdit={busy ? undefined : (id, text) => void branchFrom(id, text)}
+                        onRewind={busy || olderShown ? undefined : (id) => setRewind({ messageId: id })}
+                        onEdit={busy || olderShown ? undefined : (id, text) => void branchFrom(id, text)}
+                        version={v && { index: v.index, count: v.count, onPick: (n) => setShownVersion((cur) => ({ ...cur, [v.live]: n })) }}
                       />
                     )
+                  }
                   const isLast = i === segments.length - 1
                   const prev = segments[i - 1]
-                  const retryFrom = isLast && !busy && prev?.kind === 'user' && prev.message.forkAt ? prev.message : undefined
+                  const retryFrom = isLast && !busy && !olderShown && prev?.kind === 'user' && prev.message.forkAt ? prev.message : undefined
                   return (
                     <Turn
                       key={seg.key}
@@ -811,6 +856,34 @@ export function ChatView(props: {
               </div>
             )}
             {liveTodos && <TaskBar todos={liveTodos} />}
+            {olderShown && (
+              <div className="version-note" role="note">
+                <span>You’re looking at an earlier reply. New messages continue from the latest one.</span>
+                <button className="link-btn" onClick={() => setShownVersion({})}>
+                  Show latest
+                </button>
+              </div>
+            )}
+            {meta.temporary && !top.length && (
+              <div className="temporary-note" role="note">
+                <Icon name="eyeOff" size={15} /> Temporary chat: it isn’t kept in your chats, doesn’t use or change memory, and is deleted when you leave it.
+              </div>
+            )}
+            {queue.length > 0 && (
+              <div className="queued" aria-label="Messages waiting">
+                {queue.map((q) => (
+                  <div key={q.id} className="queued-item">
+                    <Icon name="enter" size={13} className="muted" />
+                    <span className="queued-text">{q.text.trim() || (q.images ? `${q.images} image${q.images === 1 ? '' : 's'}` : '')}</span>
+                    {q.images > 0 && q.text.trim() && <span className="muted small">+{q.images} image{q.images === 1 ? '' : 's'}</span>}
+                    <span className="muted small">sends next</span>
+                    <button className="icon-btn" title="Don’t send this" onClick={() => void api.unqueue(meta.id, q.id)}>
+                      <Icon name="x" size={13} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
 
             {meta.shared?.level === 'view' ? (
               <div className="readonly-note" role="note">
@@ -859,7 +932,7 @@ export function ChatView(props: {
                   ref={taRef}
                   className="composer-input"
                   placeholder={
-                    busy ? 'Claude is working… (Esc to stop)' : design ? (top.length ? 'Describe a change' : designKind(design.kind).placeholder) : top.length ? 'Reply' : 'How can I help you today?'
+                    busy ? (canQueue ? 'Claude is working… type your next message (Esc to stop)' : 'Claude is working… (Esc to stop)') : design ? (top.length ? 'Describe a change' : designKind(design.kind).placeholder) : top.length ? 'Reply' : 'How can I help you today?'
                   }
                   value={text}
                   rows={1}
@@ -924,6 +997,11 @@ export function ChatView(props: {
                     }
                   }}
                 />
+                {busy && canQueue && (text.trim() || attachments.length > 0) && (
+                  <button className="send queue" onClick={() => void send()} title="Send when Claude finishes (Enter)">
+                    <Icon name="enter" size={18} />
+                  </button>
+                )}
                 {busy ? (
                   <button className="send stop" onClick={() => void api.interrupt(meta.id)} title="Stop (Esc)">
                     <Icon name="stop" size={14} />
@@ -1099,3 +1177,4 @@ export function ChatView(props: {
     </div>
   )
 }
+

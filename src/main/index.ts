@@ -26,7 +26,8 @@ import {
   type SessionMeta,
   type VaultStatus,
   type DesignExportResult,
-  type DesignInfo
+  type DesignInfo,
+  type NewChatOptions
 } from '../shared/types'
 import { SessionManager } from './agent'
 import { renderArtifactPage } from './artifacts'
@@ -423,7 +424,7 @@ function registerIpc(): void {
 
   // ---- sessions
   handle('sessions:list', () => store.listSessions())
-  handle('sessions:create', (cwd?: string, projectId?: string, design?: DesignInfo) => manager.create(cwd, projectId, design))
+  handle('sessions:create', (cwd?: string, projectId?: string, design?: DesignInfo, opts?: NewChatOptions) => manager.create(cwd, projectId, design, opts))
   handle('sessions:delete', (id: string) => manager.delete(id))
   handle('sessions:update', (id: string, patch: Partial<Pick<SessionMeta, 'title' | 'cwd' | 'pinned' | 'projectId'>>) => manager.updateMeta(id, patch))
 
@@ -771,6 +772,8 @@ function registerIpc(): void {
   // ---- chat
   handle('chat:send', (p: SendPayload) => manager.send(p))
   handle('chat:interrupt', (id: string) => manager.interrupt(id))
+  handle('chat:queued', (id: string) => manager.queued(id))
+  handle('chat:unqueue', (id: string, queuedId: string) => manager.unqueue(id, queuedId))
   handle('chat:respond', (sessionId: string, requestId: string, d: PermissionDecision & { switchMode?: PermissionModeUI }) =>
     manager.respond(sessionId, requestId, d)
   )

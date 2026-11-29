@@ -26,7 +26,7 @@ import { adminFeaturesPage, type FeatureFormView, sharePage, sharedChatPage, typ
 import { ServerBackups, UpdateCheck, RELEASES_URL, folderSize, metricsText, type Metric } from './ops'
 import { chatIdOf, checkCall, filterResult, GUEST_QUIET, guestArgs, isAdminOnly, isUnattendedMode, maySee, ROLES, type Role, type Scope } from './roles'
 import { Workspaces, type ChatAccess, type ShareLevel } from './workspaces'
-import { accessKey, emptyWhenOff, FeaturePolicy, featureOfCall, featureOffText, isUnattended, settingsOverlay, type FeatureRule } from './features'
+import { accessKey, emptyWhenOff, FeaturePolicy, featureArgs, featureOfCall, featureOffText, isUnattended, settingsOverlay, type FeatureRule } from './features'
 import { FEATURE_KEYS, type FeatureAccess, type FeatureKey, type GuardOverride } from '../../shared/features'
 import { addMemory, editMemory, removeMemory, setMemory } from '../memory'
 import type { PersonalContext } from '../agent'
@@ -1971,6 +1971,7 @@ export class WebServer {
       this.record('call.refused', { req, user, deviceId, detail: `${ch}: ${why}`, dedupe: `feature|${user.id}|${need}` })
       return json(res, 200, { ok: false, error: why })
     }
+    args = featureArgs(ch, args, access)
     // what each person keeps for themselves is answered here, before the role rules for the server's own
     const own = await this.personalCall(user, ch, args).catch((e: Error) => ({ error: e.message }))
     if (own) {
@@ -2032,7 +2033,10 @@ export class WebServer {
   private async chatRunning(id: unknown): Promise<boolean> {
     if (typeof id !== 'string') return false
     try {
-      return !!(await this.o.handlers.get('sessions:running')?.(id))
+      if (await this.o.handlers.get('sessions:running')?.(id)) return true
+      // messages already waiting: this one waits too
+      const waiting = (await this.o.handlers.get('chat:queued')?.(id)) as unknown[] | undefined
+      return !!waiting?.length
     } catch {
       return false
     }

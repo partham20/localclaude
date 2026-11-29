@@ -2,6 +2,8 @@
 // Electron window (preload, IPC) and in a browser (the self-hosted server mode).
 import type {
   WebSessionInfo,
+  NewChatOptions,
+  QueuedMessage,
   AgentEvent,
   AppSettings,
   Attachment,
@@ -99,7 +101,7 @@ export function makeApi(t: ApiTransport) {
     setSettings: (patch: Partial<AppSettings>) => inv<AppSettings>('settings:set', patch),
 
     listSessions: () => inv<SessionMeta[]>('sessions:list'),
-    createSession: (cwd?: string, projectId?: string, design?: DesignInfo) => inv<SessionMeta>('sessions:create', cwd, projectId, design),
+    createSession: (cwd?: string, projectId?: string, design?: DesignInfo, opts?: NewChatOptions) => inv<SessionMeta>('sessions:create', cwd, projectId, design, opts),
     deleteSession: (id: string) => inv<void>('sessions:delete', id),
     updateSession: (id: string, patch: Partial<Pick<SessionMeta, 'title' | 'cwd' | 'pinned' | 'projectId'>>) => inv<SessionMeta>('sessions:update', id, patch),
     history: (id: string) => inv<ChatMessage[]>('sessions:history', id),
@@ -107,6 +109,9 @@ export function makeApi(t: ApiTransport) {
 
     send: (p: SendPayload) => inv<void>('chat:send', p),
     interrupt: (id: string) => inv<void>('chat:interrupt', id),
+    /** messages waiting for the current reply to finish */
+    queued: (id: string) => inv<QueuedMessage[]>('chat:queued', id),
+    unqueue: (id: string, queuedId: string) => inv<void>('chat:unqueue', id, queuedId),
     respond: (sessionId: string, requestId: string, d: PermissionDecision & { switchMode?: PermissionModeUI }) =>
       inv<void>('chat:respond', sessionId, requestId, d),
     setMode: (id: string, mode: PermissionModeUI) => inv<void>('chat:setMode', id, mode),

@@ -167,8 +167,7 @@ const BY_CHANNEL: Record<string, FeatureKey> = {
 /** Prefixes of calls that belong to a feature (any call that starts with them). */
 const BY_PREFIX: [string, FeatureKey][] = [
   ['voice:', 'voice'],
-  ['schedules:', 'scheduled'],
-  ['variants:', 'retryVariants']
+  ['schedules:', 'scheduled']
 ]
 
 /** Project calls that only read: answered with nothing when projects are off, instead of refused. */
@@ -213,6 +212,18 @@ export function featureOfCall(ch: string, args: unknown[], running = false): Fea
     }
   }
   return null
+}
+
+/**
+ * Arguments made to fit what someone may use, for calls that still work without the feature:
+ * a retry or edit with "keep earlier replies" off simply doesn't keep them.
+ */
+export function featureArgs(ch: string, args: unknown[], access: FeatureAccess): unknown[] {
+  if (ch === 'chat:rewind' && !access.features.retryVariants) {
+    const req = args[1] as { keep?: unknown } | undefined
+    if (req && typeof req === 'object' && req.keep) return [args[0], { ...req, keep: false }, ...args.slice(2)]
+  }
+  return args
 }
 
 /** The message when a call needs a feature that's off. */

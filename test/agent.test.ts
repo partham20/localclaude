@@ -2,7 +2,9 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { AVATAR_MAX_LENGTH, isAvatarImage } from '../src/shared/avatar'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import { PROJECT_KNOWLEDGE_LIMIT, SessionManager, systemAppend } from '../src/main/agent'
+import { MAX_EARLIER, PROJECT_KNOWLEDGE_LIMIT, SessionManager, keepEarlier, systemAppend } from '../src/main/agent'
+import { viewVersions } from '../src/shared/versions'
+import { removeTranscript } from '../src/main/transcripts'
 import { ARTIFACT_TOOLS, createArtifactServer, renderArtifactPage } from '../src/main/artifacts'
 import { designPrompt, withDesignBridge } from '../src/main/design'
 import { streamingFields } from '../src/shared/partialJson'
@@ -40,7 +42,7 @@ import { Workspaces } from '../src/main/server/workspaces'
 import { ServerBackups, UpdateCheck, isNewer, metricsText } from '../src/main/server/ops'
 import { markdownHtml } from '../src/main/server/pages'
 import { ChatOwners } from '../src/main/server/owners'
-import { FeaturePolicy, accessKey, emptyWhenOff, featureOfCall, featureOffText, settingsOverlay } from '../src/main/server/features'
+import { FeaturePolicy, accessKey, emptyWhenOff, featureArgs, featureOfCall, featureOffText, settingsOverlay } from '../src/main/server/features'
 import { FEATURE_KEYS } from '../src/shared/features'
 import { describeAgent } from '../src/main/server/devices'
 import { UsageLog, dayStart, limitFromForm, toCsv, type UsageEvent } from '../src/main/server/usage'
@@ -710,6 +712,8 @@ async function imagesInChats() {
   assert.equal(user.images, 1); assert.deepEqual(user.imageRefs.map((r: any) => [r.mediaType, r.width, r.height]), [['image/png', 64, 32]])
   assert.deepEqual(sent[0].message.content.map((c: any) => c.type), ['image', 'text'])
   assert.ok(savedImages.get(`${meta.id}/${user.imageRefs[0].id}`)?.equals(pic), 'saved with the chat')
+  // (the reply ends first: a message sent while Claude replies waits its turn)
+  s.handle({ type: 'result', subtype: 'success', is_error: false, result: 'ok', total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 }, duration_ms: 1, num_turns: 1 })
   mgr.send({ sessionId: meta.id, text: 'and this', attachments: [{ kind: 'image', mediaType: 'image/png', base64: Buffer.from('nope').toString('base64'), name: 'y.png' }] })
   assert.equal(s.history.at(-1).imageRefs, undefined, 'not an image: not kept'); assert.equal(sent[1].message.content.length, 1, 'and not sent')
   s.handle({ type: 'assistant', parent_tool_use_id: null, message: { id: 'shot-msg', content: [{ type: 'tool_use', id: 'shot1', name: COMPUTER_TOOL, input: { action: 'screenshot' } }] } })
@@ -720,6 +724,7 @@ async function imagesInChats() {
   // a replayed result (or a second final message) doesn't drop the images
   s.handle({ type: 'assistant', parent_tool_use_id: null, message: { id: 'shot-msg', content: [{ type: 'tool_use', id: 'shot1', name: COMPUTER_TOOL, input: { action: 'screenshot' } }] } })
   assert.equal(s.history.find((m: any) => m.id === 'a-shot-msg').parts[0].images.length, 1)
+  s.handle({ type: 'result', subtype: 'success', is_error: false, result: 'ok', total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 }, duration_ms: 1, num_turns: 1 })
   mgr.send({ sessionId: meta.id, text: 'look again', attachments: [], reuseImages: user.imageRefs })
   assert.equal(sent.at(-1).message.content[0].source.data, pic.toString('base64')); assert.deepEqual(s.history.at(-1).imageRefs, user.imageRefs)
   assert.equal(referencedImages(s.history).length, 3)
@@ -2923,6 +2928,7 @@ await extensionsAndConnectors()
 designMode()
 streamingJson()
 featureAccess()
+await chatExtras()
 await remoteControl()
 await serverMode()
 await webPush()
@@ -2930,3 +2936,124 @@ await webPush()
 if (process.env.LOCALCLAUDE_E2E) await realSpawn()
 else console.log('(skipping live test; set LOCALCLAUDE_E2E=1 to run it)')
 process.exit(0)
+
+/** Typing while Claude works, temporary chats, and earlier replies kept on retry. */
+async function chatExtras(): Promise<void> {
+  const tick = () => new Promise((r) => setTimeout(r, 5))
+  const result = { type: 'result', subtype: 'success', is_error: false, result: 'ok', total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 }, duration_ms: 1, num_turns: 1 }
+  const meta = mgr.create(process.cwd())
+  const sid = meta.id
+  const s: any = (mgr as any).get(sid)
+  const sent: any[] = []
+  let interrupted = 0
+  s.ensureStarted = () => { s.queue ??= { push: (m: any) => sent.push(m), close() {} } }
+  s.interrupt = async () => { interrupted++ }
+  const queueEvents = () => events.filter((e): e is Extract<AgentEvent, { type: 'queue' }> => e.type === 'queue' && e.sessionId === sid)
+
+  // typing ahead: the second message waits, and goes when the reply finishes
+  mgr.send({ sessionId: sid, text: 'first', attachments: [] })
+  assert.equal(sent.length, 1); assert.equal(mgr.isRunning(sid), true)
+  mgr.send({ sessionId: sid, text: 'second', attachments: [] })
+  mgr.send({ sessionId: sid, text: 'third', attachments: [] })
+  assert.equal(sent.length, 1, 'nothing more goes to Claude while it replies')
+  assert.deepEqual(mgr.queued(sid).map((q) => q.text), ['second', 'third'])
+  assert.equal(queueEvents().pop()!.items.length, 2)
+  s.handle(result)
+  await tick()
+  assert.equal(sent.length, 2); assert.equal(sent[1].message.content.at(-1).text, 'second')
+  assert.deepEqual(mgr.queued(sid).map((q) => q.text), ['third'])
+  // taking one back out
+  mgr.unqueue(sid, mgr.queued(sid)[0].id)
+  assert.deepEqual(mgr.queued(sid), [])
+  s.handle(result)
+  await tick()
+  assert.equal(sent.length, 2, 'a removed message is not sent'); assert.equal(mgr.isRunning(sid), false)
+  // Stop: what was waiting comes back instead of starting a new reply
+  mgr.send({ sessionId: sid, text: 'go', attachments: [] })
+  mgr.send({ sessionId: sid, text: 'then this', attachments: [] })
+  await mgr.interrupt(sid)
+  assert.equal(interrupted, 1)
+  s.handle(result)
+  await tick()
+  assert.equal(sent.length, 3, 'nothing sent after Stop')
+  assert.deepEqual(queueEvents().pop()!.returned, ['then this'])
+  assert.deepEqual(mgr.queued(sid), [])
+  console.log('✓ typing ahead: messages wait, go one by one, can be taken back, and come back after Stop')
+
+  // earlier replies kept on retry
+  const before = s.history.length
+  const firstUser = s.history.find((m: ChatMessage) => m.role === 'user')
+  s.history = [...s.history, { id: 'a-x', role: 'assistant', parts: [{ kind: 'text', text: 'first answer' }], ts: 1 }]
+  const r = await s.rewind({ messageId: firstUser.id, code: false, conversation: true, keep: true })
+  assert.equal(r.ok, true)
+  assert.equal(s.history.length, 0)
+  mgr.send({ sessionId: sid, text: 'first', attachments: [] })
+  const retried = s.history[0] as ChatMessage
+  assert.equal(retried.earlier?.length, 1)
+  assert.equal(retried.earlier![0].length, before + 1, 'the whole earlier version is kept')
+  assert.equal(retried.earlier![0][0].id, firstUser.id)
+  assert.equal(retried.earlier![0][0].earlier, undefined)
+  s.handle(result)
+  await tick()
+  // without keep, nothing is kept
+  await s.rewind({ messageId: retried.id, code: false, conversation: true })
+  mgr.send({ sessionId: sid, text: 'again', attachments: [] })
+  assert.equal(s.history[0].earlier, undefined)
+  s.handle(result)
+  await tick()
+  // versions pile up, oldest first, up to a limit
+  const u = (id: string, earlier?: ChatMessage[][]): ChatMessage => ({ id, role: 'user', parts: [{ kind: 'text', text: id }], ts: 1, earlier })
+  const a = (id: string): ChatMessage => ({ id, role: 'assistant', parts: [{ kind: 'text', text: id }], ts: 1 })
+  const kept = keepEarlier([u('u2', [[u('u1'), a('a1')]]), a('a2')])!
+  assert.deepEqual(kept.map((v) => v[0].id), ['u1', 'u2'])
+  assert.equal(kept[1][0].earlier, undefined)
+  assert.equal(keepEarlier([]), undefined)
+  const many = keepEarlier([u('un', Array.from({ length: MAX_EARLIER + 3 }, (_, i) => [u('v' + i)]))])!
+  assert.equal(many.length, MAX_EARLIER)
+  assert.equal(many.at(-1)![0].id, 'un')
+  // what the chat shows: the latest by default, or the earlier one you pick (which ends the chat there)
+  const hist = [u('q0'), a('r0'), u('q1', [[u('old'), a('old-r'), u('old2'), a('old2-r')]]), a('r1'), u('q2'), a('r2')]
+  const latest = viewVersions(hist, {})
+  assert.equal(latest.display, hist); assert.equal(latest.olderShown, false)
+  assert.deepEqual(latest.versions.get('q1'), { live: 'q1', index: 1, count: 2 })
+  const older = viewVersions(hist, { q1: 0 })
+  assert.deepEqual(older.display.map((m) => m.id), ['q0', 'r0', 'old', 'old-r', 'old2', 'old2-r'])
+  assert.equal(older.olderShown, true)
+  assert.deepEqual(older.versions.get('old'), { live: 'q1', index: 0, count: 2 })
+  assert.equal(viewVersions(hist, { q1: 99 }).olderShown, false, 'out of range means the latest')
+  console.log('✓ retry keeps earlier replies: kept on rewind, carried by the next message, capped, shown 1 / 2')
+
+  // temporary chats
+  const t = mgr.create(process.cwd(), 'some-project', undefined, { temporary: true })
+  assert.equal(t.temporary, true); assert.equal(t.projectId, undefined, 'a temporary chat stays out of projects')
+  assert.equal(mgr.create(process.cwd(), undefined, { kind: 'prototype' } as any, { temporary: true }).temporary, undefined, 'designs are never temporary')
+  const ts: any = (mgr as any).get(t.id)
+  const st = ts.settings() as AppSettings
+  assert.equal(st.memory, false); assert.equal(st.chatSearch, false); assert.equal(st.obsidianWrite, false)
+  assert.equal(((mgr as any).get(sid).settings() as AppSettings).memory, DEFAULT_SETTINGS.memory, 'normal chats keep their settings')
+  mgr.updateMeta(t.id, { projectId: 'p1' })
+  assert.equal(ts.meta.projectId, undefined)
+  // its transcript goes with it
+  const base = mkdtempSync(join(tmpdir(), 'lc-tr-'))
+  const tid = '11111111-2222-3333-4444-555555555555'
+  mkdirSync(join(base, 'other-folder', tid), { recursive: true })
+  writeFileSync(join(base, 'other-folder', tid + '.jsonl'), '{}')
+  writeFileSync(join(base, 'other-folder', 'keep.jsonl'), '{}')
+  removeTranscript('../x', '/nowhere', base)
+  removeTranscript(tid, '/nowhere', base)
+  assert.equal(existsSync(join(base, 'other-folder', tid + '.jsonl')), false)
+  assert.equal(existsSync(join(base, 'other-folder', tid)), false)
+  assert.equal(existsSync(join(base, 'other-folder', 'keep.jsonl')), true)
+  rmSync(base, { recursive: true, force: true })
+  // guests may make one; feature switches
+  assert.deepEqual(guestArgs('sessions:create', ['/etc', 'p', undefined, { temporary: true }]), [undefined, undefined, undefined, { temporary: true }])
+  assert.deepEqual(guestArgs('sessions:create', ['/etc', 'p']), [])
+  assert.equal(featureOfCall('sessions:create', [undefined, undefined, undefined, { temporary: true }]), 'temporaryChat')
+  const off = { features: { ...Object.fromEntries(FEATURE_KEYS.map((k) => [k, true])), retryVariants: false }, guard: '' } as any
+  assert.deepEqual(featureArgs('chat:rewind', ['c', { messageId: 'm', code: false, conversation: true, keep: true }], off), ['c', { messageId: 'm', code: false, conversation: true, keep: false }])
+  const on = { ...off, features: { ...off.features, retryVariants: true } }
+  assert.equal(featureArgs('chat:rewind', ['c', { keep: true }], on)[1].keep, true)
+  assert.equal(featureOfCall('chat:send', [{ sessionId: 'c', text: 'x' }], true), 'queue')
+  mgr.delete(t.id)
+  console.log('✓ temporary chats: no memory, chat search or notes, no projects, transcript removed, guests allowed')
+}

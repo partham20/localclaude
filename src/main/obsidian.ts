@@ -137,7 +137,7 @@ export class VaultSync {
   writeChat(sessionId: string): string | null {
     const vault = this.vault()
     const meta = this.store.getSession(sessionId)
-    if (!vault || !meta) return null
+    if (!vault || !meta || meta.temporary) return null
     const history = this.store.loadHistory(sessionId)
     if (!history.some((m) => m.role === 'user')) return null
     const dir = join(appFolder(vault, this.settings().obsidianFolder), 'Chats')

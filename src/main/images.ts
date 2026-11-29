@@ -85,6 +85,8 @@ export function referencedImages(history: ChatMessage[]): ImageRef[] {
   for (const m of history) {
     if (m.imageRefs) out.push(...m.imageRefs)
     for (const p of m.parts) if (p.kind === 'tool' && p.images) out.push(...p.images)
+    // earlier versions kept on retry show their images too
+    for (const v of m.earlier ?? []) out.push(...referencedImages(v))
   }
   return out
 }
