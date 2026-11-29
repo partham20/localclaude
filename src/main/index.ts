@@ -31,6 +31,7 @@ import {
 } from '../shared/types'
 import { SessionManager } from './agent'
 import { Scheduler } from './schedules'
+import { Voice } from './voice'
 import type { ScheduleInput } from '../shared/schedules'
 import { renderArtifactPage } from './artifacts'
 import { DRAFT_PAGE, withDesignBridge } from './design'
@@ -136,6 +137,12 @@ const scheduler = new Scheduler({
     return meta.id
   },
   onChange: (s) => send('schedules:changed', s.owner ? { id: s.id, owner: s.owner } : { id: s.id })
+})
+// voice typing: Whisper on this computer (the server, in server mode), downloaded on first use
+const voice = new Voice({
+  cacheDir: join(app.getPath('userData'), 'models'),
+  model: () => store.getSettings().voiceModel ?? 'base',
+  onStatus: (s) => send('voice:status', s)
 })
 /** Every IPC handler, so server mode can answer the same calls over HTTP. */
 const handlers = new Map<string, Handler>()
@@ -483,6 +490,9 @@ function registerIpc(): void {
       .sort((a, b) => b.updatedAt - a.updatedAt)
   handle('projects:artifacts', (id: string) => artifactRefs(id))
   handle('artifacts:all', () => artifactRefs())
+  handle('voice:status', () => voice.status())
+  handle('voice:prepare', () => voice.prepare())
+  handle('voice:transcribe', (pcm: string, language?: string) => voice.transcribe(pcm, language ?? store.getSettings().voiceLanguage))
   // A page you can open in your browser (React apps and diagrams load their libraries from the web).
   handle('artifacts:openInBrowser', (sessionId: string, artifactId: string, version?: number) => {
     const a = store.loadArtifacts(sessionId).find((x) => x.id === artifactId)

@@ -8,6 +8,8 @@ import { artifactIcon } from './ArtifactPanel'
 import { Icon } from './Icon'
 import { ImageStrip } from './Images'
 import { Markdown } from './Markdown'
+import { readAloudSupported, toggleReadAloud, useSpeaking } from '../voice'
+import { useFeatures } from '../web/useFeatures'
 
 export type TranscriptMode = 'normal' | 'verbose'
 
@@ -353,6 +355,7 @@ export const Turn = memo(function Turn({
       {!live && !nested && (replyText || onRetry) && (
         <div className="msg-actions turn-actions">
           {replyText && <CopyButton text={replyText} title="Copy reply" />}
+          {replyText && <ReadAloudButton id={messages[0]?.id ?? ''} text={replyText} />}
           {onRetry && (
             <button className="icon-btn" title="Retry: ask again for a new reply" onClick={onRetry}>
               <Icon name="retry" size={14} />
@@ -363,6 +366,18 @@ export const Turn = memo(function Turn({
     </div>
   )
 })
+
+/** Read a reply aloud with the browser's own voice (click again to stop). */
+function ReadAloudButton({ id, text }: { id: string; text: string }) {
+  const can = useFeatures()
+  const speaking = useSpeaking() === id
+  if (!can.voice || !readAloudSupported()) return null
+  return (
+    <button className={'icon-btn' + (speaking ? ' on' : '')} title={speaking ? 'Stop reading' : 'Read aloud'} aria-pressed={speaking} onClick={() => toggleReadAloud(id, text)}>
+      <Icon name={speaking ? 'stop' : 'volume'} size={14} />
+    </button>
+  )
+}
 
 /** Copy button that briefly shows a check mark. */
 export function CopyButton({ text, title = 'Copy' }: { text: string; title?: string }) {

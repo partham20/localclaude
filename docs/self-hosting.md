@@ -245,6 +245,22 @@ OpenCode, export, sharing, connectors, Chrome, computer use, Obsidian and Full a
 - Choices are kept in `./data/web/features.json`. **Reset to default** clears a role's, person's or
   device's choices; forgetting a device or removing a person clears theirs too.
 
+### Voice typing
+
+The mic button records in the browser and sends the audio (16 kHz mono) to the server, where Whisper
+writes it out on the CPU; only text goes back. Nothing is sent to a speech service.
+
+- The model downloads once from Hugging Face (onnx-community, quantized) the first time anyone uses the
+  mic, into `./data/app/models`: Tiny about 40 MB, Base about 80 MB (the default), Small about 250 MB. The
+  admin picks the size in **Settings → General → Voice typing**, which also has **Download now**.
+  Everyone picks the language they speak there.
+- One recording is written out at a time, so several people talking at once queue up. On a typical
+  home-server CPU, Base takes a few seconds for a short message; Small is noticeably slower.
+- Browsers only allow the microphone on an `https://` address (or `localhost`), which the Cloudflare
+  tunnel gives you.
+- **Read aloud** runs entirely in each device's browser with its own voices.
+- The Docker image keeps only the server's own ONNX Runtime (no GPU add-ons); voice typing adds about 90 MB to it (ONNX Runtime, transformers.js and sharp).
+
 ### Scheduled tasks
 
 Everyone except guests can set up **Scheduled** tasks (sidebar): a prompt the server runs by itself at

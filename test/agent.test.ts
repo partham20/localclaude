@@ -8,6 +8,8 @@ import { removeTranscript } from '../src/main/transcripts'
 import { describeSchedule, nextRun, scheduleProblem, zonedToUtc, type Schedule } from '../src/shared/schedules'
 import { MISSED_GRACE_MS, Scheduler } from '../src/main/schedules'
 import { researchPrompt } from '../src/shared/research'
+import { Voice, cleanTranscript, pcmFromBase64, whisperLanguage } from '../src/main/voice'
+import { pcm16, speakableText } from '../src/shared/voice'
 import { ARTIFACT_TOOLS, createArtifactServer, renderArtifactPage } from '../src/main/artifacts'
 import { designPrompt, withDesignBridge } from '../src/main/design'
 import { streamingFields } from '../src/shared/partialJson'
@@ -2933,6 +2935,7 @@ streamingJson()
 featureAccess()
 await chatExtras()
 await schedulesAndResearch()
+await voiceTyping()
 await remoteControl()
 await serverMode()
 await webPush()
@@ -3141,4 +3144,59 @@ async function schedulesAndResearch(): Promise<void> {
   assert.equal(featureOfCall('chat:send', [{ sessionId: 'c', text: 'x', research: true }]), 'research')
   assert.equal(featureOfCall('schedules:save', [{}]), 'scheduled')
   console.log('✓ research mode: many-source instructions, a cited report saved as an artifact, switchable per person')
+}
+
+async function voiceTyping(): Promise<void> {
+  // the audio the app sends: 16-bit PCM, base64, read back the same
+  const wave = Float32Array.from({ length: 16000 }, (_, i) => Math.sin(i / 10) * 0.5)
+  const back = pcmFromBase64(Buffer.from(pcm16(wave)).toString('base64'))
+  assert.equal(back.length, wave.length)
+  assert.ok(back.every((v, i) => Math.abs(v - wave[i]) < 1e-3))
+  assert.equal(pcm16(Float32Array.of(2, -2)).length, 4, 'clipped, two bytes a sample')
+  assert.equal(whisperLanguage('auto'), undefined)
+  assert.equal(whisperLanguage('en-IN'), 'en')
+  assert.equal(cleanTranscript(' [BLANK_AUDIO]  Hello   there. '), 'Hello there.')
+  assert.equal(speakableText('# Title\n\nSee **this** [link](https://x.y) and `code`.\n\n```c\nint x;\n```'), 'Title\nSee this link and code.\n(code block)')
+
+  // loading once, one transcription at a time, errors that say what went wrong
+  let loads = 0
+  let running = 0
+  let maxRunning = 0
+  const statuses: string[] = []
+  let model: 'tiny' | 'base' | 'small' = 'base'
+  const v = new Voice({
+    cacheDir: '/nowhere',
+    model: () => model,
+    onStatus: (s) => statuses.push(s.state),
+    loader: async (m, progress) => {
+      loads++
+      progress('encoder.onnx', 50, 100)
+      if (m === 'small') throw new Error('offline')
+      return async (audio: Float32Array, opts: Record<string, unknown>) => {
+        running++
+        maxRunning = Math.max(maxRunning, running)
+        await new Promise((r) => setTimeout(r, 20))
+        running--
+        return { text: ` heard ${audio.length} ${opts.language ?? 'auto'} ` }
+      }
+    }
+  })
+  assert.equal(v.status().state, 'not-downloaded')
+  assert.equal(v.status().size, 'about 80 MB')
+  const audio = Buffer.from(pcm16(new Float32Array(8000))).toString('base64')
+  const [a, b] = await Promise.all([v.transcribe(audio, 'ta'), v.transcribe(audio)])
+  assert.equal(a, 'heard 8000 ta')
+  assert.equal(b, 'heard 8000 auto')
+  assert.equal(loads, 1, 'the model loads once')
+  assert.equal(maxRunning, 1, 'one at a time')
+  assert.equal(v.status().state, 'ready')
+  assert.ok(statuses.includes('loading'))
+  assert.equal(await v.transcribe(Buffer.from(pcm16(new Float32Array(100))).toString('base64')), '', 'too short to be speech')
+  await assert.rejects(v.transcribe(''), /No audio/)
+  await assert.rejects(v.transcribe('A'.repeat(16000 * 2 * 130 * 4 / 3)), /up to 2 minutes/)
+  model = 'small'
+  await assert.rejects(v.transcribe(audio), /speech model: offline/)
+  assert.equal(v.status().state, 'error')
+  assert.equal(featureOfCall('voice:transcribe', ['x']), 'voice')
+  console.log('✓ voice typing: 16 kHz audio in, Whisper loaded once, one transcription at a time, clear errors; read-aloud text without Markdown')
 }

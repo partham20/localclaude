@@ -4,8 +4,81 @@ import type { AppSettings, PlanUsage, ResponseStyle } from '../../../shared/type
 import { api } from '../api'
 import { UsageIntro } from './Billing'
 import { Icon } from './Icon'
+import { VOICE_MODELS, type VoiceStatus } from '../../../shared/voice'
 
 type OnChange = (p: Partial<AppSettings>) => Promise<void>
+
+const VOICE_LANGUAGES: [string, string][] = [
+  ['auto', 'Detect it'],
+  ['en', 'English'],
+  ['ta', 'Tamil'],
+  ['hi', 'Hindi'],
+  ['te', 'Telugu'],
+  ['kn', 'Kannada'],
+  ['ml', 'Malayalam'],
+  ['mr', 'Marathi'],
+  ['bn', 'Bengali'],
+  ['es', 'Spanish'],
+  ['fr', 'French'],
+  ['de', 'German'],
+  ['ja', 'Japanese'],
+  ['zh', 'Chinese']
+]
+
+/** Voice typing: which language you speak, and (admin, or the desktop app) which Whisper model runs here. */
+export function VoiceSettings({ settings, onChange, admin }: { settings: AppSettings; onChange: OnChange; admin: boolean }) {
+  const [status, setStatus] = useState<VoiceStatus | null>(null)
+  useEffect(() => {
+    void api.voiceStatus().then(setStatus, () => {})
+    return api.onVoiceStatus(setStatus)
+  }, [settings.voiceModel])
+  const state = !status
+    ? ''
+    : status.state === 'ready'
+      ? 'Downloaded and ready.'
+      : status.state === 'loading'
+        ? `Downloading… ${status.progress !== undefined ? Math.round(status.progress * 100) + '%' : ''}`
+        : status.state === 'error'
+          ? status.error ?? 'Couldn’t load it.'
+          : `Not downloaded yet (${status.size}). It downloads the first time anyone uses the mic.`
+  return (
+    <div className="field">
+      <label>Voice typing</label>
+      <p className="muted small">
+        The mic button under the reply box writes out what you say, for you to check before sending. Speech is turned into text by Whisper on
+        {api.isWeb ? ' the LocalClaude server' : ' this computer'}, not a cloud service. Replies have a Read aloud button that uses your device’s own voices.
+      </p>
+      <div className="row gap">
+        <span className="small">I speak</span>
+        <select className="select" value={settings.voiceLanguage || 'auto'} onChange={(e) => void onChange({ voiceLanguage: e.target.value })}>
+          {VOICE_LANGUAGES.map(([v, l]) => (
+            <option key={v} value={v}>
+              {l}
+            </option>
+          ))}
+        </select>
+      </div>
+      {admin && (
+        <div className="row gap">
+          <span className="small">Speech model</span>
+          <select className="select" value={settings.voiceModel ?? 'base'} onChange={(e) => void onChange({ voiceModel: e.target.value as AppSettings['voiceModel'] })}>
+            {VOICE_MODELS.map((m) => (
+              <option key={m.value} value={m.value}>
+                {m.label} ({m.size})
+              </option>
+            ))}
+          </select>
+          {status && status.state !== 'ready' && status.state !== 'loading' && (
+            <button className="btn small-btn" onClick={() => void api.prepareVoice().then(setStatus)}>
+              Download now
+            </button>
+          )}
+        </div>
+      )}
+      {admin && state && <span className="muted small">{state} Models come from Hugging Face (onnx-community) and are kept in LocalClaude’s data folder.</span>}
+    </div>
+  )
+}
 
 /** Default style for new chats, plus your own styles. */
 export function StylesEditor({ settings, onChange }: { settings: AppSettings; onChange: OnChange }) {

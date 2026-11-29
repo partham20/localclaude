@@ -50,7 +50,7 @@ export interface PersonalStore {
 }
 
 /** Settings each person keeps for themselves; the rest are the server's and only an admin changes them. */
-export const PERSONAL_SETTINGS = new Set<keyof AppSettings>(['theme', 'replyFont', 'uiFont', 'appearance', 'keybindings', 'userName', 'userAvatar', 'defaultModel', 'defaultPermissionMode', 'showAllChats'])
+export const PERSONAL_SETTINGS = new Set<keyof AppSettings>(['theme', 'replyFont', 'uiFont', 'appearance', 'keybindings', 'userName', 'userAvatar', 'defaultModel', 'defaultPermissionMode', 'showAllChats', 'voiceLanguage'])
 
 export interface WebServerOptions {
   /** each person's memory and settings (left out in tests that don't need them) */

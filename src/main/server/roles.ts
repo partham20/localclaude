@@ -66,6 +66,9 @@ const ADMIN_ONLY = new Set([
 
 /** Everything a guest may call. Anything not listed is refused. */
 const GUEST_ALLOWED = new Set([
+  'voice:status',
+  'voice:prepare',
+  'voice:transcribe',
   'app:lockStatus',
   'app:info',
   'log:renderer',
@@ -282,7 +285,7 @@ export function filterResult(role: Role, ch: string, value: unknown, scope: Scop
 
 /** Events a browser gets: only about the chats and projects it may see. */
 export function maySee(ch: string, payload: unknown, scope: Scope, role: Role): boolean {
-  if (ch.startsWith('web:')) return true
+  if (ch.startsWith('web:') || ch === 'voice:status') return true
   // a notification click opens a chat: only for those who can see it
   if (ch === 'app:open-session') return typeof payload === 'string' && listedChat(scope)(payload)
   // the app's own news (sign-in, downloads, remote access): not for guests

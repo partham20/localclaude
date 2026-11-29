@@ -48,6 +48,10 @@ export interface AppSettings {
   chromeIntegration: boolean
   /** Built-in computer-use tool: screenshots + mouse/keyboard on the primary display */
   computerUse: boolean
+  /** voice typing: the Whisper size run here (in server mode, on the server, for everyone) */
+  voiceModel?: 'tiny' | 'base' | 'small'
+  /** voice typing: the language you speak ('auto' or a code like 'en', 'ta', 'hi') */
+  voiceLanguage?: string
   /** Claude can create artifacts (pages, apps, diagrams, documents) shown in a side panel */
   artifacts: boolean
   /** Claude keeps a memory of useful facts across chats (per project, and global) */
