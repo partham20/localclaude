@@ -9,6 +9,24 @@ export const VOICE_MODELS: { value: VoiceModel; label: string; size: string }[] 
   { value: 'small', label: 'Small: most accurate, slower', size: 'about 250 MB' }
 ]
 
+/** Who writes out what you said: Whisper here, or a cloud speech service (the recording leaves this computer). */
+export type VoiceProvider = 'local' | 'gemini' | 'groq'
+export const VOICE_PROVIDERS: { value: VoiceProvider; label: string; hint: string }[] = [
+  { value: 'local', label: 'Whisper on this computer', hint: 'Private: the recording never leaves LocalClaude.' },
+  { value: 'gemini', label: 'Gemini (Google)', hint: 'Good with mixed languages. The recording is sent to Google. Free with daily limits.' },
+  { value: 'groq', label: 'Groq (Whisper large)', hint: 'Fast and accurate. The recording is sent to Groq. Free with daily limits.' }
+]
+/** Models used unless the admin picks others (their docs, Nov 2026). */
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash'
+export const DEFAULT_GROQ_MODEL = 'whisper-large-v3'
+
+/** What came back: the text, who wrote it out, and why it wasn't who you picked. */
+export interface Transcript {
+  text: string
+  via: VoiceProvider
+  note?: string
+}
+
 /** Sample rate Whisper takes, and the longest recording the app sends. */
 export const VOICE_RATE = 16_000
 export const MAX_VOICE_SECONDS = 120
@@ -21,6 +39,8 @@ export interface VoiceStatus {
   /** while downloading: 0..1 */
   progress?: number
   error?: string
+  /** which cloud services have a key on this computer (the keys themselves never leave it) */
+  keys?: { gemini: boolean; groq: boolean }
 }
 
 /** Markdown to something pleasant to hear: no code blocks, links read as their text, no symbols. */
@@ -52,4 +72,11 @@ export function pcm16(samples: Float32Array): Uint8Array {
     view.setInt16(i * 2, s < 0 ? s * 32768 : s * 32767, true)
   }
   return out
+}
+
+/** The service you picked, if you're allowed it (the server checks too); otherwise Whisper here. */
+export function voiceProviderFor(picked: VoiceProvider | undefined, can: { voiceGemini?: boolean; voiceGroq?: boolean }): VoiceProvider {
+  if (picked === 'gemini' && can.voiceGemini) return 'gemini'
+  if (picked === 'groq' && can.voiceGroq) return 'groq'
+  return 'local'
 }

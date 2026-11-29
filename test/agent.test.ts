@@ -8,8 +8,8 @@ import { removeTranscript } from '../src/main/transcripts'
 import { describeSchedule, nextRun, scheduleProblem, zonedToUtc, type Schedule } from '../src/shared/schedules'
 import { MISSED_GRACE_MS, Scheduler } from '../src/main/schedules'
 import { researchPrompt } from '../src/shared/research'
-import { Voice, cleanTranscript, pcmFromBase64, whisperLanguage } from '../src/main/voice'
-import { pcm16, speakableText } from '../src/shared/voice'
+import { Voice, cleanTranscript, geminiPrompt, geminiText, pcmFromBase64, wavFile, whisperLanguage } from '../src/main/voice'
+import { pcm16, speakableText, voiceProviderFor } from '../src/shared/voice'
 import { ARTIFACT_TOOLS, createArtifactServer, renderArtifactPage } from '../src/main/artifacts'
 import { designPrompt, withDesignBridge } from '../src/main/design'
 import { streamingFields } from '../src/shared/partialJson'
@@ -2313,6 +2313,8 @@ function featureAccess(): void {
   assert.ok(FEATURE_KEYS.every((k) => p.resolve('member', 'u1').features[k]))
   assert.equal(p.resolve('guest', 'g1').features.projects, false)
   assert.equal(p.resolve('guest', 'g1').features.voice, true)
+  assert.equal(p.resolve('guest', 'g1').features.voiceGemini, false, 'guests’ recordings stay here unless the admin says otherwise')
+  assert.equal(p.resolve('guest', 'g1').features.voiceGroq, false)
   // role, then person, then device: the closest layer wins
   p.setRule({ role: 'member' }, { features: { research: false, voice: false } })
   p.setRule({ userId: 'u1' }, { features: { research: true } })
@@ -3185,18 +3187,95 @@ async function voiceTyping(): Promise<void> {
   assert.equal(v.status().size, 'about 80 MB')
   const audio = Buffer.from(pcm16(new Float32Array(8000))).toString('base64')
   const [a, b] = await Promise.all([v.transcribe(audio, 'ta'), v.transcribe(audio)])
-  assert.equal(a, 'heard 8000 ta')
-  assert.equal(b, 'heard 8000 auto')
+  assert.deepEqual(a, { text: 'heard 8000 ta', via: 'local' })
+  assert.deepEqual(b, { text: 'heard 8000 auto', via: 'local' })
   assert.equal(loads, 1, 'the model loads once')
   assert.equal(maxRunning, 1, 'one at a time')
   assert.equal(v.status().state, 'ready')
   assert.ok(statuses.includes('loading'))
-  assert.equal(await v.transcribe(Buffer.from(pcm16(new Float32Array(100))).toString('base64')), '', 'too short to be speech')
+  assert.equal((await v.transcribe(Buffer.from(pcm16(new Float32Array(100))).toString('base64'))).text, '', 'too short to be speech')
   await assert.rejects(v.transcribe(''), /No audio/)
   await assert.rejects(v.transcribe('A'.repeat(16000 * 2 * 130 * 4 / 3)), /up to 2 minutes/)
   model = 'small'
   await assert.rejects(v.transcribe(audio), /speech model: offline/)
   assert.equal(v.status().state, 'error')
   assert.equal(featureOfCall('voice:transcribe', ['x']), 'voice')
-  console.log('✓ voice typing: 16 kHz audio in, Whisper loaded once, one transcription at a time, clear errors; read-aloud text without Markdown')
+
+  // cloud services: Groq and Gemini with the admin's key, Whisper here when they fail or aren't set up
+  model = 'base'
+  const keys: Record<string, string | undefined> = { groq: 'gsk_test' }
+  const calls: { url: string; init: RequestInit }[] = []
+  let reply: (url: string) => Response = (url) =>
+    url.includes('groq')
+      ? new Response(JSON.stringify({ text: ' Naan office-ku late-aa varuven, okay? ' }), { status: 200 })
+      : new Response(JSON.stringify({ steps: [{ type: 'thought' }, { type: 'model_output', content: [{ type: 'text', text: 'நான் tomorrow வருவேன்.' }] }] }), { status: 200 })
+  const cloud = new Voice({
+    cacheDir: '/nowhere',
+    model: () => model,
+    keys: (p) => keys[p],
+    models: () => ({ gemini: '', groq: 'whisper-large-v3-turbo' }),
+    fetch: (async (url: string, init: RequestInit) => {
+      calls.push({ url, init })
+      return reply(url)
+    }) as unknown as typeof fetch,
+    loader: async () => async () => ({ text: ' from whisper ' })
+  })
+  const g = await cloud.transcribe(audio, 'ta-IN', 'groq')
+  assert.deepEqual(g, { text: 'Naan office-ku late-aa varuven, okay?', via: 'groq' })
+  assert.equal(calls[0].url, 'https://api.groq.com/openai/v1/audio/transcriptions')
+  assert.equal((calls[0].init.headers as Record<string, string>).Authorization, 'Bearer gsk_test')
+  const form = calls[0].init.body as FormData
+  assert.equal(form.get('model'), 'whisper-large-v3-turbo', 'the admin’s model')
+  assert.equal(form.get('language'), 'ta')
+  const wav = Buffer.from(await (form.get('file') as Blob).arrayBuffer())
+  assert.equal(wav.toString('ascii', 0, 4), 'RIFF')
+  assert.equal(wav.length, 44 + 16000, 'a WAV file around the 16-bit audio')
+  assert.equal(wav.readUInt32LE(24), 16000)
+  assert.equal(wavFile(Buffer.alloc(10)).readUInt32LE(40), 10)
+  // no Gemini key: Whisper here, and it says why
+  const noKey = await cloud.transcribe(audio, undefined, 'gemini')
+  assert.equal(noKey.via, 'local')
+  assert.equal(noKey.text, 'from whisper')
+  assert.match(noKey.note ?? '', /Gemini isn’t set up/)
+  keys.gemini = 'AIza-test'
+  const gm = await cloud.transcribe(audio, 'auto', 'gemini')
+  assert.deepEqual(gm, { text: 'நான் tomorrow வருவேன்.', via: 'gemini' })
+  const last = calls[calls.length - 1]
+  assert.equal(last.url, 'https://generativelanguage.googleapis.com/v1beta/interactions')
+  assert.equal((last.init.headers as Record<string, string>)['x-goog-api-key'], 'AIza-test')
+  const body = JSON.parse(String(last.init.body))
+  assert.equal(body.model, 'gemini-3.8-flash', 'the default model')
+  assert.equal(body.input[1].type, 'audio')
+  assert.equal(body.input[1].mime_type, 'audio/wav')
+  assert.equal(Buffer.from(body.input[1].data, 'base64').toString('ascii', 8, 12), 'WAVE')
+  assert.match(body.input[0].text, /do not translate/)
+  assert.doesNotMatch(geminiPrompt('auto'), /main language/)
+  assert.match(geminiPrompt('ta'), /"ta"/)
+  // older and other reply shapes
+  assert.equal(geminiText({ outputs: [{ type: 'text', text: 'old' }] }), 'old')
+  assert.equal(geminiText({ candidates: [{ content: { parts: [{ text: 'a' }, { text: 'b' }] } }] }), 'ab')
+  assert.equal(geminiText({}), '')
+  // free limit used up, key rejected, offline: Whisper here, and it says why
+  reply = () => new Response('{"error":"rate limit"}', { status: 429 })
+  const limited = await cloud.transcribe(audio, undefined, 'groq')
+  assert.equal(limited.via, 'local')
+  assert.match(limited.note ?? '', /Groq hit its free limit/)
+  reply = () => new Response('nope', { status: 401 })
+  assert.match((await cloud.transcribe(audio, undefined, 'gemini')).note ?? '', /Gemini didn’t accept the key/)
+  reply = () => {
+    throw new TypeError('fetch failed')
+  }
+  assert.match((await cloud.transcribe(audio, undefined, 'groq')).note ?? '', /Groq couldn’t be reached/)
+  assert.deepEqual(cloud.status().keys, { gemini: true, groq: true }, 'whether there’s a key, never the key')
+  // only where the admin allows it, for this person and device
+  const all = { features: Object.fromEntries(FEATURE_KEYS.map((k) => [k, true])), guard: '' } as any
+  const noCloud = { ...all, features: { ...all.features, voiceGemini: false } }
+  assert.equal(featureArgs('voice:transcribe', ['pcm', 'ta', 'gemini'], all)[2], 'gemini')
+  assert.equal(featureArgs('voice:transcribe', ['pcm', 'ta', 'gemini'], noCloud)[2], 'local')
+  assert.equal(featureArgs('voice:transcribe', ['pcm', 'ta', 'groq'], noCloud)[2], 'groq')
+  assert.equal(featureArgs('voice:transcribe', ['pcm'], all)[2], 'local', 'never the server’s own default')
+  assert.equal(featureArgs('voice:transcribe', ['pcm', 'x', 'openai'], all)[2], 'local')
+  assert.equal(voiceProviderFor('groq', { voiceGroq: false }), 'local')
+  assert.equal(voiceProviderFor('gemini', { voiceGemini: true }), 'gemini')
+  console.log('✓ voice typing: 16 kHz audio in, Whisper loaded once, one transcription at a time, clear errors; Groq and Gemini where allowed, Whisper when they fail; read-aloud text without Markdown')
 }

@@ -1,7 +1,7 @@
 // Voice typing in the reply box: record the microphone, turn it into 16 kHz mono audio here, and let
 // Whisper (on this computer, or the home server) write it out. Read-aloud uses the browser's own voices.
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { MAX_VOICE_SECONDS, VOICE_RATE, pcm16, speakableText } from '../../shared/voice'
+import { MAX_VOICE_SECONDS, VOICE_RATE, pcm16, speakableText, type VoiceProvider } from '../../shared/voice'
 import { api } from './api'
 
 function base64(bytes: Uint8Array): string {
@@ -27,8 +27,8 @@ export const voiceSupported = (): boolean => typeof navigator !== 'undefined' &&
 
 export type VoiceState = 'idle' | 'recording' | 'transcribing'
 
-/** The mic button's state and actions. `onText` gets what was said. */
-export function useVoiceTyping(onText: (text: string) => void, language?: string) {
+/** The mic button's state and actions. `onText` gets what was said; `notice` says why another service wrote it out. */
+export function useVoiceTyping(onText: (text: string) => void, language?: string, provider: VoiceProvider = 'local') {
   const [state, setState] = useState<VoiceState>('idle')
   const [error, setError] = useState<string | null>(null)
   const [seconds, setSeconds] = useState(0)
@@ -61,8 +61,8 @@ export function useVoiceTyping(onText: (text: string) => void, language?: string
     } catch {
       return setError('Microphone access was blocked. Allow it for this site and try again.')
     }
-    // start loading the model while you talk (the first time, it downloads)
-    void api.prepareVoice().catch(() => {})
+    // start loading the model while you talk (the first time, it downloads); a cloud service needs none
+    if (provider === 'local') void api.prepareVoice().catch(() => {})
     const chunks: Blob[] = []
     const mr = new MediaRecorder(stream)
     mr.ondataavailable = (e) => e.data.size && chunks.push(e.data)
@@ -71,9 +71,10 @@ export function useVoiceTyping(onText: (text: string) => void, language?: string
       if (cancelled.current || !chunks.length) return setState('idle')
       setState('transcribing')
       try {
-        const text = await api.transcribe(await toPcm(new Blob(chunks, { type: mr.mimeType })), language)
+        const { text, note } = await api.transcribe(await toPcm(new Blob(chunks, { type: mr.mimeType })), language, provider)
         if (text) textRef.current(text)
-        else setError('I didn’t catch anything. Try again a little closer to the mic.')
+        if (note) setError(note)
+        else if (!text) setError('I didn’t catch anything. Try again a little closer to the mic.')
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e))
       } finally {
@@ -91,7 +92,7 @@ export function useVoiceTyping(onText: (text: string) => void, language?: string
     setSeconds(0)
     mr.start(1000)
     setState('recording')
-  }, [language, stop])
+  }, [language, provider, stop])
 
   // leaving the chat stops the mic
   useEffect(() => () => {

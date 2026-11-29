@@ -32,6 +32,7 @@ import { Spark } from './Spark'
 import { ContextRing, McpButton, Working } from './StatusWidgets'
 import { TaskBar, type Todo } from './TaskBar'
 import { useVoiceTyping, voiceSupported } from '../voice'
+import { voiceProviderFor } from '../../../shared/voice'
 
 type Segment = { kind: 'user'; message: ChatMessage } | { kind: 'turn'; key: string; messages: ChatMessage[] }
 
@@ -368,7 +369,7 @@ export function ChatView(props: {
   const voice = useVoiceTyping((said) => {
     setText((cur) => (cur.trim() ? cur.replace(/\s*$/, ' ') + said : said))
     taRef.current?.focus()
-  }, props.settings.voiceLanguage)
+  }, props.settings.voiceLanguage, voiceProviderFor(props.settings.voiceProvider, can))
   useEffect(() => {
     if (voice.error) {
       setSendError(voice.error)

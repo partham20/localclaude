@@ -16,6 +16,8 @@ export const ROLE_INFO: Record<Role, { label: string; summary: string }> = {
 
 /** Calls that change how the server is set up: admins only. */
 const ADMIN_ONLY = new Set([
+  'voice:saveKey',
+  'voice:removeKey',
   'app:resetData',
   'log:reveal',
   // Claude, DeepSeek and OpenCode sign-ins and keys

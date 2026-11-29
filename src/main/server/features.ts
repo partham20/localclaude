@@ -31,7 +31,7 @@ export interface FeatureExplained {
 export const ROLE_DEFAULTS: Record<Role, Partial<FeatureMap>> = {
   admin: {},
   member: {},
-  guest: { projects: false, memory: false, export: false, sharing: false, fullAccess: false, scheduled: false, design: false }
+  guest: { projects: false, memory: false, export: false, sharing: false, fullAccess: false, scheduled: false, design: false, voiceGemini: false, voiceGroq: false }
 }
 
 const GUARDS = new Set(['', 'ask', 'block', 'off'])
@@ -219,6 +219,13 @@ export function featureOfCall(ch: string, args: unknown[], running = false): Fea
  * a retry or edit with "keep earlier replies" off simply doesn't keep them.
  */
 export function featureArgs(ch: string, args: unknown[], access: FeatureAccess): unknown[] {
+  // a cloud speech service only when it's on for this person and device; otherwise Whisper here
+  // (always named, so the server's own default never picks a service for someone)
+  if (ch === 'voice:transcribe') {
+    const p = args[2]
+    const ok = (p === 'gemini' && access.features.voiceGemini) || (p === 'groq' && access.features.voiceGroq)
+    return [args[0], args[1], ok ? p : 'local', ...args.slice(3)]
+  }
   if (ch === 'chat:rewind' && !access.features.retryVariants) {
     const req = args[1] as { keep?: unknown } | undefined
     if (req && typeof req === 'object' && req.keep) return [args[0], { ...req, keep: false }, ...args.slice(2)]
