@@ -296,6 +296,27 @@ async function handleWebEvent(ch: string, payload: unknown): Promise<void> {
   }
 }
 
+/**
+ * Touch screens (phones, tablets) zoom with their own pinch and text-size settings. The account's window
+ * zoom (Settings → Appearance, usually set on a computer) is left off there: on a phone it opened the app
+ * zoomed in and wider than the screen.
+ */
+export const TOUCH = '(hover: none) and (pointer: coarse)'
+let zoomFactor = 1
+let zoomWatch: MediaQueryList | null = null
+function applyZoom(): void {
+  const z = window.matchMedia(TOUCH).matches ? 1 : zoomFactor
+  ;(document.documentElement.style as CSSStyleDeclaration & { zoom: string }).zoom = z === 1 ? '' : String(z)
+}
+function setZoom(factor: number): void {
+  zoomFactor = factor
+  if (!zoomWatch) {
+    zoomWatch = window.matchMedia(TOUCH)
+    zoomWatch.addEventListener('change', applyZoom)
+  }
+  applyZoom()
+}
+
 /** The API for the browser version. */
 export function createWebApi(): Api {
   // lets the styles drop desktop-only room (window buttons) and use touch-friendly sizes
@@ -307,9 +328,7 @@ export function createWebApi(): Api {
     on,
     pathForFile: () => '',
     filePaths: (files) => upload(files),
-    setZoom: (factor) => {
-      ;(document.documentElement.style as CSSStyleDeclaration & { zoom: string }).zoom = String(factor)
-    },
+    setZoom,
     platform: 'web',
     web: true
   })

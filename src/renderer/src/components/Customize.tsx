@@ -23,6 +23,8 @@ import { allThemes } from '../appearance'
 import { MONO_FONTS, REPLY_FONTS, UI_FONTS } from '../fonts'
 import { modHost, useModHost } from '../mods/host'
 import { Icon } from './Icon'
+import { useMedia } from '../useMedia'
+import { TOUCH } from '../web/client'
 
 const isMac = navigator.platform.toLowerCase().includes('mac')
 
@@ -115,6 +117,8 @@ function currentToken(token: string): string {
 
 export function AppearancePanel({ settings, onChange }: { settings: AppSettings; onChange: Change }) {
   const a = normalizeAppearance(settings.appearance)
+  /** the browser version on a phone or tablet: the zoom below doesn't apply here (pinch instead) */
+  const touchWeb = useMedia(TOUCH) && api.isWeb
   const mods = useModHost()
   const themes = allThemes(mods.themes)
   // A change is built on the one before it, also while that one is still being saved or the saved
@@ -254,6 +258,7 @@ export function AppearancePanel({ settings, onChange }: { settings: AppSettings;
           onChange={(zoom) => set({ zoom })}
           onReset={() => set({ zoom: DEFAULT_APPEARANCE.zoom })}
         />
+        {touchWeb && <p className="muted small">Zoom applies on computers. On this phone or tablet, pinch to zoom.</p>}
         <Slider
           label="Reply text"
           {...LIMITS.replySize}

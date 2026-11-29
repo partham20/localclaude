@@ -787,7 +787,13 @@ export class WebServer {
   }
 
   private cookie(name: string, value: string, maxAge: number | null): string {
-    const parts = [`${name}=${value}`, 'Path=/', 'HttpOnly', 'SameSite=Strict']
+    // The sign-in and device cookies are Lax, not Strict: a phone opening the installed app from its home
+    // screen (and Safari opening a home-screen app at all) counts as arriving from another site, and
+    // Strict cookies aren't sent then, so the app showed the sign-in page every time it was opened.
+    // Lax still keeps them off cross-site posts, fetches and frames; every form post and API call also
+    // has to pass sameOrigin() (and API calls the x-localclaude header), and GET pages change nothing.
+    const sameSite = name === COOKIE || name === DEVICE_COOKIE ? 'Lax' : 'Strict'
+    const parts = [`${name}=${value}`, 'Path=/', 'HttpOnly', `SameSite=${sameSite}`]
     if (!this.o.insecureCookies) parts.push('Secure')
     if (maxAge !== null) parts.push(`Max-Age=${maxAge}`)
     return parts.join('; ')

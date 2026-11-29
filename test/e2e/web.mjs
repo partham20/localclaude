@@ -777,6 +777,18 @@ try {
     await page.waitForSelector('.settings-modal.show-list')
     await page.click('.sheet-close >> nth=0')
     await page.waitForSelector('.settings-modal', { state: 'detached' })
+    // the page fits the screen: nothing wider than the phone (it would open zoomed in)
+    const wide = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+    if (wide > 0) throw new Error(`the page is ${wide}px wider than the phone`)
+    // Settings from the open sidebar: the sidebar closes instead of staying over the page
+    await page.click('.header-actions .icon-btn[title^="Show sidebar"]')
+    await page.waitForSelector('.sidebar.overlay:not(.collapsed)')
+    await page.click('.sidebar .account-settings')
+    await page.waitForSelector('.settings-modal')
+    await page.waitForSelector('.sidebar.overlay.collapsed', { state: 'attached' })
+    if (await page.$('.sidebar-backdrop')) throw new Error('the sidebar backdrop stayed over Settings')
+    await page.click('.sheet-close >> nth=0')
+    await page.waitForSelector('.settings-modal', { state: 'detached' })
     await page.setViewportSize({ width: 1280, height: 720 })
   })
 
@@ -874,7 +886,10 @@ try {
     const cookies = await context.cookies()
     const c = cookies.find((x) => x.name === 'lc_session')
     if (!c || c.expires !== -1) throw new Error('a shared-computer sign-in should use a browser-session cookie')
-    if (!c.httpOnly || c.sameSite !== 'Strict') throw new Error('cookie flags: ' + JSON.stringify(c))
+    // Lax: an installed app opened from a phone's home screen must still get it (Strict isn't sent then)
+    if (!c.httpOnly || c.sameSite !== 'Lax') throw new Error('cookie flags: ' + JSON.stringify(c))
+    const dev = cookies.find((x) => x.name === 'lc_device')
+    if (dev && (!dev.httpOnly || dev.sameSite !== 'Lax' || dev.expires === -1)) throw new Error('device cookie flags: ' + JSON.stringify(dev))
   })
   await step('too many sign-in requests from one address are slowed down', async () => {
     // the last step: the address stays limited for a minute

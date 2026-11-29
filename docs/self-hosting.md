@@ -29,8 +29,9 @@ browser ──HTTPS──▶ Cloudflare ──tunnel──▶ cloudflared ──
 - **Request limits.** One address can make 60 sign-in, setup or invite requests a minute. Each person
   can make 600 calls, send 20 messages and upload 120 files a minute. Past that, requests are refused
   for a moment with the time to wait, and the Activity log notes it.
-- **Sessions** use `HttpOnly; Secure; SameSite=Strict` cookies and last up to 30 days (7 days idle) by
-  default; an admin can shorten both under **Accounts → Devices → Sign-in rules**.
+- **Sessions** use `HttpOnly; Secure; SameSite=Lax` cookies and last up to 30 days (7 days idle) by
+  default (Lax so the app installed on a phone's home screen stays signed in; every form post and API call
+  is also checked to come from this site); an admin can shorten both under **Accounts → Devices → Sign-in rules**.
   Ticking **"This is a shared computer"** when you sign in makes the cookie end when the browser
   closes, after 30 idle minutes, or after 12 hours. The account page has **Sign out everywhere**, and
   changing your password signs out every other browser.
