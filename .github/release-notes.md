@@ -1,17 +1,18 @@
 A personal desktop app for Claude on Windows and Linux, powered by Claude Code and your own Claude Pro or Max subscription. See the [README](https://github.com/partham20/localclaude#readme) for everything it does.
 
-## What's new
+## What's new in 1.19.0
 
-- **The browser version feels at home on phones and tablets** (new in 1.10.0). On a phone, the sidebar slides in, menus open as bottom sheets, Settings is full screen with a list of sections and a back button, artifacts open full screen, and the top bar keeps just the chat's name and the buttons you need. It respects the notch and home bar, uses finger-sized buttons, shows hover-only buttons on touch screens, and text fields no longer make iPhone Safari zoom in. Tablets get a taller Settings window. Add it to your home screen to open it full screen like an app. The sign-in pages fit phones too. The desktop app looks the same as before.
-- **Self-host it and use it from any browser** (since 1.9.0). Server mode runs Photon on a machine you own, such as an always-on Linux box, and serves it over HTTPS. You can then chat from a guest PC without signing in to Claude there. It has its own sign-in (a password plus a 6-digit authenticator code), with lockouts after wrong tries, a "shared computer" option that signs you out after 30 idle minutes, and sign out everywhere. It comes with a Docker image and a Compose file that publish it through a Cloudflare Tunnel, so no ports are opened. File pickers upload from the computer you're on, and saves download to it. Setup takes about ten minutes: see [docs/self-hosting.md](https://github.com/partham20/localclaude/blob/main/docs/self-hosting.md).
-- **OpenCode** (since 1.8.0, Settings → OpenCode). A third harness next to Claude Code and DeepSeek: run any chat on [OpenCode](https://github.com/anomalyco/opencode), the open-source coding agent, with 75+ providers (OpenAI, Gemini, OpenRouter, xAI, Groq, Mistral, Bedrock, Azure, GitHub Copilot and more), local models, or OpenCode Zen's free models that need no account. Photon downloads OpenCode for you the first time (about 120 MB, checked against npm's checksum), keeps your provider keys in its encrypted vault, and shows OpenCode's tools, permission prompts and models in the usual chat window. Pick **OpenCode** on the setup screen to use it without a Claude sign-in, and switch any chat between harnesses from its model menu.
-- **Long model menus have a filter box**, so finding one of OpenCode's hundreds of models is quick.
-- **Skills** (Settings → Skills). See every skill your chats can use: yours, your default folder's and your plugins'. Switch any off, write or edit one, or add one from a folder or a `.zip` / `.skill` file.
-- **Plugins** (Settings → Plugins). Browse Claude Code's plugin directory and any marketplace you add, then install, switch on and off, update or uninstall plugins. It uses Claude Code's own plugin commands, so Claude Code in a terminal sees the same plugins.
-- **Connectors** (Settings → Connectors). Add popular connectors (Notion, Linear, Sentry, Atlassian, GitHub, Context7 and more) in one click, use **Sign in** for servers that need you to log in, and copy the MCP servers Claude Code already has. Your MCP server list moved here from Tools & computer.
-- **DeepSeek chats** get your skills, your plugins' MCP servers and the connectors you signed in to. Plugins' slash commands, agents and hooks are Claude Code features, so they stay in Claude Code chats.
-- **Your name and profile picture** (since 1.6.0). Click your name at the bottom left to change it or your picture.
-- **DeepSeek Harness** (since 1.5.0). Add a DeepSeek API key and switch any chat between Claude Code and DeepSeek from the model menu.
+LocalClaude is now **Photon**, with a new logo. Everything since 1.10.0 is in this release:
+
+- **Sync the desktop app with your server.** Make a sync key on your server's Account page and paste it, with the server's address, into **Settings → Sync**: your chats then show up in both places and stay in step.
+- **A terminal under the chat.** **Ctrl+`** opens your own shell in the chat's folder, with tabs for more. In the browser version only admins get it, and each opening goes in the audit log.
+- **Photon in VS Code and in a terminal.** A VS Code extension shows your Photon chats in a side panel, and the `photon` command chats, asks one-off questions from scripts and lists your chats. Both sign in with an app key from your server's Account page. The extension is attached below as `photon-vscode-<version>.vsix`; see the [README](https://github.com/partham20/localclaude#vs-code-and-the-command-line) for the command.
+- **Rewind in DeepSeek and OpenCode chats**, the same way as in Claude Code chats: put the code back, go back in the conversation, or both.
+- **Type while Claude works**, **temporary chats** that leave no trace, and earlier replies kept when you retry.
+- **Scheduled tasks** (Scheduled in the sidebar) run a prompt by themselves once, hourly, daily or on days you pick. **Research mode** (the telescope button) runs many searches and ends with a cited report.
+- **Voice typing** with Whisper on your own computer, or Gemini or Groq if the admin adds a key, and **read aloud** for any reply.
+- **Command guard** (Settings → Safety): risky commands such as deleting outside the chat's folder, `sudo` or force-push stop and ask you, even in Full access. Photon also loads faster.
+- **The browser version grew up:** accounts with roles and invite links, device approval and remote sign-out, usage per person and device with limits, an activity log, passkeys and backup codes, private and shared chats, a Server page with daily backups, a super admin switch, per-role feature choices, and an installable phone app with notifications.
 
 ## Downloads
 
@@ -22,6 +23,7 @@ A personal desktop app for Claude on Windows and Linux, powered by Claude Code a
 | `localclaude_<version>_amd64.deb` | Debian and Ubuntu: `sudo apt install ./localclaude_<version>_amd64.deb` |
 | `Photon-<version>-win-x64-portable.zip` | Windows, no install: extract it and run `Photon.exe` |
 | `Photon-<version>-linux-x64-portable.tar.gz` | Linux, no install and no FUSE: extract it and run `./localclaude` |
+| `photon-vscode-<version>.vsix` | The VS Code extension: `code --install-extension photon-vscode-<version>.vsix` |
 | Source code (zip / tar.gz) | Build it yourself: `npm install`, then `npm run dist:win` or `npm run dist:linux` |
 
 The installers aren't code-signed, so Windows SmartScreen may say "Windows protected your PC": choose **More info → Run anyway**.

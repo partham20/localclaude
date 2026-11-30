@@ -69,6 +69,12 @@ jobs:
         if: runner.os == 'Linux'
         run: xvfb-run -a node test/packaged-smoke.mjs release/linux-unpacked/localclaude
 
+      # The VS Code extension goes in the release next to the installers (built once, on Linux)
+      - name: Build the VS Code extension
+        if: runner.os == 'Linux'
+        working-directory: vscode-extension
+        run: npm ci && npm run package && cp *.vsix ../release/
+
       - uses: actions/upload-artifact@v7
         with:
           name: installers-${{ matrix.os }}
@@ -76,6 +82,7 @@ jobs:
             release/*.exe
             release/*.AppImage
             release/*.deb
+            release/*.vsix
             release/*-portable.zip
             release/*-portable.tar.gz
           if-no-files-found: error
