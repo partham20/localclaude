@@ -308,6 +308,44 @@ try {
     if (await member.p.$('.modal-nav .nav-item[data-tab="deepseek"]')) throw new Error('members should not see the DeepSeek section')
   })
 
+  await step("the terminal is a shell on the server for admins only: a member can't open or see one", async () => {
+    const t = await call(page, 'terminal:open', { cwd: workspace })
+    if (!t.ok) throw new Error('terminal:open: ' + JSON.stringify(t))
+    const id = t.value.id
+    await call(page, 'terminal:write', id, 'echo photon-$((6*7))\r')
+    let shown = ''
+    for (let i = 0; i < 100 && !shown.includes('photon-42'); i++) {
+      await sleep(100)
+      shown = (await call(page, 'terminal:attach', id)).value?.buffer ?? ''
+    }
+    if (!shown.includes('photon-42')) throw new Error('terminal output: ' + JSON.stringify(shown.slice(-300)))
+    const open = await call(member.p, 'terminal:open', {})
+    if (open.ok || !/Only an admin/.test(open.error)) throw new Error('a member opened a terminal: ' + JSON.stringify(open))
+    for (const [ch, ...a] of [['terminal:attach', id], ['terminal:write', id, 'whoami\r'], ['terminal:close', id]]) {
+      const r = await call(member.p, ch, ...a)
+      if (r.ok) throw new Error(`a member used the admin's terminal: ${ch}`)
+    }
+    const list = await call(member.p, 'terminal:list')
+    if (list.ok) throw new Error('a member listed terminals')
+    // the higher limit for typing is only for typing
+    const status = await page.evaluate(async () => (await fetch('/api/invoke', { method: 'POST', headers: { 'content-type': 'application/json', 'x-localclaude': '1', 'x-localclaude-call': 'terminal:write' }, body: JSON.stringify({ ch: 'sessions:list', args: [] }) })).status)
+    if (status !== 400) throw new Error('a call sent as typing should be refused: ' + status)
+    // the panel: Ctrl+` shows the admin's shell, and typing reaches it
+    await page.goto(BASE + '/')
+    await page.waitForSelector('.side-new')
+    await page.keyboard.press('Control+Backquote')
+    await page.waitForFunction(() => (document.querySelector('.terminal-panel .xterm-rows')?.textContent ?? '').includes('photon-42'), null, { timeout: 15000 })
+    await page.click('.terminal-panel .xterm')
+    await page.keyboard.type('echo typed-$((2+3))')
+    await page.keyboard.press('Enter')
+    await page.waitForFunction(() => (document.querySelector('.terminal-panel .xterm-rows')?.textContent ?? '').includes('typed-5'), null, { timeout: 15000 })
+    await page.click('.terminal-tab-close')
+    await page.waitForFunction(() => !document.querySelector('.terminal-tab'))
+    if ((await call(page, 'terminal:list')).value.length) throw new Error('closing the tab should stop the shell')
+    await page.keyboard.press('Control+Backquote')
+    await page.waitForFunction(() => !document.querySelector('.terminal-panel'))
+  })
+
   await step('a guest only sees and uses their own chats', async () => {
     const link = await invite('guest', '7')
     guest = await signUp(link, 'priya')

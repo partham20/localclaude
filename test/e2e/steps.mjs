@@ -268,6 +268,31 @@ export const steps = [
     }
   },
   {
+    name: 'Ctrl+` opens a terminal under the chat; it keeps running while hidden; closing a tab stops it',
+    run: async (c) => {
+      const rows = "(__t.q('.terminal-panel .xterm-rows')?.textContent ?? '').replace(/\\u00a0/g, ' ')"
+      await c.page("__t.key(window, '`', { ctrlKey: true, code: 'Backquote' })")
+      await c.waitFor('terminal panel', "!!__t.q('.terminal-panel .xterm-rows') && __t.qa('.terminal-tab').length === 1", 20000)
+      const [t] = await c.page('window.api.terminalList()')
+      if (!t || t.exitCode !== undefined) throw new Error('no running shell: ' + JSON.stringify(t))
+      // what the shell prints shows in the panel (the line typed, and its output)
+      await c.page(`window.api.terminalWrite(${JSON.stringify(t.id)}, 'echo photon-ok\\r').then(() => true)`)
+      await c.waitFor('shell output', `(${rows}.match(/photon-ok/g) || []).length >= 2`, 20000)
+      // hidden, the shell keeps running; shown again, its output is drawn again
+      await c.page("__t.key(window, '`', { ctrlKey: true, code: 'Backquote' })")
+      await c.waitFor('panel hidden', "!__t.q('.terminal-panel')")
+      if ((await c.page('window.api.terminalList()')).length !== 1) throw new Error('hiding the panel should keep the shell')
+      await c.page("__t.key(window, '`', { ctrlKey: true, code: 'Backquote' })")
+      await c.waitFor('output drawn again', `(${rows}.match(/photon-ok/g) || []).length >= 2`, 20000)
+      // the tab's ✕ stops the shell
+      await c.page("__t.click(__t.q('.terminal-tab-close'))")
+      await c.waitFor('tab closed', "!__t.q('.terminal-tab')")
+      if ((await c.page('window.api.terminalList()')).length) throw new Error('closing the tab should stop the shell')
+      await c.page("__t.click(__t.q('.terminal-hide'))")
+      await c.waitFor('panel hidden again', "!__t.q('.terminal-panel')")
+    }
+  },
+  {
     name: 'Ctrl+F finds text in the open chat',
     run: async (c) => {
       await c.page("__t.key(window, 'f', { ctrlKey: true })")

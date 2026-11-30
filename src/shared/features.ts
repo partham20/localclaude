@@ -24,6 +24,7 @@ export type FeatureKey =
   | 'chrome'
   | 'computerUse'
   | 'obsidian'
+  | 'terminal'
   | 'fullAccess'
 
 export type FeatureGroup = 'chat' | 'content' | 'tools' | 'safety'
@@ -65,6 +66,7 @@ export const FEATURES: FeatureInfo[] = [
   { key: 'chrome', label: 'Chrome control', hint: 'Claude driving Chrome through the Claude in Chrome extension', group: 'tools' },
   { key: 'computerUse', label: 'Computer use', hint: 'Screenshots, mouse and keyboard on the server’s screen', group: 'tools' },
   { key: 'obsidian', label: 'Obsidian vault', hint: 'Searching, writing and syncing the linked vault', group: 'tools' },
+  { key: 'terminal', label: 'Terminal', hint: 'A shell on the server under the chat (admins only)', group: 'tools' },
   { key: 'fullAccess', label: 'Full access and Auto modes', hint: 'Letting Claude work without asking first', group: 'safety' }
 ]
 

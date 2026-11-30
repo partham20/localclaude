@@ -7,6 +7,8 @@ import { viewVersions } from '../src/shared/versions'
 import { removeTranscript } from '../src/main/transcripts'
 import { describeSchedule, nextRun, scheduleProblem, zonedToUtc, type Schedule } from '../src/shared/schedules'
 import { MISSED_GRACE_MS, Scheduler } from '../src/main/schedules'
+import { MAX_TERMINALS, SCROLLBACK_CHARS, TerminalManager, defaultShell, terminalEnv, type PtyLike } from '../src/main/terminals'
+import type { TerminalEvent } from '../src/shared/terminal'
 import { researchPrompt } from '../src/shared/research'
 import { Voice, cleanTranscript, geminiPrompt, geminiText, pcmFromBase64, wavFile, whisperLanguage } from '../src/main/voice'
 import { pcm16, speakableText, voiceProviderFor } from '../src/shared/voice'
@@ -2948,6 +2950,7 @@ await chatExtras()
 await schedulesAndResearch()
 await voiceTyping()
 await remoteControl()
+await integratedTerminal()
 await serverMode()
 await chatSync()
 await webPush()
@@ -3499,4 +3502,96 @@ async function chatSync(): Promise<void> {
   assert.deepEqual(tomb.list('u1'), [])
   rmSync(dir, { recursive: true, force: true })
   console.log('✓ chat sync: copies each way, keeps both versions when both changed, deletes follow, waits while Claude replies; the server keeps its own folders and modes; keys are hashed and per person')
+}
+
+/** The integrated terminal: shells per person, output batched and kept, sizes clamped, Photon's settings kept out. */
+async function integratedTerminal(): Promise<void> {
+  const events: TerminalEvent[] = []
+  const ptys: (PtyLike & { written: string[]; size: [number, number]; killed: boolean; out: (d: string) => void; exit: (c: number) => void; opts: any })[] = []
+  const mgr = new TerminalManager(
+    (e) => events.push(e),
+    (_file, _args, opts) => {
+      let onData = (_d: string): void => {}
+      let onExit = (_e: { exitCode: number }): void => {}
+      const p = {
+        pid: 1,
+        opts,
+        written: [] as string[],
+        size: [opts.cols, opts.rows] as [number, number],
+        killed: false,
+        onData: (cb: (d: string) => void) => (onData = cb),
+        onExit: (cb: (e: { exitCode: number }) => void) => (onExit = cb),
+        write: (d: string) => void p.written.push(d),
+        resize: (c: number, r: number) => void (p.size = [c, r]),
+        kill: () => void (p.killed = true),
+        out: (d: string) => onData(d),
+        exit: (c: number) => onExit({ exitCode: c })
+      }
+      ptys.push(p)
+      return p
+    }
+  )
+  const tick = () => new Promise((r) => setTimeout(r, 30))
+  const dir = mkdtempSync(join(tmpdir(), 'lc-term-'))
+  const a = await mgr.open({ cwd: dir, cols: 9999, rows: 0 }, 'alice')
+  assert.equal(a.cwd, dir)
+  assert.deepEqual([a.cols, a.rows], [500, 1], 'sizes are clamped')
+  const home = await mgr.open({ cwd: join(dir, 'missing') }, 'alice')
+  assert.equal(home.cwd, homedir(), 'a folder that isn’t there: home')
+  assert.equal(ptys[0].opts.env.TERM, 'xterm-256color')
+  // output comes batched, with how far it reaches; attach redraws it all
+  ptys[0].out('hel')
+  ptys[0].out('lo')
+  await tick()
+  const data = events.filter((e) => e.type === 'data')
+  assert.equal(data.length, 1, 'quick output goes out once')
+  assert.deepEqual(data[0], { type: 'data', id: a.id, owner: 'alice', data: 'hello', end: 5 })
+  ptys[0].out('!')
+  const at = mgr.attach(a.id, 'alice')
+  assert.equal(at.buffer, 'hello!')
+  assert.equal(at.end, 6, 'attach counts output not sent yet')
+  ptys[0].out('x'.repeat(SCROLLBACK_CHARS + 10))
+  assert.equal(mgr.attach(a.id, 'alice').buffer.length, SCROLLBACK_CHARS, 'the kept output is capped')
+  // keys reach the shell; resizes are clamped
+  mgr.write(a.id, 'ls\r', 'alice')
+  mgr.write(a.id, 42, 'alice')
+  assert.deepEqual(ptys[0].written, ['ls\r'])
+  mgr.resize(a.id, 120, 9999, 'alice')
+  assert.deepEqual(ptys[0].size, [120, 200])
+  // someone else's terminal is the same as none
+  assert.deepEqual(mgr.list('bob'), [])
+  assert.throws(() => mgr.attach(a.id, 'bob'), /closed/)
+  assert.throws(() => mgr.write(a.id, 'rm -rf ~\r', 'bob'), /closed/)
+  assert.throws(() => mgr.close(a.id, 'bob'), /closed/)
+  assert.throws(() => mgr.attach(a.id), /closed/, 'the desktop’s own list is separate too')
+  assert.equal(mgr.list('alice').length, 2)
+  // the shell exits: the tab stays, marked; closing stops it
+  ptys[1].exit(3)
+  assert.equal(mgr.list('alice')[1].exitCode, 3)
+  assert.ok(events.some((e) => e.type === 'exit' && e.id === home.id && e.exitCode === 3))
+  mgr.close(home.id, 'alice')
+  assert.equal(mgr.list('alice').length, 1)
+  // at most a few per person
+  for (let i = 1; i < MAX_TERMINALS; i++) await mgr.open({}, 'alice')
+  await assert.rejects(mgr.open({}, 'alice'), /terminals open/)
+  await mgr.open({}, 'bob')
+  // an account removed: their shells go
+  mgr.closeFor('alice')
+  assert.equal(mgr.list('alice').length, 0)
+  assert.ok(ptys[0].killed)
+  assert.equal(mgr.list('bob').length, 1)
+  mgr.closeAll()
+  assert.equal(mgr.list('bob').length, 0)
+  // Photon's own settings stay out of the shell
+  const env = terminalEnv({ PATH: '/bin', LOCALCLAUDE_SECRET: 's', ELECTRON_RUN_AS_NODE: '1', HOME: '/h' })
+  assert.deepEqual([env.PATH, env.HOME, env.LOCALCLAUDE_SECRET, env.ELECTRON_RUN_AS_NODE, env.TERM_PROGRAM], ['/bin', '/h', undefined, undefined, 'Photon'])
+  assert.equal(defaultShell('win32').file, 'powershell.exe')
+  assert.equal(defaultShell('linux', { SHELL: '/no/such/shell' }).file.startsWith('/bin/'), true)
+  // browser version: guests don't get it; its calls are the terminal feature
+  assert.equal(featureOfCall('terminal:open', [{}]), 'terminal')
+  assert.equal(featureOfCall('terminal:write', ['x', 'y']), 'terminal')
+  const policy = new FeaturePolicy(join(dir, 'features.json'))
+  assert.equal(policy.resolve('guest', 'g').features.terminal, false)
+  assert.equal(policy.resolve('admin', 'a').features.terminal, true)
+  console.log('✓ integrated terminal: a shell per tab, output batched and kept for redraw, sizes clamped, only yours, a few at a time, closed with your account; guests don’t get it')
 }

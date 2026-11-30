@@ -39,6 +39,8 @@ export const LIMITS = {
   signIn: { max: 60, windowMs: 60_000 },
   /** API calls per person */
   api: { max: 600, windowMs: 60_000 },
+  /** keys typed into a terminal, per person */
+  typing: { max: 6000, windowMs: 60_000 },
   /** messages per person */
   messages: { max: 20, windowMs: 60_000 },
   /** file uploads per person */

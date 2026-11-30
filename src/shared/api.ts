@@ -2,6 +2,7 @@
 // Electron window (preload, IPC) and in a browser (the self-hosted server mode).
 import type { Schedule, ScheduleInput } from './schedules'
 import type { SyncStatus } from './sync'
+import type { TerminalEvent, TerminalInfo } from './terminal'
 import type { Transcript, VoiceProvider, VoiceStatus } from './voice'
 import type {
   WebSessionInfo,
@@ -259,6 +260,14 @@ export function makeApi(t: ApiTransport) {
     syncDisconnect: () => inv<SyncStatus>('sync:disconnect'),
     syncNow: () => inv<SyncStatus>('sync:now'),
     onSyncStatus: (cb: (s: SyncStatus) => void) => on<SyncStatus>('sync:status', cb),
+    // ---- the integrated terminal (browser version: admins only, on the server)
+    terminalOpen: (opts: { cwd?: string; cols?: number; rows?: number }) => inv<TerminalInfo>('terminal:open', opts),
+    terminalList: () => inv<TerminalInfo[]>('terminal:list'),
+    terminalAttach: (id: string) => inv<{ info: TerminalInfo; buffer: string; end: number }>('terminal:attach', id),
+    terminalWrite: (id: string, data: string) => inv<void>('terminal:write', id, data),
+    terminalResize: (id: string, cols: number, rows: number) => inv<void>('terminal:resize', id, cols, rows),
+    terminalClose: (id: string) => inv<void>('terminal:close', id),
+    onTerminal: (cb: (e: TerminalEvent) => void) => on<TerminalEvent>('terminal:event', cb),
     /** browser version only: who is signed in to Photon here, and their role */
     webSession: () => inv<WebSessionInfo | null>('web:session'),
     /** browser version: an admin changed what this person may use here (Admin → Features) */

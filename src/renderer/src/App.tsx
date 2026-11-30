@@ -32,7 +32,9 @@ import { CommandPalette, type PaletteItem } from './components/CommandPalette'
 import { KEY_ACTIONS, comboFromEvent, normalizeAppearance, resolveBindings, LIMITS } from '../../shared/customize'
 import type { ModInfo } from '../../shared/types'
 import { ChatView } from './components/ChatView'
-import { ArtifactsView, DesignsView, ExportDialog, ProjectView, ProjectsView, SchedulesView, SettingsDialog, SetupScreen } from './lazy'
+import { ArtifactsView, DesignsView, ExportDialog, ProjectView, ProjectsView, SchedulesView, SettingsDialog, SetupScreen, TerminalPanel } from './lazy'
+import { useFeatures } from './web/useFeatures'
+import { canManage, useWebUser } from './web/useWebUser'
 import { LockScreen } from './components/LockScreen'
 import { PasswordDialog } from './components/PasswordDialog'
 import type { TranscriptMode } from './components/MessageView'
@@ -593,6 +595,24 @@ export default function App() {
     },
     [settings, updateSettings]
   )
+  // the integrated terminal: on the desktop, or for an admin in the browser version (a shell on the server)
+  const can = useFeatures()
+  const webUser = useWebUser()
+  const terminalAllowed = can.terminal && canManage(webUser)
+  const [terminalOpen, setTerminalOpen] = useState(() => {
+    try {
+      return localStorage.getItem('photon.terminal.open') === '1'
+    } catch {
+      return false
+    }
+  })
+  useEffect(() => {
+    try {
+      localStorage.setItem('photon.terminal.open', terminalOpen ? '1' : '0')
+    } catch {
+      /* no storage */
+    }
+  }, [terminalOpen])
   const actions = useMemo<Record<string, () => void>>(
     () => ({
       commandPalette: () => setPaletteOpen((o) => !o),
@@ -601,6 +621,9 @@ export default function App() {
       appearance: () => setSettingsOpen('appearance'),
       toggleSidebar: () => sidebar.toggle(),
       toggleTranscript: () => setTranscript(transcript === 'verbose' ? 'normal' : 'verbose'),
+      toggleTerminal: () => {
+        if (terminalAllowed) setTerminalOpen((o) => !o)
+      },
       find: () => {
         if (page.kind === 'chat' && activeId) setFindRequest({ query: window.getSelection()?.toString().trim().slice(0, 100) ?? '', n: Date.now() })
       },
@@ -625,11 +648,21 @@ export default function App() {
       design: () => setPage({ kind: 'designs' }),
       reloadMods: () => void reloadMods().then(() => setToast({ text: 'Mods reloaded.' }))
     }),
-    [newChat, sidebar, setTranscript, transcript, page, activeId, stepNav, updateSettings, cycleTheme, zoomBy, reloadMods]
+    [newChat, sidebar, setTranscript, transcript, page, activeId, stepNav, updateSettings, cycleTheme, zoomBy, reloadMods, terminalAllowed]
   )
 
   // keyboard shortcuts: yours from Settings → Keyboard, then the ones mods' commands ask for
   const bindings = useMemo(() => resolveBindings(settings?.keybindings), [settings?.keybindings])
+  // in the terminal, keys belong to the shell, except the panel's own shortcut (and, on a Mac, Photon's ⌘ shortcuts)
+  const passTerminalKey = useCallback(
+    (e: KeyboardEvent): boolean => {
+      const c = comboFromEvent(e, isMac)
+      if (!c) return false
+      if (c === bindings.toggleTerminal) return true
+      return isMac && e.metaKey && Object.values(bindings).includes(c)
+    },
+    [bindings]
+  )
   useEffect(() => {
     const byCombo = new Map<string, () => unknown>()
     for (const act of KEY_ACTIONS) {
@@ -680,6 +713,7 @@ export default function App() {
       appearance: 'palette',
       toggleSidebar: 'sidebar',
       toggleTranscript: 'list',
+      toggleTerminal: 'terminal',
       find: 'search',
       export: 'download',
       back: 'back',
@@ -1050,6 +1084,11 @@ export default function App() {
           </div>
         )}
         </Suspense>
+        {terminalAllowed && terminalOpen && (
+          <Suspense fallback={null}>
+            <TerminalPanel cwd={active?.cwd ?? settings.defaultCwd} onClose={() => setTerminalOpen(false)} passKey={passTerminalKey} />
+          </Suspense>
+        )}
       </main>
       <Suspense fallback={null}>
       {settingsOpen && (

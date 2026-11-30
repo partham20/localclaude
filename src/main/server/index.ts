@@ -113,6 +113,8 @@ interface PendingSignup {
 }
 
 const ctx = new AsyncLocalStorage<CallContext>()
+/** terminal calls from a browser, and how many arguments each takes (the server adds who is asking) */
+const TERMINAL_CALLS: Record<string, number> = { 'terminal:open': 1, 'terminal:list': 0, 'terminal:attach': 1, 'terminal:write': 2, 'terminal:resize': 3, 'terminal:close': 1 }
 /** the parts of a chat the server looks at */
 type SessionMetaLite = { id: string; engine?: string; model?: string; permissionMode?: string }
 
@@ -182,7 +184,8 @@ export class WebServer {
     api: new RateLimiter(LIMITS.api.max, LIMITS.api.windowMs),
     messages: new RateLimiter(LIMITS.messages.max, LIMITS.messages.windowMs),
     uploads: new RateLimiter(LIMITS.uploads.max, LIMITS.uploads.windowMs),
-    sync: new RateLimiter(LIMITS.api.max, LIMITS.api.windowMs)
+    sync: new RateLimiter(LIMITS.api.max, LIMITS.api.windowMs),
+    typing: new RateLimiter(LIMITS.typing.max, LIMITS.typing.windowMs)
   }
   /** who sent the last message in each chat, so its reply's tokens count for them */
   private lastSender = new Map<string, { userId: string; deviceId?: string; engine: string; model: string }>()
@@ -245,6 +248,12 @@ export class WebServer {
     const routed = e?.type === 'permission-cancel' && e.requestId ? { type: 'cancel-for', sessionId: this.permChat.get(e.requestId) } : payload
     if (e?.type === 'permission-cancel' && e.requestId) this.permChat.delete(e.requestId)
     const data = `data: ${encodeWire({ ch: channel, payload })}\n\n`
+    // a terminal's output: only the admin who opened it
+    if (channel === 'terminal:event') {
+      const owner = (payload as { owner?: string } | null)?.owner
+      for (const c of this.clients.values()) if (owner && c.userId === owner && c.role === 'admin') c.res.write(data)
+      return
+    }
     // a scheduled task changed: only its owner hears
     if (channel === 'schedules:changed') {
       const owner = (payload as { owner?: string } | null)?.owner
@@ -505,6 +514,16 @@ export class WebServer {
    * Returns undefined for calls the app answers.
    */
   private async personalCall(user: WebUser, ch: string, args: unknown[], deviceId?: string): Promise<{ value: unknown; serverChange?: boolean } | { error: string } | undefined> {
+    // the terminal is a shell on the server: admins only, and each terminal only for whoever opened it
+    if (ch.startsWith('terminal:')) {
+      const n = TERMINAL_CALLS[ch]
+      const fn = this.o.handlers.get(ch)
+      if (n === undefined || !fn) return { error: `Unknown call ${ch}` }
+      if (user.role !== 'admin') return { error: 'Only an admin can use the terminal on this Photon.' }
+      const a = args.slice(0, n)
+      while (a.length < n) a.push(undefined)
+      return { value: await fn(...a, user.id) }
+    }
     const p = this.o.personal
     if (!p) return undefined
     if (ch === 'web:push') return { value: await this.pushCall(user, String(args[0]), args[1], args[2]) }
@@ -1172,7 +1191,9 @@ export class WebServer {
       if (method === 'POST' && (req.headers['x-localclaude'] !== '1' || !this.sameOrigin(req))) return send(res, 403, 'text/plain', 'Forbidden')
       if (path === '/api/events' && method === 'GET') return this.events(req, res, user, signed.hash, deviceId)
       if (method === 'POST' && (path === '/api/invoke' || path === '/api/upload')) {
-        const wait = (path === '/api/upload' ? this.limits.uploads : this.limits.api).hit(user.id)
+        // keys typed into a terminal come one call each: they have their own (higher) limit
+        const typing = path === '/api/invoke' && req.headers['x-localclaude-call'] === 'terminal:write'
+        const wait = (path === '/api/upload' ? this.limits.uploads : typing ? this.limits.typing : this.limits.api).hit(user.id)
         if (wait) {
           this.record('rate.limited', { req, user, deviceId, detail: path === '/api/upload' ? 'uploads' : 'API calls', dedupe: `rate|${path}|${user.id}` })
           res.setHeader('Retry-After', String(wait))
@@ -1693,6 +1714,7 @@ export class WebServer {
             this.features.forgetUser(target.id)
             this.syncKeys.forgetUser(target.id)
             this.syncDeleted.forgetUser(target.id)
+            void this.o.handlers.get('terminal:closeFor')?.(target.id)
           }
           done = `${target.username} was removed.`
           break
@@ -2150,6 +2172,8 @@ export class WebServer {
     } catch {
       return send(res, 400, 'text/plain', 'Bad request')
     }
+    // the typing limit is only for typing
+    if (req.headers['x-localclaude-call'] === 'terminal:write' && ch !== 'terminal:write') return send(res, 400, 'text/plain', 'Bad request')
     const fn = this.o.handlers.get(ch)
     if (!fn) return json(res, 404, { ok: false, error: `Unknown call ${ch}` })
     const scope = this.scope(user.id, user.role)
@@ -2173,6 +2197,7 @@ export class WebServer {
         log('warn', `web: refused ${ch} for ${user.username} (${user.role})`)
         this.record('call.refused', { req, user, deviceId, detail: `${ch}: ${own.error}`, dedupe: `refused|${user.id}|${ch}` })
       }
+      if (ch === 'terminal:open' && !('error' in own)) this.record('terminal.opened', { req, user, deviceId, detail: (own.value as { cwd?: string } | undefined)?.cwd })
       if ('serverChange' in own && own.serverChange) this.record('server.changed', { req, user, deviceId, target: { kind: 'server', name: describeCall(ch, args) }, dedupe: `set|${user.id}|${describeCall(ch, args)}` })
       return this.sendWire(req, res, encodeWire('error' in own ? { ok: false, error: own.error } : { ok: true, value: own.value }))
     }
