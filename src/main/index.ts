@@ -59,6 +59,7 @@ import { createExampleMod, listMods, openModsFolder, serveModFile } from './mods
 import { stopComputerHelper } from './computer'
 import { attachContextMenu } from './contextMenu'
 import { createWorktree, removeAttemptWorktree, gitStatus } from './git'
+import { codexOn, isLocalUrl } from '../shared/codex'
 import { testMcpServer } from './mcpCheck'
 import { IMAGE_EXT, sniffImageType, thumbnail } from './images'
 import { KnowledgeService } from './knowledge'
@@ -212,6 +213,8 @@ function createWindow(): void {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // the app preview (Settings → Coding agent): your dev server, in a <webview> checked below
+      webviewTag: true,
       // tests render without showing a window (and can still take screenshots)
       offscreen: TEST_MODE
     }
@@ -235,6 +238,31 @@ function createWindow(): void {
       e.preventDefault()
       if (/^https?:\/\//.test(url)) void shell.openExternal(url)
     }
+  })
+
+  // The app preview shows only addresses on this computer, with no Node and no preload; links elsewhere
+  // open in your browser, and it can't open windows.
+  win.webContents.on('will-attach-webview', (e, prefs, params) => {
+    delete prefs.preload
+    prefs.nodeIntegration = false
+    prefs.nodeIntegrationInSubFrames = false
+    prefs.contextIsolation = true
+    prefs.sandbox = true
+    if (!isLocalUrl(params.src ?? '') || !codexOn(store.getSettings(), 'appPreview')) e.preventDefault()
+  })
+  win.webContents.on('did-attach-webview', (_e, wc) => {
+    wc.setWindowOpenHandler(({ url }) => {
+      if (/^https?:\/\//.test(url)) void shell.openExternal(url)
+      return { action: 'deny' }
+    })
+    wc.on('will-navigate', (e, url) => {
+      if (isLocalUrl(url)) return
+      e.preventDefault()
+      if (/^https?:\/\//.test(url)) void shell.openExternal(url)
+    })
+    wc.on('will-redirect', (e, url) => {
+      if (!isLocalUrl(url)) e.preventDefault()
+    })
   })
 
   if (process.env.ELECTRON_RENDERER_URL) void win.loadURL(process.env.ELECTRON_RENDERER_URL)

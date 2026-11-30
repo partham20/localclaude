@@ -81,3 +81,49 @@ export const FIX_REVIEW_PROMPT = `Fix the review comments on this branch's pull 
 4. Tell me what you fixed and what you left, one line per comment.
 
 If there's no open pull request for this branch, or \`gh\` isn't set up, tell me and stop.`
+
+/** An address on this computer, the only kind the app preview opens (your dev server). */
+export function isLocalUrl(url: string): boolean {
+  return /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(:\d{1,5})?(\/|\?|#|$)/i.test(url.trim())
+}
+
+/** What you typed in the preview's address box, as an address (a bare port means localhost). */
+export function previewUrl(input: string): string | null {
+  const t = input.trim()
+  if (/^\d{2,5}$/.test(t)) return `http://localhost:${t}/`
+  const u = /^[a-z]+:\/\//i.test(t) ? t : `http://${t}`
+  return isLocalUrl(u) ? u : null
+}
+
+/** An element you picked in the app preview. */
+export interface PreviewPick {
+  selector: string
+  tag: string
+  text: string
+  url: string
+}
+
+/**
+ * Run in the previewed page: highlight what's under the mouse, and resolve with the element you click
+ * (or null on Escape). The page's own clicks are held back while picking.
+ */
+export const PREVIEW_PICK_SCRIPT = `new Promise(function(done){
+function ok(s){return /^[A-Za-z][\\w-]*$/.test(s)}
+function cssPath(el){var parts=[];while(el&&el.nodeType===1&&el!==document.documentElement&&parts.length<6){if(el.id&&ok(el.id)){parts.unshift('#'+el.id);break}var tag=el.tagName.toLowerCase();if(tag==='body'){parts.unshift('body');break}var s=tag,cls=[].slice.call(el.classList).filter(ok).slice(0,2);if(cls.length)s+='.'+cls.join('.');var p=el.parentElement;if(p){var same=[].filter.call(p.children,function(c){return c.tagName===el.tagName});if(same.length>1)s+=':nth-of-type('+(same.indexOf(el)+1)+')'}parts.unshift(s);el=p}return parts.join(' > ')}
+var box=document.createElement('div');box.style.cssText='position:fixed;z-index:2147483647;pointer-events:none;border:2px solid #d97757;background:rgba(217,119,87,.12);border-radius:3px;box-sizing:border-box;display:none';document.documentElement.appendChild(box);
+var cur=document.documentElement.style.cursor;document.documentElement.style.cursor='crosshair';
+function show(el){var r=el.getBoundingClientRect();box.style.display='block';box.style.left=r.left+'px';box.style.top=r.top+'px';box.style.width=r.width+'px';box.style.height=r.height+'px'}
+function move(e){if(e.target&&e.target.nodeType===1)show(e.target)}
+function stop(e){e.preventDefault();e.stopPropagation();e.stopImmediatePropagation()}
+var held=['mousedown','mouseup','pointerdown','pointerup','dblclick','submit','contextmenu'];
+function end(v){document.removeEventListener('mousemove',move,true);document.removeEventListener('click',click,true);document.removeEventListener('keydown',key,true);held.forEach(function(t){document.removeEventListener(t,stop,true)});setTimeout(function(){box.remove()},600);document.documentElement.style.cursor=cur;done(v)}
+function click(e){stop(e);var el=e.target;if(!el||el.nodeType!==1)return;show(el);end({selector:cssPath(el),tag:el.tagName.toLowerCase(),text:(el.innerText||el.textContent||'').replace(/\\s+/g,' ').trim().slice(0,160),url:location.href})}
+function key(e){if(e.key==='Escape'){stop(e);end(null)}}
+document.addEventListener('mousemove',move,true);document.addEventListener('click',click,true);document.addEventListener('keydown',key,true);held.forEach(function(t){document.addEventListener(t,stop,true)});
+})`
+
+/** Your note about a picked element, as it goes into your message to Claude. */
+export function previewNote(pick: PreviewPick, note: string): string {
+  const what = `the <${pick.tag}>${pick.text ? ` “${pick.text.slice(0, 80)}”` : ''}`
+  return `On my running app at ${pick.url}, ${what} (\`${pick.selector}\`): ${note.trim()}`
+}

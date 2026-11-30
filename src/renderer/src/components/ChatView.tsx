@@ -1,5 +1,6 @@
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { fenced } from '../../../shared/format'
+import { AppPreviewPanel } from './AppPreviewPanel'
 import { FIX_REVIEW_PROMPT, PULL_REQUEST_PROMPT, REVIEW_PROMPT, codexOn } from '../../../shared/codex'
 import { isArtifactTool, parsedInput, type ToolPart } from '../../../shared/steps'
 import type { AppSettings, Artifact, Attachment, ChatMessage, GitStatus, ImageRef, PermissionModeUI, PermissionRequest, Project, RateLimitInfo, RemoteState, SessionMeta } from '../../../shared/types'
@@ -158,6 +159,7 @@ export function ChatView(props: {
   const [lightbox, setLightbox] = useState<{ images: ImageRef[]; index: number } | null>(null)
   /** the "Files changed" side panel (the artifact panel and it take turns) */
   const [filesOpen, setFilesOpen] = useState(false)
+  const [previewOpen, setPreviewOpen] = useState(false)
   const [git, setGit] = useState<GitStatus | null>(null)
   const [askWorktree, setAskWorktree] = useState(false)
   const [remoteOpen, setRemoteOpen] = useState(false)
@@ -757,11 +759,25 @@ export function ChatView(props: {
           >
             <Icon name="globe" size={18} />
           </button>
+          {!api.isWeb && !design && codexOn(props.settings, 'appPreview', can) && (
+            <button
+              className={'icon-btn' + (previewOpen ? ' on' : '')}
+              onClick={() => {
+                setPreviewOpen(!previewOpen)
+                setFilesOpen(false)
+                setPanel(null)
+              }}
+              title="Your running app: open your dev server here and comment on any part of it"
+            >
+              <Icon name="eye" size={18} />
+            </button>
+          )}
           {files.length > 0 && (
             <button
               className={'icon-btn files-btn' + (filesOpen ? ' on' : '')}
               onClick={() => {
                 setFilesOpen(!filesOpen)
+                setPreviewOpen(false)
                 setPanel(null)
               }}
               title={`Files changed (${files.length})`}
@@ -1316,6 +1332,16 @@ export function ChatView(props: {
         )}
         {panel && !design && (
           <ArtifactPanel sessionId={meta.id} artifacts={props.artifacts} state={panel} onState={setPanel} onClose={() => setPanel(null)} busy={busy} onFix={fixArtifact} />
+        )}
+        {previewOpen && !filesOpen && !panel && !design && !api.isWeb && (
+          <AppPreviewPanel
+            chatId={meta.id}
+            onClose={() => setPreviewOpen(false)}
+            onNote={(n) => {
+              setText((cur) => (cur.trim() ? cur.replace(/\s*$/, '\n\n') + n : n))
+              taRef.current?.focus()
+            }}
+          />
         )}
         {filesOpen && !panel && !design && (
           <FilesPanel files={files} cwd={meta.cwd} canUndo={canRewind && !busy} onUndo={() => setRewind({ messageId: null })}

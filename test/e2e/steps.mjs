@@ -578,6 +578,61 @@ export const steps = [
     }
   },
   {
+    name: 'Coding agent: Review, several tries at once, keep one, and comment on your running app',
+    run: async (c) => {
+      const repo = c.file('repo')
+      // the Review button sends Claude a review that edits nothing
+      await c.page("__t.click(__t.q('.git-menu .menu-trigger'))")
+      await c.menuItem('Review changes')
+      await c.waitFor('review sent', "[...document.querySelectorAll('.turn')].some((t) => t.innerText.includes('Echo: Review the changes in this folder')) && !__t.q('.send.stop')", 15000)
+      // two tries at once: two chats, each in its own worktree
+      await c.page("__t.click(__t.q('.side-new'))")
+      await c.waitFor('new chat', "!__t.q('.msg-user') && !!__t.q('.composer-input')")
+      c.answers.push(repo)
+      await c.page("__t.click(__t.q('.title-menu .menu-trigger'))")
+      await c.menuItem('Change')
+      await c.waitFor('tries menu', "!!__t.q('.tries-menu .menu-trigger')")
+      await c.page("__t.click(__t.q('.tries-menu .menu-trigger'))")
+      await c.menuItem('2 tries at once')
+      await c.waitFor('two tries picked', "__t.text('.tries-menu .menu-trigger').includes('2 tries')")
+      await c.send('hello tries', 'Echo: hello tries')
+      await c.waitFor('tries bar', "__t.qa('.tries-chip').length === 2 && __t.qa('.session-title').filter((s) => /· try [12]$/.test(s.textContent)).length === 2", 30000)
+      const wts = c.list(c.file('repo-worktrees')).filter((n) => /^try-[a-z0-9]+-[12]$/.test(n))
+      if (wts.length !== 2) throw new Error('expected two try worktrees, found ' + wts.join(', '))
+      await c.page("__t.click(__t.qa('.tries-chip')[1])")
+      await c.waitFor('try 2 open', "__t.q('.tries-chip.on')?.textContent === '2' && [...document.querySelectorAll('.turn')].some((t) => t.innerText.includes('Echo: hello tries'))", 15000)
+      await c.shot('several-tries')
+      await c.page('window.confirm = () => true; true')
+      await c.page("__t.click(__t.byText('.tries-bar .btn', 'Keep this one'))")
+      await c.waitFor('other try gone', "!__t.q('.tries-bar') && __t.qa('.session-title').filter((s) => /· try [12]$/.test(s.textContent)).length === 1", 30000)
+      const left = c.list(c.file('repo-worktrees')).filter((n) => /^try-[a-z0-9]+-[12]$/.test(n))
+      if (left.length !== 1 || !left[0].endsWith('-2')) throw new Error('expected only try 2’s worktree, found ' + left.join(', '))
+      // your running app beside the chat: pick its Save button and the note goes into your message
+      const { createServer } = await import('node:http')
+      const server = createServer((_q, r) => r.end('<!doctype html><html><body><h1>My app</h1><button id="save">Save</button></body></html>'))
+      await new Promise((done) => server.listen(0, '127.0.0.1', done))
+      const port = server.address().port
+      try {
+        await c.page(`__t.click(__t.q('button[title^="Your running app"]'))`)
+        await c.waitFor('preview panel', "!!__t.q('.preview-panel .preview-url input')")
+        await c.page(`(() => { const i = __t.q('.preview-url input'); __t.setValue(i, '127.0.0.1:${port}'); i.form.requestSubmit(); return true })()`)
+        await c.waitFor('app loaded', `__t.q('webview')?.getURL?.() === 'http://127.0.0.1:${port}/' && __t.q('webview').executeJavaScript("document.readyState === 'complete' && !!document.getElementById('save')")`, 15000)
+        await c.page("__t.click(__t.byText('.preview-panel .btn', 'Comment'))")
+        await c.waitFor('picking', "__t.text('.preview-panel .btn.primary') === 'Click something…'")
+        await c.page("__t.q('webview').executeJavaScript(\"document.getElementById('save').click(); true\")")
+        await c.waitFor('note box', "!!__t.q('.preview-note textarea')")
+        await c.page("__t.setValue(__t.q('.preview-note textarea'), 'Make it green')")
+        await c.page("__t.click(__t.byText('.preview-note .btn', 'Add to message'))")
+        await c.waitFor('note in the message', `__t.q('.composer-input').value === ${JSON.stringify(`On my running app at http://127.0.0.1:${port}/, the <button> “Save” (\`#save\`): Make it green`)}`)
+        await c.shot('app-preview')
+        await c.page("__t.setValue(__t.q('.composer-input'), '')")
+        await c.page(`__t.click(__t.q('button[title^="Your running app"]'))`)
+      } finally {
+        server.close()
+      }
+    }
+  },
+  {
     name: 'MCP servers: add one with the form, test it, switch it off',
     run: async (c) => {
       const script = c.file('weather-mcp.mjs')
