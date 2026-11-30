@@ -26,8 +26,15 @@ export type FeatureKey =
   | 'obsidian'
   | 'terminal'
   | 'fullAccess'
+  | 'attempts'
+  | 'pullRequests'
+  | 'codeReview'
+  | 'sandbox'
+  | 'agentsMd'
+  | 'followUps'
+  | 'appPreview'
 
-export type FeatureGroup = 'chat' | 'content' | 'tools' | 'safety'
+export type FeatureGroup = 'chat' | 'content' | 'tools' | 'agent' | 'safety'
 
 export interface FeatureInfo {
   key: FeatureKey
@@ -41,6 +48,7 @@ export const FEATURE_GROUPS: { id: FeatureGroup; label: string }[] = [
   { id: 'chat', label: 'Chatting' },
   { id: 'content', label: 'Projects, memory and what Claude makes' },
   { id: 'tools', label: 'Tools Claude can use' },
+  { id: 'agent', label: 'Coding agent' },
   { id: 'safety', label: 'Safety' }
 ]
 
@@ -67,6 +75,13 @@ export const FEATURES: FeatureInfo[] = [
   { key: 'computerUse', label: 'Computer use', hint: 'Screenshots, mouse and keyboard on the server’s screen', group: 'tools' },
   { key: 'obsidian', label: 'Obsidian vault', hint: 'Searching, writing and syncing the linked vault', group: 'tools' },
   { key: 'terminal', label: 'Terminal', hint: 'A shell on the server under the chat (admins only)', group: 'tools' },
+  { key: 'attempts', label: 'Several tries at once', hint: 'Running one ask 2 to 4 times in separate worktrees', group: 'agent' },
+  { key: 'pullRequests', label: 'Pull requests from a chat', hint: 'Committing, pushing and opening pull requests, and fixing their review comments', group: 'agent' },
+  { key: 'codeReview', label: 'Review button', hint: 'Claude reviewing the folder’s changes for bugs', group: 'agent' },
+  { key: 'sandbox', label: 'Sandbox for Claude Code', hint: 'Turning on the OS sandbox for Claude’s commands', group: 'agent' },
+  { key: 'agentsMd', label: 'Read AGENTS.md', hint: 'Claude Code chats following the folder’s AGENTS.md', group: 'agent' },
+  { key: 'followUps', label: 'Follow-ups and scheduled chats', hint: 'Claude scheduling its own follow-ups, and scheduled tasks carrying on in one chat', group: 'agent' },
+  { key: 'appPreview', label: 'Comment on your running app', hint: 'The app preview beside the chat, with notes for Claude', group: 'agent' },
   { key: 'fullAccess', label: 'Full access and Auto modes', hint: 'Letting Claude work without asking first', group: 'safety' }
 ]
 

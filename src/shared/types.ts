@@ -1,4 +1,5 @@
 // Types shared between the Electron main process, preload and renderer.
+import type { CodexSettings } from './codex'
 import { DEFAULT_APPEARANCE, type Appearance } from './customize'
 import type { GuardMode } from './guard'
 import type { FeatureAccess } from './features'
@@ -40,6 +41,8 @@ export interface McpTestResult {
 }
 
 export interface AppSettings {
+  /** coding-agent extras (Settings → Coding agent); left out means each one's default */
+  codex?: CodexSettings
   defaultCwd: string
   defaultModel: string // '' = Claude Code default
   defaultPermissionMode: PermissionModeUI

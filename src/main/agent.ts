@@ -4,7 +4,7 @@ import type { HookInput, HookJSONOutput, Options, PermissionResult, Query, SDKMe
 import { skillOverrides } from './extensions'
 import { withMcpAuth } from './mcpAuth'
 import { randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename } from 'node:path'
 import { applyEvent, toolResultToText } from '../shared/reducer'
@@ -57,6 +57,7 @@ import { DeepSeekSession } from './deepseek'
 import { OpenCodeSession } from './opencode'
 import { engineLabel } from '../shared/deepseek'
 import { continueEarlier, keepEarlier } from './earlier'
+import { codexOn } from '../shared/codex'
 export { keepEarlier, MAX_EARLIER } from './earlier'
 import { checkToolUse, ruleLabel, type GuardContext, type GuardHit } from './guard'
 
@@ -328,7 +329,13 @@ class AgentSession {
         type: 'preset',
         preset: 'claude_code',
         append: systemAppend(
-          [s.userName?.trim() ? `The user's name is ${s.userName.trim()}.` : '', s.appendSystemPrompt].filter(Boolean).join('\n\n'),
+          [
+            s.userName?.trim() ? `The user's name is ${s.userName.trim()}.` : '',
+            s.appendSystemPrompt,
+            codexOn(s, 'agentsMd') && !design ? agentsMdPrompt(this.meta.cwd) : ''
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
           project,
           this.store,
           s.memory ? { global: globalMemory() } : null,
@@ -345,6 +352,9 @@ class AgentSession {
       // designs leave out the MCP servers from your Claude Code settings and plugins too
       strictMcpConfig: design || personal?.strictMcp || undefined,
       extraArgs: s.chromeIntegration && !design ? { chrome: null } : undefined,
+      // Settings → Coding agent → Sandbox: shell commands run in the OS sandbox (Seatbelt on macOS,
+      // bubblewrap on Linux). Where it can't run, Claude Code carries on without it rather than failing.
+      sandbox: codexOn(s, 'sandbox') && !design ? { enabled: true, failIfUnavailable: false } : undefined,
       effort: s.effort || undefined,
       resume: this.meta.sdkSessionId,
       resumeSessionAt: this.meta.sdkSessionId ? this.meta.resumeAt : undefined,
@@ -1124,6 +1134,30 @@ export interface VaultPrompt {
 /** A temporary chat nobody has written in for this long is deleted (one left open in a closed browser). */
 export const TEMPORARY_IDLE_MS = 12 * 60 * 60_000
 
+/** The most of a folder's AGENTS.md that goes into the system prompt. */
+export const AGENTS_MD_LIMIT = 20_000
+
+/**
+ * A folder's AGENTS.md (the instructions file Codex and other agents read), for Claude Code, which only
+ * reads CLAUDE.md. Left out when there is none, or when CLAUDE.md already imports it (`@AGENTS.md`).
+ */
+export function agentsMdPrompt(cwd: string): string {
+  try {
+    const file = `${cwd}/AGENTS.md`
+    if (!cwd || !existsSync(file)) return ''
+    for (const name of ['CLAUDE.md', '.claude/CLAUDE.md']) {
+      const claude = `${cwd}/${name}`
+      if (existsSync(claude) && /@\.?\/?AGENTS\.md\b/.test(readFileSync(claude, 'utf8'))) return ''
+    }
+    let text = readFileSync(file, 'utf8').trim()
+    if (!text) return ''
+    if (text.length > AGENTS_MD_LIMIT) text = `${text.slice(0, AGENTS_MD_LIMIT)}\n[… cut: AGENTS.md is longer than ${AGENTS_MD_LIMIT} characters]`
+    return `This folder has an AGENTS.md, the instructions file other coding agents read. Follow it as you would CLAUDE.md:\n<agents_md>\n${text}\n</agents_md>`
+  } catch {
+    return ''
+  }
+}
+
 export function systemAppend(
   personal: string,
   project: Project | undefined,
@@ -1261,7 +1295,7 @@ export class SessionManager {
     return () => {
       const base = this.store.getSettings()
       const own = this.deps.personal?.(id)?.settings
-      const merged = own ? { ...base, ...own } : base
+      const merged = own ? { ...base, ...own, ...(own.codex ? { codex: { ...base.codex, ...own.codex } } : {}) } : base
       // a temporary chat neither reads nor writes memory, other chats or notes
       const temporary = (this.sessions.get(id)?.meta ?? this.store.getSession(id))?.temporary
       return temporary ? { ...merged, memory: false, chatSearch: false, obsidianWrite: false } : merged

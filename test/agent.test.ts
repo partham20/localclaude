@@ -2,7 +2,8 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { AVATAR_MAX_LENGTH, isAvatarImage } from '../src/shared/avatar'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import { MAX_EARLIER, PROJECT_KNOWLEDGE_LIMIT, SessionManager, keepEarlier, systemAppend } from '../src/main/agent'
+import { MAX_EARLIER, PROJECT_KNOWLEDGE_LIMIT, SessionManager, agentsMdPrompt, keepEarlier, systemAppend } from '../src/main/agent'
+import { CODEX_FEATURES, codexOn } from '../src/shared/codex'
 import { continueEarlier } from '../src/main/earlier'
 import { viewVersions } from '../src/shared/versions'
 import { removeTranscript } from '../src/main/transcripts'
@@ -51,7 +52,7 @@ import { ServerBackups, UpdateCheck, isNewer, metricsText } from '../src/main/se
 import { markdownHtml } from '../src/main/server/pages'
 import { ChatOwners } from '../src/main/server/owners'
 import { FeaturePolicy, accessKey, emptyWhenOff, featureArgs, featureOfCall, featureOffText, settingsOverlay } from '../src/main/server/features'
-import { FEATURE_KEYS } from '../src/shared/features'
+import { FEATURES, FEATURE_KEYS } from '../src/shared/features'
 import { describeAgent } from '../src/main/server/devices'
 import { UsageLog, dayStart, limitFromForm, toCsv, type UsageEvent } from '../src/main/server/usage'
 import { AuditLog, auditCsv, describeCall } from '../src/main/server/audit'
@@ -294,6 +295,34 @@ async function computerUseOption() {
   const off = (mgr as any).get(mgr.create(process.cwd()).id).buildOptions()
   assert.equal(off.mcpServers['computer-use'], undefined)
   console.log('✓ computer use: in-process MCP server only when enabled')
+}
+
+async function codingAgentOptions() {
+  const st = store.getSettings
+  const dir = mkdtempSync(join(tmpdir(), 'lc-agents-'))
+  // off by default: no sandbox; AGENTS.md is read when there is one
+  writeFileSync(join(dir, 'AGENTS.md'), 'Run make check before you finish.')
+  let opts = (mgr as any).get(mgr.create(dir).id).buildOptions()
+  assert.equal(opts.sandbox, undefined)
+  assert.ok(opts.systemPrompt.append.includes('<agents_md>\nRun make check before you finish.\n</agents_md>'))
+  // switched on: the sandbox runs where it can, AGENTS.md left out when switched off
+  store.getSettings = () => ({ ...st(), codex: { sandbox: true, agentsMd: false } })
+  opts = (mgr as any).get(mgr.create(dir).id).buildOptions()
+  assert.deepEqual(opts.sandbox, { enabled: true, failIfUnavailable: false })
+  assert.ok(!(opts.systemPrompt.append ?? '').includes('agents_md'))
+  store.getSettings = st
+  // CLAUDE.md that already imports it: not twice
+  writeFileSync(join(dir, 'CLAUDE.md'), 'See @AGENTS.md')
+  assert.equal(agentsMdPrompt(dir), '')
+  assert.equal(agentsMdPrompt(join(dir, 'missing')), '')
+  // the setting, the default, and the admin's off
+  assert.equal(codexOn({}, 'sandbox'), false)
+  assert.equal(codexOn({}, 'attempts'), true)
+  assert.equal(codexOn({ codex: { attempts: false } }, 'attempts'), false)
+  assert.equal(codexOn({ codex: { sandbox: true } }, 'sandbox', { sandbox: false }), false)
+  assert.equal(CODEX_FEATURES.every((f) => FEATURES.some((x) => x.key === f.key && x.group === 'agent')), true)
+  rmSync(dir, { recursive: true, force: true })
+  console.log('✓ coding agent: sandbox and AGENTS.md follow Settings, admin off wins')
 }
 
 async function artifactTool() {
@@ -2909,6 +2938,7 @@ async function webPush(): Promise<void> {
 await checkpointsAndRewind()
 await slashCommandOutput()
 await computerUseOption()
+await codingAgentOptions()
 diffHelpers()
 await artifactTool()
 function modelMenu(): void {

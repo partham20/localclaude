@@ -33,6 +33,7 @@ import type { PersonalContext } from '../agent'
 import type { AgentEvent, AppSettings, MemoryItem, Project } from '../../shared/types'
 import { newTotpSecret, otpauthUrl, verifyTotp } from './totp'
 import { SyncKeys, SyncTombstones } from './sync'
+import { CODEX_FEATURES } from '../../shared/codex'
 import { validChatId, type ChatSyncSide } from '../chatSync'
 import type { SyncChat } from '../../shared/sync'
 
@@ -53,7 +54,20 @@ export interface PersonalStore {
 }
 
 /** Settings each person keeps for themselves; the rest are the server's and only an admin changes them. */
-export const PERSONAL_SETTINGS = new Set<keyof AppSettings>(['theme', 'replyFont', 'uiFont', 'appearance', 'keybindings', 'userName', 'userAvatar', 'defaultModel', 'defaultPermissionMode', 'showAllChats', 'voiceLanguage', 'voiceProvider'])
+export const PERSONAL_SETTINGS = new Set<keyof AppSettings>(['theme', 'replyFont', 'uiFont', 'appearance', 'keybindings', 'userName', 'userAvatar', 'defaultModel', 'defaultPermissionMode', 'showAllChats', 'voiceLanguage', 'voiceProvider', 'codex'])
+
+/** Settings with others on top, the coding-agent switches merged one by one (an admin's off wins). */
+function cleanCodex(v: unknown): AppSettings['codex'] {
+  const out: Record<string, boolean> = {}
+  if (v && typeof v === 'object') for (const c of CODEX_FEATURES) if (typeof (v as Record<string, unknown>)[c.key] === 'boolean') out[c.key] = (v as Record<string, boolean>)[c.key]
+  return out
+}
+
+function withCodex(base: Partial<AppSettings>, top: Partial<AppSettings>): Partial<AppSettings> {
+  const out = { ...base, ...top }
+  if (base.codex || top.codex) out.codex = { ...base.codex, ...top.codex }
+  return out
+}
 
 export interface WebServerOptions {
   /** each person's memory and settings (left out in tests that don't need them) */
@@ -436,7 +450,7 @@ export class WebServer {
     const access = this.accessFor(by, sender?.userId === by.id ? sender.deviceId : undefined)
     return {
       memory: this.memoryOf(userId),
-      settings: { userName: user.name, ...own, ...settingsOverlay(access) },
+      settings: withCodex({ userName: user.name, ...own }, settingsOverlay(access)),
       accessKey: accessKey(access),
       strictMcp: !access.features.connectors,
       canSee: (id) => {
@@ -511,7 +525,7 @@ export class WebServer {
   /** The settings someone sees: the server's, with their own on top. */
   private settingsFor(user: WebUser, base: AppSettings): AppSettings {
     if (!this.o.personal) return base
-    return { ...base, userName: user.name, ...this.o.personal.getUserSettings(user.id) }
+    return withCodex({ ...base, userName: user.name }, this.o.personal.getUserSettings(user.id)) as AppSettings
   }
 
   /**
@@ -542,6 +556,8 @@ export class WebServer {
           delete patch[k]
         }
       if (user.role === 'guest' && isUnattendedMode(mine.defaultPermissionMode)) delete mine.defaultPermissionMode
+      // only the known switches, as true or false
+      if ('codex' in mine) mine.codex = cleanCodex(mine.codex)
       if (typeof mine.userName === 'string') {
         mine.userName = mine.userName.trim().slice(0, 60)
         if (mine.userName) this.auth.setName(user.id, mine.userName)
