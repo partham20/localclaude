@@ -1,6 +1,14 @@
 A personal desktop app for Claude on Windows and Linux, powered by Claude Code and your own Claude Pro or Max subscription. See the [README](https://github.com/partham20/localclaude#readme) for everything it does.
 
-## What's new in 1.19.0
+## What's new in 1.20.0
+
+- **Gemini CLI and Codex as harnesses.** Any chat can now also run on Google's Gemini CLI (with a Gemini API key or Vertex AI) or on OpenAI's Codex (sign in with ChatGPT, or an OpenAI API key), switched from the model menu with the conversation carried over. Install each from **Settings → Gemini CLI** or **Settings → Codex**.
+- **Tested engine versions, with an update check.** Photon installs Gemini CLI and Codex at the versions it was tested with and never updates them by itself. When a newer version is out it tells you in Settings and once at startup, with one click to update and one to go back.
+- **Coding agent extras, each optional** (**Settings → Coding agent**): run the same ask two to four times in separate worktrees and keep the best, commit, push and open a pull request from a chat and fix its review comments, a **Review** button, an OS sandbox for Claude's commands on Linux, AGENTS.md support, follow-ups Claude schedules itself, and **comments on your running app** (open it beside the chat and click any part of it). The same page picks which harnesses show in your model menu.
+- **Admin control.** On your server, admins can switch each extra and each harness off for a person or device.
+- **More room between messages**, and after editing a message you can carry on from an earlier version.
+
+## In 1.19.0
 
 LocalClaude is now **Photon**, with a new logo. Everything since 1.10.0 is in this release:
 
@@ -28,7 +36,7 @@ LocalClaude is now **Photon**, with a new logo. Everything since 1.10.0 is in th
 
 The installers aren't code-signed, so Windows SmartScreen may say "Windows protected your PC": choose **More info → Run anyway**.
 
-On first launch, the setup screen asks how to sign in: your Claude subscription in the browser, a token from `claude setup-token` ([how](https://github.com/partham20/localclaude#sign-in-with-a-subscription-token-instead)), a Console API key, DeepSeek Harness, or OpenCode. Your chats are stored encrypted on that computer only.
+On first launch, the setup screen asks how to sign in: your Claude subscription in the browser, a token from `claude setup-token` ([how](https://github.com/partham20/localclaude#sign-in-with-a-subscription-token-instead)), a Console API key, DeepSeek Harness, or OpenCode. Gemini CLI and Codex are added in Settings. Your chats are stored encrypted on that computer only.
 
 Make it yours in **Settings → Appearance** (themes, colors, fonts, sizes, your own CSS), **Settings → Keyboard**, **Ctrl+K**, and **Settings → Mods** ([guide](https://github.com/partham20/localclaude/blob/main/MODS.md)).
 
