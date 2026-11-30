@@ -1,5 +1,6 @@
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { fenced } from '../../../shared/format'
+import { FIX_REVIEW_PROMPT, PULL_REQUEST_PROMPT, REVIEW_PROMPT, codexOn } from '../../../shared/codex'
 import { isArtifactTool, parsedInput, type ToolPart } from '../../../shared/steps'
 import type { AppSettings, Artifact, Attachment, ChatMessage, GitStatus, ImageRef, PermissionModeUI, PermissionRequest, Project, RateLimitInfo, RemoteState, SessionMeta } from '../../../shared/types'
 import type { SessionRuntime } from '../App'
@@ -382,6 +383,18 @@ export function ChatView(props: {
       setSendError(e instanceof Error ? e.message : String(e))
     }
   }
+  /** Send one of Photon's own prompts (Review, Open pull request…) as your message. */
+  const sendPrompt = async (prompt: string): Promise<void> => {
+    if (busy) return
+    if (olderShown && !(await continueShown())) return
+    stick.current = true
+    setSendError(null)
+    try {
+      await api.send({ sessionId: meta.id, text: prompt, attachments: [] })
+    } catch (e) {
+      setSendError(e instanceof Error ? e.message : String(e))
+    }
+  }
   const [sendError, setSendError] = useState<string | null>(null)
   // voice typing: what you say lands in the reply box, for you to check before sending
   const voice = useVoiceTyping((said) => {
@@ -476,6 +489,16 @@ export function ChatView(props: {
           ? git.files.slice(0, 8).map((f) => ({ key: 'gf:' + f.path, label: f.path, hint: f.status, onSelect: () => void api.openPath(git.root + '/' + f.path.replace(/^.* -> /, '')) }))
           : [{ key: 'clean', label: 'No uncommitted changes', disabled: true, onSelect: () => {} }]),
         ...(git.changed > 8 ? [{ key: 'more', label: `… and ${git.changed - 8} more`, disabled: true, onSelect: () => {} }] : []),
+        'divider',
+        ...(codexOn(props.settings, 'codeReview', can)
+          ? [{ key: 'review', label: 'Review changes', hint: 'Claude looks for bugs', disabled: busy || !!design, onSelect: () => void sendPrompt(REVIEW_PROMPT) }]
+          : []),
+        ...(codexOn(props.settings, 'pullRequests', can)
+          ? [
+              { key: 'pr', label: 'Open pull request', hint: 'Commit and push', disabled: busy || !!design, onSelect: () => void sendPrompt(PULL_REQUEST_PROMPT) },
+              { key: 'prfix', label: 'Fix review comments', disabled: busy || !!design, onSelect: () => void sendPrompt(FIX_REVIEW_PROMPT) }
+            ]
+          : []),
         'divider',
         { key: 'copy', label: 'Copy branch name', onSelect: () => void navigator.clipboard.writeText(git.branch) },
         { key: 'wt', label: 'New git worktree…', hint: started ? 'New chats only' : 'Own branch', disabled: started || busy, onSelect: () => setAskWorktree(true) },
@@ -1234,7 +1257,10 @@ export function ChatView(props: {
           <ArtifactPanel sessionId={meta.id} artifacts={props.artifacts} state={panel} onState={setPanel} onClose={() => setPanel(null)} busy={busy} onFix={fixArtifact} />
         )}
         {filesOpen && !panel && !design && (
-          <FilesPanel files={files} cwd={meta.cwd} canUndo={canRewind && !busy} onUndo={() => setRewind({ messageId: null })} onClose={() => setFilesOpen(false)} />
+          <FilesPanel files={files} cwd={meta.cwd} canUndo={canRewind && !busy} onUndo={() => setRewind({ messageId: null })}
+            onClose={() => setFilesOpen(false)}
+            onReview={codexOn(props.settings, 'codeReview', can) && !busy && !design ? () => void sendPrompt(REVIEW_PROMPT) : undefined}
+          />
         )}
       </div>
     </div>

@@ -3,7 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { AVATAR_MAX_LENGTH, isAvatarImage } from '../src/shared/avatar'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { MAX_EARLIER, PROJECT_KNOWLEDGE_LIMIT, SessionManager, agentsMdPrompt, keepEarlier, systemAppend } from '../src/main/agent'
-import { CODEX_FEATURES, codexOn } from '../src/shared/codex'
+import { CODEX_FEATURES, FIX_REVIEW_PROMPT, PULL_REQUEST_PROMPT, REVIEW_PROMPT, codexOn } from '../src/shared/codex'
 import { continueEarlier } from '../src/main/earlier'
 import { viewVersions } from '../src/shared/versions'
 import { removeTranscript } from '../src/main/transcripts'
@@ -322,7 +322,11 @@ async function codingAgentOptions() {
   assert.equal(codexOn({ codex: { sandbox: true } }, 'sandbox', { sandbox: false }), false)
   assert.equal(CODEX_FEATURES.every((f) => FEATURES.some((x) => x.key === f.key && x.group === 'agent')), true)
   rmSync(dir, { recursive: true, force: true })
-  console.log('✓ coding agent: sandbox and AGENTS.md follow Settings, admin off wins')
+  // the Review, Open pull request and Fix review comments prompts
+  assert.ok(REVIEW_PROMPT.includes("Don't edit any files") && REVIEW_PROMPT.includes('git diff'))
+  assert.ok(PULL_REQUEST_PROMPT.includes('gh pr create') && PULL_REQUEST_PROMPT.includes('default branch'))
+  assert.ok(FIX_REVIEW_PROMPT.includes('pulls/{number}/comments'))
+  console.log('✓ coding agent: sandbox and AGENTS.md follow Settings, admin off wins; review and pull request prompts')
 }
 
 async function artifactTool() {
