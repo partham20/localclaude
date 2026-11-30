@@ -1471,8 +1471,14 @@ async function acpRewind() {
   assert.equal(st._s.checkpoints?.[chat.id], undefined)
   m.shutdownAll()
   delete process.env.LOCALCLAUDE_OPENCODE
-  rmSync(dir, { recursive: true, force: true })
-  rmSync(work, { recursive: true, force: true })
+  // Windows holds a folder while the engine (just told to stop) still runs in it
+  for (const d of [dir, work]) {
+    try {
+      rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+    } catch {
+      /* a temp folder left behind is fine */
+    }
+  }
   console.log('✓ rewind in DeepSeek and OpenCode chats: edited files kept per message, code and conversation rewind, earlier versions, a new session with context')
 }
 
