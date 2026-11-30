@@ -1,0 +1,114 @@
+/* The Claude app's look, on every screen size (phones add their own sizes in responsive.css).
+   Restyle only: the serif reply setting, the theme colour, the chat width setting and every control stay. */
+
+/* top bar: round, frosted icon buttons and the chat's name on a pill, no divider */
+.titlebar .header-actions .icon-btn,
+.titlebar .title-actions .icon-btn,
+.titlebar .title-menu > .menu-trigger {
+  background: color-mix(in srgb, var(--bg-elev) 82%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border-strong) 70%, transparent);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  box-shadow: 0 2px 10px -4px rgb(0 0 0 / 0.25);
+}
+.titlebar .header-actions .icon-btn,
+.titlebar .title-actions .icon-btn {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 50%;
+  display: inline-grid;
+  place-items: center;
+}
+.titlebar .header-actions .icon-btn:disabled {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+.titlebar .header-actions {
+  gap: 6px;
+}
+.titlebar .title-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.titlebar .title-menu > .menu-trigger {
+  height: 34px;
+  padding: 0 12px 0 14px;
+  border-radius: 999px;
+}
+.titlebar .header-actions .icon-btn:hover:not(:disabled),
+.titlebar .title-actions .icon-btn:hover,
+.titlebar .title-menu > .menu-trigger:hover {
+  background: color-mix(in srgb, var(--hover) 70%, var(--bg-elev));
+}
+.titlebar .title-actions .icon-btn.on {
+  color: var(--accent);
+}
+
+/* code blocks: a header row above the code (the language, or "Code", then Copy) instead of a button over the first line */
+.codeblock {
+  border-radius: 16px;
+}
+.codeblock-tools {
+  position: static;
+  opacity: 1;
+  justify-content: space-between;
+  min-height: 40px;
+  padding: 2px 6px 2px 14px;
+  border-bottom: 1px solid rgb(255 255 255 / 0.09); /* code is on a dark fill in both themes */
+  font-family: var(--sans);
+}
+.codeblock-tools:not(:has(.codeblock-lang))::before {
+  content: 'Code';
+}
+.codeblock-tools::before,
+.codeblock-lang {
+  font-size: 13px;
+  color: #a8a59c;
+}
+.codeblock-tools .icon-btn {
+  background: transparent;
+  font-size: 13px;
+}
+.codeblock-tools .icon-btn:hover {
+  background: rgb(255 255 255 / 0.08);
+}
+.codeblock pre {
+  padding: 12px 16px 14px;
+}
+
+/* inline code: a bordered chip */
+.md :not(pre) > code {
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  padding: 1px 5px;
+}
+
+/* the reply box: a round pill while it's one line */
+.composer {
+  border-radius: 26px;
+  padding-left: 12px;
+}
+.send {
+  border-radius: 50%;
+}
+
+/* sidebar: slightly roomier rows */
+.side-new,
+.side-nav,
+.session-item {
+  font-size: 15px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+
+/* the folder and branch pills on the right of the top bar match the round buttons */
+.titlebar .title-actions .pill-btn,
+.titlebar .git-menu > .menu-trigger {
+  height: 34px;
+  border-radius: 999px;
+  padding: 0 12px;
+  border: 1px solid color-mix(in srgb, var(--border-strong) 70%, transparent);
+}

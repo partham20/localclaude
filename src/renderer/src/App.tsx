@@ -1155,15 +1155,18 @@ export default function App() {
             onKeepAttempt={() => keepAttempt(active)}
           />
         ) : (
-          <div className="empty-main">
+          <>
+            {/* the top bar sits at the top of the page, not inside the centred welcome (which is positioned for its backdrop) */}
             <div className="titlebar floating">{headerLeft}</div>
-            <Spark size={44} className="welcome-spark" />
-            <h1>What should we work on?</h1>
-            <p>Claude can read and edit your files, run commands, browse and use your tools — all on this machine.</p>
-            <button className="btn primary" onClick={() => void newChat()}>
-              Start a new chat
-            </button>
-          </div>
+            <div className="empty-main">
+              <Spark size={44} className="welcome-spark" />
+              <h1>What should we work on?</h1>
+              <p>Claude can read and edit your files, run commands, browse and use your tools — all on this machine.</p>
+              <button className="btn primary" onClick={() => void newChat()}>
+                Start a new chat
+              </button>
+            </div>
+          </>
         )}
         </Suspense>
         {terminalAllowed && terminalOpen && (
