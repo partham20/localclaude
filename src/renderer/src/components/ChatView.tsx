@@ -292,6 +292,22 @@ export function ChatView(props: {
   // ---- earlier versions kept on retry: which one you're looking at (the latest unless you pick one)
   const [shownVersion, setShownVersion] = useState<Record<string, number>>({})
   const { display, versions, olderShown } = useMemo(() => viewVersions(history, shownVersion), [history, shownVersion])
+  /**
+   * Carry on from the earlier version on screen: it becomes the chat again (Claude picks up where that
+   * version ended) and the latest is kept as a version. False when it couldn't, with the reason shown.
+   */
+  const continueShown = async (): Promise<boolean> => {
+    const v = [...versions.values()].find((x) => x.index < x.count - 1)
+    if (!v || busy) return !v
+    const r = await api.continueVersion(meta.id, v.live, v.index)
+    if (!r.ok) {
+      setNotice(r.error ?? 'Couldn’t carry on from that version.')
+      return false
+    }
+    stick.current = true
+    setShownVersion({})
+    return true
+  }
 
   // ---- subagent messages are shown inside their Agent step
   const { top, byParent } = useMemo(() => {
@@ -348,6 +364,8 @@ export function ChatView(props: {
     if ((!t && !attachments.length) || (busy && !canQueue)) return
     // a slash command waits for an idle chat: Claude Code runs it at once
     if (busy && t.startsWith('/')) return setSendError('Commands run when Claude has finished. Stop it, or send this afterwards.')
+    // looking at an earlier version: the message carries on from that one (Claude.ai's edit branches)
+    if (olderShown && !busy && !(await continueShown())) return
     stick.current = true
     setShownVersion({})
     const sent = attachments
@@ -874,7 +892,12 @@ export function ChatView(props: {
             {liveTodos && <TaskBar todos={liveTodos} />}
             {olderShown && (
               <div className="version-note" role="note">
-                <span>You’re looking at an earlier reply. New messages continue from the latest one.</span>
+                <span>You’re looking at an earlier version. A message you send now carries on from here.</span>
+                {!busy && (
+                  <button className="link-btn" onClick={() => void continueShown()}>
+                    Continue from here
+                  </button>
+                )}
                 <button className="link-btn" onClick={() => setShownVersion({})}>
                   Show latest
                 </button>

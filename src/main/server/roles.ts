@@ -101,6 +101,7 @@ const GUEST_ALLOWED = new Set([
   'chat:setStyle',
   'chat:rewindPreview',
   'chat:rewind',
+  'chat:continueVersion',
   'artifacts:list',
   'artifacts:save',
   'artifacts:all',
@@ -143,6 +144,7 @@ const CHAT_SCOPED = new Set([
   'chat:setStyle',
   'chat:rewindPreview',
   'chat:rewind',
+  'chat:continueVersion',
   'artifacts:list',
   'artifacts:save',
   'artifacts:openInBrowser',
@@ -162,7 +164,7 @@ const CHAT_SCOPED = new Set([
 const UNATTENDED_MODES = new Set(['bypassPermissions', 'auto'])
 
 /** Calls on a chat only the person who started it may make. */
-const OWNER_ONLY = new Set(['sessions:delete', 'sessions:update', 'chat:setDirs', 'chat:setMode', 'chat:rewind', 'git:worktree', 'obsidian:openChat'])
+const OWNER_ONLY = new Set(['sessions:delete', 'sessions:update', 'chat:setDirs', 'chat:setMode', 'chat:rewind', 'chat:continueVersion', 'git:worktree', 'obsidian:openChat'])
 
 /** Calls that only read a chat: fine for a chat shared to read. */
 const READ_ONLY = new Set([

@@ -28,6 +28,7 @@ import type {
   PermissionModeUI,
   RewindPreview,
   RewindRequest,
+  ChatBranch,
   SendPayload,
   SessionMeta,
   Engine,
@@ -55,7 +56,7 @@ import type { SecureStore } from './store'
 import { DeepSeekSession } from './deepseek'
 import { OpenCodeSession } from './opencode'
 import { engineLabel } from '../shared/deepseek'
-import { keepEarlier } from './earlier'
+import { continueEarlier, keepEarlier } from './earlier'
 export { keepEarlier, MAX_EARLIER } from './earlier'
 import { checkToolUse, ruleLabel, type GuardContext, type GuardHit } from './guard'
 
@@ -688,7 +689,7 @@ class AgentSession {
       if (!msg.forkAt) return { ok: false, error: 'This chat started before conversation rewind was available, so only code can be restored.' }
       this.shutdown()
       // retry and edit keep what they replace, as earlier versions of the next message
-      this.keptEarlier = req.keep ? keepEarlier(this.history.slice(idx)) : undefined
+      this.keptEarlier = req.keep ? keepEarlier(this.history.slice(idx), this.branchHere()) : undefined
       this.history = this.history.slice(0, idx)
       this.store.saveHistory(this.meta.id, this.history)
       if (msg.forkAt === FORK_START) this.touchMeta({ sdkSessionId: undefined, resumeAt: undefined, tip: undefined })
@@ -708,6 +709,35 @@ class AgentSession {
       this.scheduleSave()
     }
     return { ok: true, text, filesChanged }
+  }
+
+  /** Where the conversation is now in Claude Code's transcript (a version kept on edit can carry on from here). */
+  private branchHere(): ChatBranch | undefined {
+    return this.meta.sdkSessionId && this.meta.tip ? { session: this.meta.sdkSessionId, at: this.meta.tip } : undefined
+  }
+
+  /**
+   * Carry on from an earlier version of one of your messages (kept when you edited or retried it): that
+   * version becomes the chat again, Claude Code resumes from where it ended, and what it replaces is kept
+   * as a version. Files aren't changed. A version from before this was possible goes to Claude as context.
+   */
+  continueVersion(messageId: string, index: number): { ok: boolean; error?: string } {
+    if (this.running) return { ok: false, error: 'Wait for Claude to finish, or stop it first.' }
+    const r = continueEarlier(this.history, messageId, index, this.branchHere())
+    if (!r) return { ok: false, error: 'That version isn’t there any more.' }
+    this.shutdown()
+    this.keptEarlier = undefined
+    this.history = r.history
+    if (r.branch?.session && r.branch.at && this.deps.transcriptExists(r.branch.session, this.meta.cwd)) {
+      this.touchMeta({ sdkSessionId: r.branch.session, resumeAt: r.branch.at, tip: r.branch.at, imported: undefined })
+    } else {
+      // nowhere to resume from: the messages go to Claude as context once, and can't be rewound into
+      this.history = this.history.map((m) => (m.role === 'user' && (m.uuid || m.forkAt) ? { ...m, uuid: undefined, forkAt: undefined } : m))
+      this.touchMeta({ sdkSessionId: undefined, resumeAt: undefined, tip: undefined, imported: this.history.some((m) => m.role === 'user') || undefined })
+    }
+    this.store.saveHistory(this.meta.id, this.history)
+    this.emitRaw({ type: 'history-reset', sessionId: this.meta.id, history: this.history })
+    return { ok: true }
   }
 
   // ---------------------------------------------------------------- command guard
@@ -1440,6 +1470,9 @@ export class SessionManager {
   }
   rewind(id: string, req: RewindRequest): ReturnType<AgentSession['rewind']> {
     return this.get(id).rewind(req)
+  }
+  continueVersion(id: string, messageId: string, index: number): { ok: boolean; error?: string } {
+    return this.get(id).continueVersion(messageId, index)
   }
   toggleMcp(id: string, name: string, enabled: boolean): Promise<void> {
     return this.get(id).toggleMcp(name, enabled)

@@ -28,7 +28,7 @@ import type {
 } from '../shared/types'
 import { importedContext } from './exporter'
 import { FileCheckpoints, editedPaths } from './checkpoints'
-import { keepEarlier } from './earlier'
+import { continueEarlier, keepEarlier } from './earlier'
 import { storeImage } from './images'
 import { log } from './log'
 import type { SecureStore } from './store'
@@ -823,6 +823,23 @@ export class AcpSession {
       this.scheduleSave()
     }
     return { ok: true, text, filesChanged }
+  }
+  /**
+   * Carry on from an earlier version of one of your messages: that version becomes the chat again (what
+   * it replaces is kept as a version), and the engine starts a new session with it as context.
+   */
+  continueVersion(messageId: string, index: number): { ok: boolean; error?: string } {
+    if (this.running) return { ok: false, error: `Wait for ${this.spec.label} to finish, or stop it first.` }
+    const r = continueEarlier(this.history, messageId, index)
+    if (!r) return { ok: false, error: 'That version isn’t there any more.' }
+    this.shutdown()
+    this.keptEarlier = undefined
+    this.history = r.history
+    this.store.saveHistory(this.meta.id, this.history)
+    const earlier = this.history.some((m) => m.role === 'user')
+    this.touchMeta({ sdkSessionId: undefined, imported: earlier || undefined, rewound: earlier || undefined, switchedFrom: undefined })
+    this.emitRaw({ type: 'history-reset', sessionId: this.meta.id, history: this.history })
+    return { ok: true }
   }
   async toggleMcp(_name: string, _enabled: boolean): Promise<void> {}
   async reconnectMcp(_name: string): Promise<void> {}
