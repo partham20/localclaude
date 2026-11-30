@@ -15,6 +15,7 @@ import { normalizeAppearance } from '../shared/customize'
 import type { McpAuthRecord } from './mcpAuth'
 import { AppSettings, Artifact, ChatMessage, DEFAULT_SETTINGS, LockStatus, MemoryItem, ModelOption, Project, SessionMeta } from '../shared/types'
 import type { Schedule } from '../shared/schedules'
+import type { CheckpointTurn } from './checkpoints'
 import type { SyncPair, SyncResult } from '../shared/sync'
 
 interface Vault {
@@ -84,6 +85,7 @@ export class SecureStore {
   private artifactsDir = join(this.dir, 'artifacts')
   private projectsDir = join(this.dir, 'projects')
   private imagesDir = join(this.dir, 'images')
+  private checkpointsDir = join(this.dir, 'checkpoints')
   private key!: Buffer
   private machineHash!: string
   private vault!: Vault
@@ -229,6 +231,7 @@ export class SecureStore {
     rmSync(this.historyFile(id), { force: true })
     rmSync(this.artifactsFile(id), { force: true })
     rmSync(this.imageDir(id), { recursive: true, force: true })
+    this.deleteCheckpoints(id)
   }
 
   private historyFile(id: string): string {
@@ -471,6 +474,22 @@ export class SecureStore {
   }
   saveArtifacts(sessionId: string, artifacts: Artifact[]): void {
     this.atomicWrite(this.artifactsFile(sessionId), this.encrypt(JSON.stringify(artifacts)))
+  }
+
+  // ---------- file checkpoints for rewind in DeepSeek Harness and OpenCode chats (one encrypted file per chat) ----------
+  private checkpointsFile(sessionId: string): string {
+    return join(this.checkpointsDir, sessionId.replace(/[^a-zA-Z0-9-]/g, '') + '.bin')
+  }
+  loadCheckpoints(sessionId: string): CheckpointTurn[] {
+    return this.readJson<CheckpointTurn[]>(this.checkpointsFile(sessionId), [])
+  }
+  saveCheckpoints(sessionId: string, turns: CheckpointTurn[]): void {
+    if (!turns.length) return this.deleteCheckpoints(sessionId)
+    mkdirSync(this.checkpointsDir, { recursive: true })
+    this.atomicWrite(this.checkpointsFile(sessionId), this.encrypt(JSON.stringify(turns)))
+  }
+  deleteCheckpoints(sessionId: string): void {
+    rmSync(this.checkpointsFile(sessionId), { force: true })
   }
 
   // ---------- projects ----------
