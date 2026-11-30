@@ -5,6 +5,7 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { FEATURE_KEYS, allOn, featureLabel, type FeatureAccess, type FeatureKey, type FeatureMap, type GuardOverride } from '../../shared/features'
 import type { AppSettings } from '../../shared/types'
+import { CODEX_FEATURES } from '../../shared/codex'
 import type { Role } from './roles'
 
 /** One layer's choices: a feature left out (or a guard of undefined) follows the layer below. */
@@ -31,7 +32,7 @@ export interface FeatureExplained {
 export const ROLE_DEFAULTS: Record<Role, Partial<FeatureMap>> = {
   admin: {},
   member: {},
-  guest: { projects: false, memory: false, export: false, sharing: false, fullAccess: false, terminal: false, scheduled: false, design: false, voiceGemini: false, voiceGroq: false }
+  guest: { projects: false, memory: false, export: false, sharing: false, fullAccess: false, terminal: false, scheduled: false, design: false, voiceGemini: false, voiceGroq: false, followUps: false, pullRequests: false, attempts: false }
 }
 
 const GUARDS = new Set(['', 'ask', 'block', 'off'])
@@ -261,6 +262,9 @@ export function settingsOverlay(access: FeatureAccess): Partial<AppSettings> {
   if (!f.obsidian) o.obsidianEnabled = false
   if (!f.connectors) o.mcpServers = {}
   if (access.guard) o.commandGuard = access.guard
+  // coding-agent extras that are off for them: off whatever their own setting says
+  const codexOff = CODEX_FEATURES.filter((c) => !f[c.key]).map((c) => [c.key, false])
+  if (codexOff.length) o.codex = Object.fromEntries(codexOff)
   return o
 }
 
