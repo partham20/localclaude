@@ -51,6 +51,9 @@ jobs:
           name: photon-vscode
           path: vscode-extension/*.vsix
 
+      - name: The photon command
+        run: npm run build:cli && node cli/dist/photon.mjs --version
+
       # The real app with a scripted Claude (no account or network needed)
       - name: End-to-end tests (Windows)
         if: runner.os == 'Windows'

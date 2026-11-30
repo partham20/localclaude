@@ -1,0 +1,17 @@
+{
+  "name": "photon-cli",
+  "version": "0.1.0",
+  "description": "Your Photon's chats in a terminal.",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "bin": {
+    "photon": "dist/photon.mjs"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  }
+}

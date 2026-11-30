@@ -959,6 +959,28 @@ try {
     // with the same limits as their browser
     await refused(client.api.history(adminChat), /belongs to someone else/, "someone else's chat")
     await refused(client.api.setSettings({ defaultCwd: '/' }), /Only an admin/, 'server settings')
+    // the photon command, built from its source, with the same key: it carries on that chat and lists it
+    const cli = join(work, 'photon.mjs')
+    await build({ entryPoints: [resolve('cli/src/photon.ts')], bundle: true, platform: 'node', format: 'esm', outfile: cli, logLevel: 'silent' })
+    const photon = (...args) =>
+      new Promise((ok, fail) => {
+        const env = { ...process.env, PHOTON_SERVER: BASE, PHOTON_KEY: key, PHOTON_CONFIG: join(work, 'cli.json'), NO_COLOR: '1' }
+        const child = spawn(process.execPath, [cli, ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] })
+        let stdout = ''
+        let stderr = ''
+        child.stdout.on('data', (d) => (stdout += d))
+        child.stderr.on('data', (d) => (stderr += d))
+        const timer = setTimeout(() => child.kill(), 30000)
+        child.on('error', fail)
+        child.on('close', (code) => {
+          clearTimeout(timer)
+          ok({ code, stdout, stderr })
+        })
+      })
+    const asked = await photon('--chat', chat.id, 'hello from the terminal')
+    if (asked.code !== 0 || !asked.stdout.includes('Echo: hello from the terminal')) throw new Error('photon: ' + JSON.stringify(asked))
+    const cliList = await photon('chats', '--json')
+    if (!JSON.parse(cliList.stdout).some((c) => c.id === chat.id)) throw new Error('photon chats: ' + cliList.stdout)
     // revoked: out at once
     await ak.p.goto(BASE + '/account')
     await ak.p.click('form[action="/account/app-key"] button:has-text("Revoke")')

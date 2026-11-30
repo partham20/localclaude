@@ -324,6 +324,28 @@ An app key can do what you can do in your account, so keep it like a password: i
 storage, never in settings. Revoking it on the Account page signs that app out at once, and every app key's use
 shows in your activity log.
 
+### The `photon` command
+
+`photon` is the same thing in a terminal: chat with Claude on your Photon, ask one-off questions from scripts,
+list and read your chats. It uses an app key too (make one more, for example *Laptop terminal*).
+
+```sh
+npm run build:cli && npm install -g ./cli    # from this repository; needs Node 20 or later
+photon login https://chat.example.com        # paste the app key when asked
+photon                                       # a chat: type, and Claude's reply streams in
+photon "why does the build fail?"            # ask once (also: photon -p "…", or pipe text in)
+git diff | photon "review this"
+photon chats                                 # then: photon --chat 2, photon history 2
+```
+
+In a chat, Claude's tool calls show one per line with a short result, and permission questions are asked
+right there (**y**es, **a**lways, **n**o). Asked from a script with nobody there to answer, they're refused; pick
+what Claude may do with `--mode` (ask, edits, plan, auto, bypass) instead. `--engine deepseek` or `opencode`
+and `--model` work as in the app, and `/mode`, `/model`, `/new`, `/open 3` and `/stop` work inside a chat.
+New chats run in `--folder` on the server, else its default folder (or the folder you're in, when the server is
+this computer). The key is kept in `~/.config/photon/cli.json` (`%APPDATA%\Photon\cli.json` on Windows), readable
+only by you; `PHOTON_SERVER` and `PHOTON_KEY` win over it, for scripts. `photon logout` forgets it there.
+
 ## Tests
 
 ```bash
