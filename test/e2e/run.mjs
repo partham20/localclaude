@@ -34,6 +34,10 @@ delete process.env.DEEPSEEK_API_KEY
 // OpenCode: a scripted one, and none of your provider keys
 process.env.LOCALCLAUDE_OPENCODE = resolve('test/e2e/fake-opencode.mjs')
 for (const k of ['OPENAI_API_KEY', 'OPENCODE_CONFIG_CONTENT']) delete process.env[k]
+// Gemini CLI and Codex: scripted ones, with no keys of yours
+process.env.LOCALCLAUDE_GEMINI = resolve('test/e2e/fake-cli-engine.mjs')
+process.env.LOCALCLAUDE_CODEX = resolve('test/e2e/fake-cli-engine.mjs')
+for (const k of ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'CODEX_API_KEY', 'CODEX_HOME']) delete process.env[k]
 
 // File dialogs take their answers from this queue, in order.
 const answers = []

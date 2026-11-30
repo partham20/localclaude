@@ -390,3 +390,39 @@
 .opencode-credit {
   margin-top: 18px;
 }
+/* Gemini CLI and Codex: install, update and keys */
+.engine-install,
+.engine-keys,
+.engine-key-form {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.engine-found,
+.engine-signed-in {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.engine-found svg,
+.engine-signed-in svg {
+  color: var(--accent);
+  flex: none;
+}
+.engine-update {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--accent-soft, color-mix(in srgb, var(--accent) 10%, transparent));
+  font-size: 13px;
+}
+.engine-key {
+  align-items: center;
+}
+.engine-credit {
+  margin-top: 18px;
+}

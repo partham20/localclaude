@@ -97,6 +97,18 @@ export interface AppSettings {
   opencodeModel: string
   /** how to start OpenCode: '' finds it (downloaded by Photon, ~/.opencode/bin, or opencode on PATH); else the path to an opencode binary */
   opencodeCommand: string
+  /** Gemini CLI: model for new chats ('' = its default), e.g. gemini-2.5-pro */
+  geminiModel: string
+  /** how to start Gemini CLI: '' finds it (installed by Photon, or gemini on PATH); else a command or the path to its bundle/gemini.js */
+  geminiCommand: string
+  /** Codex: model for new chats ('' = its default), e.g. gpt-6.2-sol */
+  codexModel: string
+  /** how to start Codex: '' finds it (installed by Photon, or codex-acp on PATH); else a command or the path to its dist/index.js */
+  codexCommand: string
+  /** Gemini CLI and Codex: look on npm for versions newer than the installed one, and offer them ('off' = stay on what's installed) */
+  engineUpdates: 'notify' | 'off'
+  /** harnesses you don't want in the harness menu (your own choice; an admin can switch them off too) */
+  hiddenEngines: Engine[]
   /** desktop notification when Claude finishes or needs you while Photon isn't focused */
   notifications: boolean
   /** name new chats with a short AI-written title after the first reply (one small Haiku request) */
@@ -157,7 +169,7 @@ export interface AppSettings {
 }
 
 /** The agent harness a chat runs on. */
-export type Engine = 'claude' | 'deepseek' | 'opencode'
+export type Engine = 'claude' | 'deepseek' | 'opencode' | 'gemini' | 'codex'
 
 export interface SessionMeta {
   id: string // SDK session id (UUID) once known, else a local temp id
@@ -511,6 +523,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
   deepseekCommand: '',
   opencodeModel: '',
   opencodeCommand: '',
+  geminiModel: '',
+  geminiCommand: '',
+  codexModel: '',
+  codexCommand: '',
+  engineUpdates: 'notify',
+  hiddenEngines: [],
   appearance: DEFAULT_APPEARANCE,
   keybindings: {},
   mods: {},

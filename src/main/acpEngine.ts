@@ -1,5 +1,6 @@
 // Chat engines that speak ACP (Agent Client Protocol: JSON-RPC over stdio), one child process per
-// open chat: DeepSeek Harness (`dsh --profile acp`) and OpenCode (`opencode acp`). Their updates are
+// open chat: DeepSeek Harness (`dsh --profile acp`), OpenCode (`opencode acp`), Gemini CLI
+// (`gemini --acp`) and Codex (`codex-acp`). Their updates are
 // translated into the same UI events Claude Code chats use. What differs between them (how they're
 // found and started, their tool names, permission modes, errors) is an AcpEngine.
 import { researchPrompt } from '../shared/research'
@@ -35,6 +36,19 @@ import type { SecureStore } from './store'
 
 type Emit = (e: AgentEvent) => void
 export type ModelOption = { value: string; displayName: string; description: string }
+/** What a tool call says besides its name: the kind of thing it does and the files it touches. */
+export type ToolHints = { kind?: string | null; locations?: { path: string }[] | null }
+
+/** ACP's model and mode lists (session/new, load and resume answer with them when an engine has them). */
+interface ModelState {
+  availableModels?: { modelId: string; name?: string; description?: string | null }[]
+  currentModelId?: string
+}
+interface ModeState {
+  availableModes?: { id: string; name?: string }[]
+  currentModeId?: string
+}
+type SessionState = { configOptions?: acp.SessionConfigOption[] | null; models?: ModelState | null; modes?: ModeState | null } | null | undefined
 
 /** How one ACP engine is started and how its tools look. */
 export interface AcpLaunch {
@@ -63,7 +77,7 @@ export interface AcpEngine {
   /** An error, with what to do about it in front. */
   friendly(text: string): string
   /** Its tool, shown with Claude Code's name and input shape where there is one, so it gets the same card. */
-  tool(name: string | undefined, title: string | undefined, rawInput: unknown): { name: string; input: Record<string, unknown> }
+  tool(name: string | undefined, title: string | undefined, rawInput: unknown, hints?: ToolHints): { name: string; input: Record<string, unknown> }
   /** it takes images in prompts */
   images: boolean
   /** it has no skills of its own: tell it what yours are for and where they are */
@@ -74,6 +88,15 @@ export interface AcpEngine {
   config(meta: SessionMeta, settings: AppSettings): [string, string][]
   /** Why a permission request is unusual, if it is. */
   permissionReason?(input: Record<string, unknown>): string | undefined
+  /**
+   * The engine's session modes for the chat's permission mode, best first: the first one it has is
+   * used (through its "mode" config option when it has one, else session/set_mode).
+   */
+  modes?(meta: SessionMeta, settings: AppSettings): string[]
+  /** A sign-in to make before opening a session, from what it said when it started. */
+  authenticate?(ctx: { env: Record<string, string | undefined>; init: acp.InitializeResponse }): string | undefined
+  /** How it reopens a chat's session: session/resume (default) or session/load (whose replay is ignored). */
+  reopen?: 'resume' | 'load'
 }
 
 // ---------------------------------------------------------------- ACP over stdio
@@ -210,6 +233,9 @@ export class AcpSession {
   /** the engine's id for this chat's session while the process runs */
   private acpSession?: string
   private config: acp.SessionConfigOption[] = []
+  /** its model and mode lists, for engines that have those instead of config options */
+  private models?: { list: ModelOption[]; current: string }
+  private modes?: { ids: string[]; current: string }
   private pending = new Map<string, Pending>()
   /** prompts wait for the one before (one at a time per session) */
   private chain: Promise<void> = Promise.resolve()
@@ -324,14 +350,26 @@ export class AcpSession {
     )
     this.conn = conn
     this.startedKey = key
-    await conn.request<acp.InitializeResponse>('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'Photon', version: app.getVersion() } })
+    const init = await conn.request<acp.InitializeResponse>('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'Photon', version: app.getVersion() } })
+    const methodId = spec.authenticate?.({ env: launch.env, init })
+    if (methodId) {
+      try {
+        await conn.request('authenticate', { methodId })
+      } catch (e) {
+        log('warn', `${spec.label} sign-in (${methodId}) failed: ${e instanceof Error ? e.message : e}`)
+      }
+    }
     const params = { cwd: this.meta.cwd, mcpServers: this.mcpServers() }
+    this.models = undefined
+    this.modes = undefined
     let sessionId: string | undefined
     if (this.meta.sdkSessionId) {
       try {
-        const r = await conn.request<acp.ResumeSessionResponse>('session/resume', { ...params, sessionId: this.meta.sdkSessionId })
+        // session/load replays the conversation as updates: they're ignored, as this.acpSession isn't set yet
+        const method = spec.reopen === 'load' ? 'session/load' : 'session/resume'
+        const r = await conn.request<SessionState>(method, { ...params, sessionId: this.meta.sdkSessionId })
         sessionId = this.meta.sdkSessionId
-        this.setConfig(r?.configOptions ?? [])
+        this.setState(r)
       } catch (e) {
         // it lost the session (its data was cleared, or another machine): carry on with the earlier messages as context
         log('warn', `${spec.label} session couldn’t be resumed: ${e instanceof Error ? e.message : e}`)
@@ -342,14 +380,14 @@ export class AcpSession {
     if (!sessionId) {
       const r = await conn.request<acp.NewSessionResponse>('session/new', params)
       sessionId = r.sessionId
-      this.setConfig(r.configOptions ?? [])
+      this.setState(r as SessionState)
     }
     this.acpSession = sessionId
     this.emitRaw({
       type: 'init',
       sessionId: this.meta.id,
       info: {
-        model: this.currentValue('model') ?? '',
+        model: this.currentModel() ?? '',
         cwd: this.meta.cwd,
         tools: [],
         slashCommands: [],
@@ -364,10 +402,31 @@ export class AcpSession {
     return sessionId
   }
 
+  /** What session/new, load or resume answered: its config options, and its model and mode lists. */
+  private setState(r: SessionState): void {
+    const models = r?.models?.availableModels
+    if (models?.length)
+      this.models = {
+        list: models.map((m) => ({ value: m.modelId, displayName: m.name || m.modelId, description: m.description ?? '' })),
+        current: r?.models?.currentModelId ?? ''
+      }
+    const modes = r?.modes?.availableModes
+    if (modes?.length) this.modes = { ids: modes.map((m) => m.id), current: r?.modes?.currentModeId ?? '' }
+    this.setConfig(r?.configOptions ?? [])
+  }
+
+  private currentModel(): string | undefined {
+    return this.currentValue('model') ?? (this.models?.current || undefined)
+  }
+
   private setConfig(options: acp.SessionConfigOption[]): void {
     this.config = options
     const model = options.find((o) => o.id === 'model' || o.category === 'model')
-    if (model?.type !== 'select') return
+    if (model?.type !== 'select') {
+      // no model option: its model list, if it has one
+      if (this.models?.list.length) this.deps.onModels(this.models.list)
+      return
+    }
     const flat: ModelOption[] = []
     for (const o of model.options as (acp.SessionConfigSelectOption | acp.SessionConfigSelectGroup)[]) {
       if ('options' in o) for (const x of o.options) flat.push({ value: x.value, displayName: x.name, description: x.description ?? '' })
@@ -394,6 +453,36 @@ export class AcpSession {
     if (model && this.config.some((o) => o.id === 'model') && this.currentValue('model') !== model) want.push(['model', model])
     for (const [id, value] of this.spec.config(this.meta, this.settings()))
       if (value && this.hasValue(id, value) && this.currentValue(id) !== value) want.push([id, value])
+    // the chat's permission mode, as one of its session modes
+    let modeId: string | undefined
+    const modeOption = this.config.find((o) => o.id === 'mode')
+    for (const m of this.spec.modes?.(this.meta, this.settings()) ?? []) {
+      if (modeOption) {
+        if (!this.hasValue('mode', m)) continue
+        if (this.currentValue('mode') !== m && !want.some(([id]) => id === 'mode')) want.push(['mode', m])
+      } else if (this.modes?.ids.includes(m)) {
+        if (this.modes.current !== m) modeId = m
+      } else continue
+      break
+    }
+    // its model list, for engines without a model option
+    if (model && !this.config.some((o) => o.id === 'model') && this.models && this.models.current !== model && this.models.list.some((m) => m.value === model)) {
+      try {
+        await this.conn!.request('session/set_model', { sessionId, modelId: model })
+        this.models.current = model
+      } catch (e) {
+        log('warn', `${this.spec.tag} rejected model ${model}: ${e instanceof Error ? e.message : e}`)
+        this.system(`${this.spec.label} couldn’t switch to ${model}, so it kept ${this.models.current || 'its model'}.`)
+      }
+    }
+    if (modeId && this.modes) {
+      try {
+        await this.conn!.request('session/set_mode', { sessionId, modeId })
+        this.modes.current = modeId
+      } catch (e) {
+        log('warn', `${this.spec.tag} rejected mode ${modeId}: ${e instanceof Error ? e.message : e}`)
+      }
+    }
     for (const [configId, value] of want) {
       try {
         const r = await this.conn!.request<acp.SetSessionConfigOptionResponse>('session/set_config_option', { sessionId, configId, value })
@@ -584,7 +673,7 @@ export class AcpSession {
         const rawName = typeof (u as { name?: unknown }).name === 'string' ? ((u as { name?: string }).name as string) : undefined
         if (rawName) this.toolRaw.set(u.toolCallId, rawName)
         const m = this.assistant(undefined)
-        const t = this.spec.tool(rawName, u.title, u.rawInput)
+        const t = this.spec.tool(rawName, u.title, u.rawInput, { kind: u.kind, locations: u.locations })
         const part: ContentPart = { kind: 'tool', toolUseId: u.toolCallId, name: t.name, input: t.input, done: false }
         const i = m.parts.findIndex((p) => p.kind === 'tool' && p.toolUseId === u.toolCallId)
         if (i >= 0) m.parts[i] = part
@@ -608,7 +697,8 @@ export class AcpSession {
           if (i >= 0) {
             const old = m.parts[i] as Extract<ContentPart, { kind: 'tool' }>
             const raw = this.toolRaw.get(u.toolCallId)
-            const t = this.spec.tool(raw, u.title ?? undefined, u.rawInput ?? old.input)
+            const f = this.toolFiles.get(u.toolCallId)
+            const t = this.spec.tool(raw, u.title ?? undefined, u.rawInput ?? old.input, { kind: f?.kind, locations: f?.locations })
             m.parts[i] = { ...old, name: raw || u.title ? t.name : old.name, input: u.rawInput !== undefined ? t.input : old.input }
             this.publish(m)
           }
@@ -622,6 +712,9 @@ export class AcpSession {
         return
       case 'config_option_update':
         this.setConfig(u.configOptions)
+        return
+      case 'current_mode_update':
+        if (this.modes) this.modes.current = u.currentModeId
         return
       case 'session_info_update': {
         // OpenCode retries a failing provider by itself: say so once a turn, so a long wait isn't a mystery
@@ -673,7 +766,10 @@ export class AcpSession {
     const rawName = this.toolRaw.get(p.toolCall.toolCallId) ?? (typeof (p.toolCall as { name?: unknown }).name === 'string' ? (p.toolCall as { name?: string }).name : undefined)
     const t =
       p.toolCall.rawInput !== undefined || (p.toolCall.title && !known)
-        ? this.spec.tool(rawName, p.toolCall.title ?? undefined, p.toolCall.rawInput ?? known?.input)
+        ? this.spec.tool(rawName, p.toolCall.title ?? undefined, p.toolCall.rawInput ?? known?.input, {
+            kind: p.toolCall.kind ?? this.toolFiles.get(p.toolCall.toolCallId)?.kind,
+            locations: p.toolCall.locations ?? this.toolFiles.get(p.toolCall.toolCallId)?.locations
+          })
         : { name: known?.name ?? 'tool', input: (known?.input as Record<string, unknown>) ?? {} }
     // asked before it changes anything: a good moment to keep the files as they are
     const tf = this.toolFiles.get(p.toolCall.toolCallId)

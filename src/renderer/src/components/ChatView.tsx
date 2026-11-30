@@ -13,6 +13,8 @@ import { claudeModelMenu } from '../../../shared/models'
 import { DEEPSEEK_EFFORTS, DEEPSEEK_MODELS, ENGINES, deepseekModelLabel, engineLabel } from '../../../shared/deepseek'
 import { OPENCODE_MODELS, opencodeModelLabel, opencodeProvider } from '../../../shared/opencode'
 import type { Engine } from '../../../shared/types'
+import { CLI_DEFAULT_MODELS, isCliEngine } from '../../../shared/cliEngines'
+import { engineInMenu } from '../engines'
 import { ArtifactPanel, type PanelState } from './ArtifactPanel'
 import { ChoiceDialog } from './ChoiceDialog'
 import type { PendingFrame } from './DesignCanvas'
@@ -276,6 +278,9 @@ export function ChatView(props: {
   const opencode = meta.engine === 'opencode'
   const [dsModels, setDsModels] = useState(DEEPSEEK_MODELS)
   const [ocModels, setOcModels] = useState(OPENCODE_MODELS)
+  // Gemini CLI or Codex: the models a running chat listed
+  const cli = isCliEngine(meta.engine) ? meta.engine : null
+  const [cliModels, setCliModels] = useState(CLI_DEFAULT_MODELS)
   useEffect(() => {
     void api.listModels().then((m) => {
       setModels(claudeModelMenu(m))
@@ -286,7 +291,8 @@ export function ChatView(props: {
     void api.opencodeModels().then((m) => {
       if (m.length) setOcModels([OPENCODE_MODELS[0], ...m.map((x) => ({ ...x, displayName: x.displayName.replace(/^[^/]*\//, '') }))])
     })
-  }, [runtime.init])
+    if (cli) void api.engineModels(cli).then((m) => setCliModels(m.length ? [CLI_DEFAULT_MODELS[0], ...m] : CLI_DEFAULT_MODELS))
+  }, [runtime.init, cli])
 
   useEffect(() => {
     taRef.current?.focus()
@@ -521,7 +527,12 @@ export function ChatView(props: {
     : []
   const mode = MODES.find((m) => m.value === meta.permissionMode) ?? MODES[0]
   const rl = props.rateLimit
-  const modelLabel = deepseek
+  const modelLabel = cli
+    ? (() => {
+        const v = meta.model || runtime.init?.model || ''
+        return cliModels.find((m) => m.value === v && v)?.displayName ?? (v || 'Default')
+      })()
+    : deepseek
     ? deepseekModelLabel(meta.model || runtime.init?.model || '', dsModels)
     : opencode
       ? opencodeModelLabel(meta.model || runtime.init?.model || '', ocModels)
@@ -530,7 +541,7 @@ export function ChatView(props: {
       : prettyModel(runtime.init?.model)
   const effortLabel = deepseek
     ? DEEPSEEK_EFFORTS.find((e) => e.value === props.settings.deepseekEffort && e.value)?.label
-    : opencode
+    : opencode || cli === 'gemini'
       ? undefined
       : EFFORTS.find((e) => e.value === props.settings.effort && e.value)?.label
 
@@ -611,7 +622,7 @@ export function ChatView(props: {
     ? []
     : [
         { section: 'Harness' },
-        ...ENGINES.filter((e) => can.otherEngines || e.value === 'claude' || (meta.engine ?? 'claude') === e.value).map((e) => ({
+        ...ENGINES.filter((e) => engineInMenu(e.value, can, props.settings, meta.engine ?? 'claude')).map((e) => ({
           key: 'engine:' + e.value,
           label: e.label,
           hint: started && (meta.engine ?? 'claude') !== e.value ? 'Switch · keeps the chat' : e.hint,
@@ -639,7 +650,27 @@ export function ChatView(props: {
     if (ocModels.length <= 1) out.push({ section: 'Send a message to see the models of the providers you’ve connected (Settings → OpenCode)' })
     return out
   }
-  const modelMenu: MenuEntry[] = opencode
+  const cliEntries = (): MenuEntry[] => {
+    const current = meta.model || runtime.init?.model || ''
+    const out: MenuEntry[] = cliModels.map((m) => ({
+      key: 'm:' + m.value,
+      label: m.displayName,
+      hint: (!m.value && !meta.model && current ? `Its own default, now ${cliModels.find((x) => x.value === current)?.displayName ?? current}` : m.description) || undefined,
+      checked: m.value ? !!meta.model && current === m.value : !meta.model,
+      onSelect: () => void api.setModel(meta.id, m.value)
+    }))
+    if (cliModels.length <= 1) out.push({ section: 'Send a message to see its models' })
+    if (cli === 'codex')
+      out.push(
+        'divider',
+        { section: 'Reasoning' },
+        ...EFFORTS.map((e) => ({ key: 'e:' + e.value, label: e.label, checked: props.settings.effort === e.value, onSelect: () => void props.onSettings({ effort: e.value }) }))
+      )
+    return out
+  }
+  const modelMenu: MenuEntry[] = cli
+    ? [...engineEntries, { section: 'Model' }, ...cliEntries()]
+    : opencode
     ? [...engineEntries, { section: 'Model' }, ...ocEntries()]
     : deepseek
     ? [
@@ -1216,7 +1247,7 @@ export function ChatView(props: {
               <SessionBillingTag apiKeySource={runtime.init?.apiKeySource} expectKey={props.consoleKey} />
               <div className="grow" />
               <span className="disclaimer">
-                {escHint ? 'Press Esc again to rewind' : deepseek ? 'DeepSeek is AI and can make mistakes.' : opencode ? 'AI can make mistakes.' : 'Claude is AI and can make mistakes.'}
+                {escHint ? 'Press Esc again to rewind' : deepseek ? 'DeepSeek is AI and can make mistakes.' : cli === 'gemini' ? 'Gemini is AI and can make mistakes.' : opencode || cli ? 'AI can make mistakes.' : 'Claude is AI and can make mistakes.'}
               </span>
               <div className="grow" />
               <ContextRing usage={runtime.context} />
@@ -1228,9 +1259,9 @@ export function ChatView(props: {
                 searchOver={opencode ? 25 : undefined}
                 trigger={
                   <>
-                    {(deepseek || opencode) && (
+                    {(deepseek || opencode || cli) && (
                       <span className="engine-tag" title={`This chat runs on ${engineLabel(meta.engine)}`}>
-                        {deepseek ? 'DeepSeek' : 'OpenCode'}
+                        {ENGINES.find((e) => e.value === meta.engine)?.short}
                       </span>
                     )}
                     <span className="model-name">{modelLabel}</span>

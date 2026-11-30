@@ -827,6 +827,8 @@ export const steps = [
     run: async (c) => {
       for (const t of ['throwaway one', 'throwaway two']) {
         await c.page("__t.click(__t.q('.side-new'))")
+        // wait for the new chat itself, as above: the previous chat's box can still be there for a moment
+        await c.waitFor('the new chat', "__t.qa('.turn').length === 0 && !!__t.byText('h2', 'How can I help you today?')")
         await c.send(t, 'Echo: ' + t)
       }
       await c.waitFor('titled', "__t.qa('.session-title').filter((e) => e.textContent.startsWith('Chat about throwaway')).length === 2")

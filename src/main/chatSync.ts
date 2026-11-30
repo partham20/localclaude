@@ -41,7 +41,7 @@ export interface ServerWrite {
 
 /** Images go along up to this much per chat (base64); past it, the rest stay behind. */
 export const SYNC_IMAGE_BUDGET = 24 * 1024 * 1024
-const ENGINES: Engine[] = ['deepseek', 'opencode']
+const ENGINES: Engine[] = ['deepseek', 'opencode', 'gemini', 'codex']
 const MODES: PermissionModeUI[] = ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions']
 const ROLES = new Set(['user', 'assistant', 'system', 'error'])
 

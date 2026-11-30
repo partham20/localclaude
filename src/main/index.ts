@@ -86,6 +86,8 @@ import {
 import { SecureStore } from './store'
 import { checkDeepSeekKey, cleanDeepSeekKey, deepseekKeySource, deepseekStatus, installDsh } from './deepseek'
 import { cleanOpenCodeKey, downloadOpenCode, findOpenCode, opencodeStatus } from './opencode'
+import { cliStatus, installCli, latestVersion, signInCodex } from './cliEngines'
+import { CLI_ENGINES, CLI_ENGINE_IDS, isCliEngine } from '../shared/cliEngines'
 import type { Engine } from '../shared/types'
 import { createZip } from './zip'
 import { availablePlugins, claudeCodeMcpServers, claudeDir, deleteSkill, importSkill, listSkills, pluginAction, pluginState, readSkillFile, saveSkill } from './extensions'
@@ -360,6 +362,60 @@ function registerIpc(): void {
     log('info', `OpenCode key removed (${env})`)
     manager.restartIdle()
     return { ok: true }
+  })
+  // ---- Gemini CLI and Codex: installing them (at Photon's tested version, or a newer one you pick), their keys, Codex's ChatGPT sign-in
+  const cliEngine = (e: unknown): 'gemini' | 'codex' => {
+    if (!isCliEngine(e)) throw new Error('Unknown engine')
+    return e
+  }
+  handle('engines:status', (e: unknown) => cliStatus(cliEngine(e), store, store.getSettings()))
+  handle('engines:install', (e: unknown, version?: string) => {
+    const id = cliEngine(e)
+    installCli(id, typeof version === 'string' ? version : undefined, (ev) => {
+      send('engines:install', ev)
+      // chats on it start the new version with their next message
+      if (ev.type === 'done' && ev.ok) manager.restartIdle()
+    })
+  })
+  handle('engines:models', (e: unknown) => manager.cliModels[cliEngine(e)])
+  // the engines with a newer version out than the one Photon installed (for the one-click update prompt)
+  handle('engines:updates', async () => {
+    const s = store.getSettings()
+    if (s.engineUpdates === 'off') return []
+    const out: { engine: 'gemini' | 'codex'; version: string; latest: string }[] = []
+    for (const id of CLI_ENGINE_IDS) {
+      const st = await cliStatus(id, store, s)
+      if (st.updateAvailable && st.version && st.latest) out.push({ engine: id, version: st.version, latest: st.latest })
+    }
+    return out
+  })
+  handle('engines:checkNow', async () => {
+    for (const id of CLI_ENGINE_IDS) await latestVersion(id, true)
+    return { ok: true }
+  })
+  handle('engines:saveKey', (e: unknown, env: string, raw: string) => {
+    const id = cliEngine(e)
+    if (!CLI_ENGINES[id].keys.some((k) => k.env === env)) return { ok: false, error: `${CLI_ENGINES[id].label} doesn’t read ${env}.` }
+    const c = cleanOpenCodeKey(env, raw)
+    if ('error' in c) return { ok: false, error: c.error }
+    store.setOpenCodeKey(c.env, c.key)
+    log('info', `${CLI_ENGINES[id].label} key saved (${c.env})`)
+    manager.restartIdle()
+    return { ok: true }
+  })
+  handle('engines:removeKey', (e: unknown, env: string) => {
+    const id = cliEngine(e)
+    if (!CLI_ENGINES[id].keys.some((k) => k.env === env)) return { ok: false }
+    store.setOpenCodeKey(env, undefined)
+    log('info', `${CLI_ENGINES[id].label} key removed (${env})`)
+    manager.restartIdle()
+    return { ok: true }
+  })
+  handle('engines:signIn', async (e: unknown) => {
+    if (cliEngine(e) !== 'codex') return { ok: false, error: 'Sign in to Gemini CLI by running gemini in a terminal once.' }
+    const r = await signInCodex(store.getSettings())
+    if (r.ok) manager.restartIdle()
+    return r
   })
   // The setup screen's OpenCode choice: no Claude sign-in needed, new chats run on OpenCode.
   handle('auth:useOpenCode', () => {

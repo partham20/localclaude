@@ -48,6 +48,7 @@ import type {
 import type { DeepSeekInstallEvent, DeepSeekStatus } from './deepseek'
 import type { FeatureAccess } from './features'
 import type { OpenCodeDownloadEvent, OpenCodeStatus } from './opencode'
+import type { CliEngineId, CliEngineInstallEvent, CliEngineStatus } from './cliEngines'
 import type { AvailablePlugin, ClaudeCodeMcpServer, McpAuthInfo, PluginAction, PluginActionResult, PluginState, SkillDraft, SkillInfo } from './extensions'
 
 /** Memory after a change, plus the updated project when it was project memory. */
@@ -99,6 +100,15 @@ export function makeApi(t: ApiTransport) {
     opencodeModels: () => inv<{ value: string; displayName: string; description: string }[]>('opencode:models'),
     saveOpenCodeKey: (env: string, key: string) => inv<{ ok: boolean; error?: string }>('opencode:saveKey', env, key),
     removeOpenCodeKey: (env: string) => inv<{ ok: boolean }>('opencode:removeKey', env),
+    engineStatus: (engine: CliEngineId) => inv<CliEngineStatus>('engines:status', engine),
+    installEngine: (engine: CliEngineId, version?: string) => inv<void>('engines:install', engine, version),
+    onEngineInstall: (cb: (e: CliEngineInstallEvent) => void) => on<CliEngineInstallEvent>('engines:install', cb),
+    engineModels: (engine: CliEngineId) => inv<{ value: string; displayName: string; description: string }[]>('engines:models', engine),
+    engineUpdates: () => inv<{ engine: CliEngineId; version: string; latest: string }[]>('engines:updates'),
+    checkEngineUpdates: () => inv<{ ok: boolean }>('engines:checkNow'),
+    saveEngineKey: (engine: CliEngineId, env: string, key: string) => inv<{ ok: boolean; error?: string }>('engines:saveKey', engine, env, key),
+    removeEngineKey: (engine: CliEngineId, env: string) => inv<{ ok: boolean }>('engines:removeKey', engine, env),
+    signInEngine: (engine: CliEngineId) => inv<{ ok: boolean; error?: string }>('engines:signIn', engine),
     onLogin: (cb: (e: LoginEvent) => void) => on<LoginEvent>('login:event', cb),
 
     getSettings: () => inv<AppSettings>('settings:get'),
