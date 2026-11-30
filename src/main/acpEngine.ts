@@ -27,6 +27,8 @@ import type {
   SessionMeta
 } from '../shared/types'
 import { importedContext } from './exporter'
+import { FileCheckpoints, editedPaths } from './checkpoints'
+import { keepEarlier } from './earlier'
 import { storeImage } from './images'
 import { log } from './log'
 import type { SecureStore } from './store'
@@ -196,6 +198,9 @@ export interface AcpDeps {
   onModels: (models: ModelOption[]) => void
 }
 
+/** marks your messages in these chats as ones the conversation can go back to (no engine state is needed) */
+export const ACP_FORK = 'acp'
+
 /** One chat on an ACP engine. Same surface as a Claude Code chat, so the session manager can hold either. */
 export class AcpSession {
   history: ChatMessage[]
@@ -222,6 +227,12 @@ export class AcpSession {
   /** tool call id → the message holding it, and the engine's own name for the tool */
   private toolMsg = new Map<string, ChatMessage>()
   private toolRaw = new Map<string, string>()
+  /** what each tool call said about the files it changes (updates leave out what hasn't changed) */
+  private toolFiles = new Map<string, { kind?: string | null; locations?: { path: string }[] | null; rawInput?: unknown }>()
+  /** files as they were before each of your messages changed them, for rewind */
+  private checkpoints: FileCheckpoints
+  /** a retry or edit keeps what it replaced, as earlier versions of the next message */
+  private keptEarlier?: ChatMessage[][]
 
   constructor(
     readonly spec: AcpEngine,
@@ -232,6 +243,9 @@ export class AcpSession {
     private deps: AcpDeps
   ) {
     this.history = store.loadHistory(meta.id)
+    // going back in the conversation needs nothing from the engine, so every message can (older ones too)
+    this.history = this.history.map((m) => (m.role === 'user' && !m.forkAt ? { ...m, forkAt: ACP_FORK } : m))
+    this.checkpoints = new FileCheckpoints(store, meta.id, () => this.meta.cwd)
   }
 
   private emit(e: AgentEvent): void {
@@ -434,15 +448,21 @@ export class AcpSession {
       if (ref) images.push(ref), data.push(a.base64)
     }
     if (!p.text.trim() && !images.length) return
+    const uuid = randomUUID()
     const userMsg: ChatMessage = {
-      id: 'u-' + randomUUID(),
+      id: 'u-' + uuid,
       role: 'user',
       parts: [{ kind: 'text', text: p.text }],
       images: images.length || undefined,
       imageRefs: images.length ? images : undefined,
       ts: Date.now(),
+      // files changed after it are kept (checkpoints), and the conversation can go back to it
+      uuid,
+      forkAt: ACP_FORK,
+      earlier: this.keptEarlier,
       research: p.research || undefined
     }
+    this.keptEarlier = undefined
     // a chat that switched engines (or was restored from an export) sends its earlier messages once
     const context = this.meta.imported && !this.meta.sdkSessionId && this.history.length ? importedContext(this.meta, this.history, this.spec.engine) : ''
     this.emit({ type: 'message-start', sessionId: this.meta.id, message: userMsg })
@@ -459,7 +479,7 @@ export class AcpSession {
     if (!blocks.length) return
     this.queued++
     if (!this.running) this.setStatus('starting')
-    this.chain = this.chain.then(() => this.runPrompt(blocks)).catch(() => {})
+    this.chain = this.chain.then(() => this.runPrompt(blocks, userMsg.id)).catch(() => {})
   }
 
   /** What Claude chats get in their system prompt, for a fresh session: your name, your instructions, the project's. */
@@ -476,8 +496,9 @@ export class AcpSession {
     return parts.length ? `<context>\n${parts.join('\n\n')}\n</context>` : ''
   }
 
-  private async runPrompt(prompt: acp.ContentBlock[]): Promise<void> {
+  private async runPrompt(prompt: acp.ContentBlock[], messageId: string): Promise<void> {
     const started = Date.now()
+    this.checkpoints.begin(messageId)
     this.cur = undefined
     this.curAcpId = undefined
     this.retryShown = false
@@ -486,9 +507,9 @@ export class AcpSession {
     try {
       const sessionId = await this.ensureStarted()
       if (!this.meta.sdkSessionId || this.meta.sdkSessionId !== sessionId) {
-        this.touchMeta({ sdkSessionId: sessionId, imported: undefined, switchedFrom: undefined })
+        this.touchMeta({ sdkSessionId: sessionId, imported: undefined, switchedFrom: undefined, rewound: undefined })
         this.emitRaw({ type: 'sdk-session', sessionId: this.meta.id, sdkSessionId: sessionId })
-      } else if (this.meta.imported) this.touchMeta({ imported: undefined, switchedFrom: undefined })
+      } else if (this.meta.imported) this.touchMeta({ imported: undefined, switchedFrom: undefined, rewound: undefined })
       this.setStatus('running')
       await this.syncConfig(sessionId)
       // stopped while it was still starting: don't send it
@@ -501,6 +522,7 @@ export class AcpSession {
       errorText = this.interrupted ? undefined : this.spec.friendly(e instanceof Error ? e.message : String(e))
       if (this.interrupted) this.system('Stopped.')
     }
+    this.checkpoints.end()
     this.interrupted = false
     this.queued--
     if (errorText) this.emit({ type: 'error', sessionId: this.meta.id, text: errorText })
@@ -568,6 +590,8 @@ export class AcpSession {
         if (i >= 0) m.parts[i] = part
         else m.parts.push(part)
         this.toolMsg.set(u.toolCallId, m)
+        this.toolFiles.set(u.toolCallId, { kind: u.kind, locations: u.locations, rawInput: u.rawInput })
+        this.track(u.toolCallId, u.status, u.content)
         this.publish(m)
         // text after a tool goes into a new message, as in Claude chats
         this.curAcpId = '\u0000after-tool'
@@ -575,6 +599,9 @@ export class AcpSession {
         return
       }
       case 'tool_call_update': {
+        const was = this.toolFiles.get(u.toolCallId) ?? {}
+        this.toolFiles.set(u.toolCallId, { kind: u.kind ?? was.kind, locations: u.locations ?? was.locations, rawInput: u.rawInput ?? was.rawInput })
+        this.track(u.toolCallId, u.status, u.content)
         const m = this.toolMsg.get(u.toolCallId)
         if (m && (u.rawInput !== undefined || u.title)) {
           const i = m.parts.findIndex((p) => p.kind === 'tool' && p.toolUseId === u.toolCallId)
@@ -610,6 +637,27 @@ export class AcpSession {
     }
   }
 
+  /** The files a tool call changes, as the mapped tool sees them. */
+  private editPaths(id: string): string[] {
+    const f = this.toolFiles.get(id)
+    if (!f) return []
+    const part = this.toolMsg.get(id)?.parts.find((x) => x.kind === 'tool' && x.toolUseId === id) as Extract<ContentPart, { kind: 'tool' }> | undefined
+    return editedPaths({ kind: f.kind, locations: f.locations, rawInput: f.rawInput, name: part?.name, input: part?.input })
+  }
+
+  /** Keep files as they were before this turn's tools change them (rewind puts them back). */
+  private track(id: string, status: acp.ToolCallStatus | null | undefined, content: acp.ToolCallContent[] | null | undefined): void {
+    const done = status === 'completed' || status === 'failed'
+    for (const c of content ?? []) {
+      if (c.type !== 'diff') continue
+      // reported once made: its text before is the whole file only when the text after is
+      if (status === 'completed') this.checkpoints.changed(c.path, c.oldText, c.newText)
+      else if (!done) this.checkpoints.before([c.path])
+    }
+    if (!done) this.checkpoints.before(this.editPaths(id))
+    else if (status === 'completed') this.checkpoints.missed(this.editPaths(id))
+  }
+
   private toolDone(id: string, status: 'completed' | 'failed', content: acp.ToolCallContent[] | null | undefined): void {
     const out = toolOutput(content)
     this.emit({ type: 'tool-result', sessionId: this.meta.id, toolUseId: id, result: out.text, isError: status === 'failed', patch: out.patch })
@@ -627,6 +675,11 @@ export class AcpSession {
       p.toolCall.rawInput !== undefined || (p.toolCall.title && !known)
         ? this.spec.tool(rawName, p.toolCall.title ?? undefined, p.toolCall.rawInput ?? known?.input)
         : { name: known?.name ?? 'tool', input: (known?.input as Record<string, unknown>) ?? {} }
+    // asked before it changes anything: a good moment to keep the files as they are
+    const tf = this.toolFiles.get(p.toolCall.toolCallId)
+    this.checkpoints.before(
+      editedPaths({ kind: p.toolCall.kind ?? tf?.kind, locations: p.toolCall.locations ?? tf?.locations, rawInput: p.toolCall.rawInput ?? tf?.rawInput, name: t.name, input: t.input })
+    )
     const requestId = randomUUID()
     return new Promise<acp.RequestPermissionResponse>((resolve) => {
       this.pending.set(requestId, { resolve, options: p.options })
@@ -712,11 +765,64 @@ export class AcpSession {
   }
 
   // ---------------------------------------------------------------- what these engines can't do over ACP
-  async rewindPreview(_messageId: string): Promise<RewindPreview> {
-    return { canRewind: false, error: `Rewind isn’t available in ${this.spec.label} chats yet.` }
+  // ---------------------------------------------------------------- rewind
+  /** your message, and the ids of it and your later ones (the turns rewinding it undoes) */
+  private rewindPoint(messageId: string): { idx: number; msg: ChatMessage; ids: string[] } | undefined {
+    const idx = this.history.findIndex((m) => m.id === messageId && m.role === 'user')
+    if (idx < 0) return undefined
+    return { idx, msg: this.history[idx], ids: this.history.slice(idx).filter((m) => m.role === 'user').map((m) => m.id) }
   }
-  async rewind(_req: RewindRequest): Promise<{ ok: boolean; error?: string; text?: string; filesChanged?: number }> {
-    return { ok: false, error: `Rewind isn’t available in ${this.spec.label} chats yet.` }
+
+  /** What restoring files to before this message would change (nothing is modified). */
+  async rewindPreview(messageId: string): Promise<RewindPreview> {
+    const at = this.rewindPoint(messageId)
+    if (!at) return { canRewind: false, error: 'Message not found.' }
+    if (this.running) return { canRewind: false, error: `Wait for ${this.spec.label} to finish, or stop it first.` }
+    const p = this.checkpoints.preview(at.ids)
+    const missed = p.missed.length ? `${p.missed.length} file${p.missed.length === 1 ? '' : 's'} changed then couldn’t be kept` : undefined
+    return { canRewind: true, filesChanged: p.files, insertions: p.insertions, deletions: p.deletions, error: p.files.length ? undefined : missed }
+  }
+
+  /**
+   * Go back to just before one of your messages: put back the files this chat's tools changed since
+   * then, forget the conversation from that message on, or both. The engine starts a new session
+   * then, with the earlier messages as context. Returns the message's text for the composer.
+   */
+  async rewind(req: RewindRequest): Promise<{ ok: boolean; error?: string; text?: string; filesChanged?: number }> {
+    const at = this.rewindPoint(req.messageId)
+    if (!at) return { ok: false, error: 'Message not found.' }
+    if (this.running) return { ok: false, error: `Wait for ${this.spec.label} to finish, or stop it first.` }
+    const { idx, msg, ids } = at
+    const text = msg.parts.map((p) => (p.kind === 'text' ? p.text : '')).join('')
+    let filesChanged: number | undefined
+    let failed: string[] = []
+
+    if (req.code) {
+      const r = this.checkpoints.restore(ids)
+      failed = r.failed
+      if (!r.changed.length && failed.length) return { ok: false, error: `Couldn’t write ${failed.length === 1 ? failed[0] : `${failed.length} files`} back.` }
+      if (!r.changed.length && !req.conversation) return { ok: false, error: 'There are no file changes to restore.' }
+      filesChanged = r.changed.length
+    }
+
+    if (req.conversation) {
+      this.shutdown()
+      this.keptEarlier = req.keep ? keepEarlier(this.history.slice(idx)) : undefined
+      this.history = this.history.slice(0, idx)
+      this.store.saveHistory(this.meta.id, this.history)
+      this.checkpoints.forget(ids)
+      const earlier = this.history.some((m) => m.role === 'user')
+      this.touchMeta({ sdkSessionId: undefined, imported: earlier || undefined, rewound: earlier || undefined, switchedFrom: undefined })
+      this.emitRaw({ type: 'history-reset', sessionId: this.meta.id, history: this.history })
+      if (failed.length) this.system(`Couldn’t write ${failed.length === 1 ? failed[0] : `${failed.length} files`} back.`)
+    } else if (req.code) {
+      const n = filesChanged ?? 0
+      this.system(
+        `Restored ${n} file${n === 1 ? '' : 's'} to before "${text.trim().slice(0, 60)}"` + (failed.length ? `. Couldn’t write ${failed.length === 1 ? failed[0] : `${failed.length} files`} back.` : '')
+      )
+      this.scheduleSave()
+    }
+    return { ok: true, text, filesChanged }
   }
   async toggleMcp(_name: string, _enabled: boolean): Promise<void> {}
   async reconnectMcp(_name: string): Promise<void> {}

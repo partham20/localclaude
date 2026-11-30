@@ -54,6 +54,8 @@ import type { SecureStore } from './store'
 import { DeepSeekSession } from './deepseek'
 import { OpenCodeSession } from './opencode'
 import { engineLabel } from '../shared/deepseek'
+import { keepEarlier } from './earlier'
+export { keepEarlier, MAX_EARLIER } from './earlier'
 import { checkToolUse, ruleLabel, type GuardContext, type GuardHit } from './guard'
 
 /** forkAt value for a chat's first message: rewinding there starts a fresh transcript. */
@@ -1091,20 +1093,6 @@ export interface VaultPrompt {
 /** A temporary chat nobody has written in for this long is deleted (one left open in a closed browser). */
 export const TEMPORARY_IDLE_MS = 12 * 60 * 60_000
 
-/** The most earlier versions a message keeps (the oldest go first). */
-export const MAX_EARLIER = 10
-
-/**
- * What a retry or edit removes (your message and everything after it), as one earlier version, after
- * the versions that message already had. A version doesn't carry versions of its own first message.
- */
-export function keepEarlier(tail: ChatMessage[]): ChatMessage[][] | undefined {
-  if (!tail.length) return undefined
-  const [first, ...rest] = tail
-  const { earlier, ...plain } = first
-  return [...(earlier ?? []), [plain, ...rest]].slice(-MAX_EARLIER)
-}
-
 export function systemAppend(
   personal: string,
   project: Project | undefined,
@@ -1311,6 +1299,7 @@ export class SessionManager {
     const started = !!s.meta.sdkSessionId || s.history.some((m) => m.role === 'user')
     // rewinding into the other harness's turns isn't possible, so earlier messages lose their rewind points
     if (started) this.store.saveHistory(id, s.history.map((m) => (m.role === 'user' && (m.uuid || m.forkAt) ? { ...m, uuid: undefined, forkAt: undefined } : m)))
+    this.store.deleteCheckpoints(id)
     const meta: SessionMeta = {
       ...s.meta,
       engine: engine === 'claude' ? undefined : engine,
