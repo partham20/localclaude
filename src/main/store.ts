@@ -8,7 +8,7 @@
 //      which also ties the data to your OS user account.
 import { app, safeStorage } from 'electron'
 import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { readMachineId } from './machineId'
 import { normalizeAppearance } from '../shared/customize'
@@ -16,6 +16,7 @@ import type { McpAuthRecord } from './mcpAuth'
 import { AppSettings, Artifact, ChatMessage, DEFAULT_SETTINGS, LockStatus, MemoryItem, ModelOption, Project, SessionMeta } from '../shared/types'
 import type { Schedule } from '../shared/schedules'
 import type { CheckpointTurn } from './checkpoints'
+import type { SyncPair, SyncResult } from '../shared/sync'
 
 interface Vault {
   version: 1
@@ -48,6 +49,22 @@ interface Vault {
   userSettings?: Record<string, Partial<AppSettings>>
   /** scheduled tasks (browser version: each has its owner) */
   schedules?: Schedule[]
+  /** chat sync with your server: its address and key (the key never goes to the window, exports or backups) */
+  sync?: SyncState
+}
+
+export interface SyncState {
+  url?: string
+  key?: string
+  /** who the key belongs to on the server */
+  account?: string
+  /** what each chat looked like on both sides at its last sync */
+  pairs?: Record<string, SyncPair>
+  /** chats deleted here since they were last synced: id -> when */
+  deleted?: Record<string, number>
+  lastAt?: number
+  lastError?: string
+  last?: SyncResult
 }
 
 export interface BackupState {
@@ -233,6 +250,19 @@ export class SecureStore {
     this.atomicWrite(this.historyFile(id), this.encrypt(JSON.stringify(messages)))
   }
 
+  /** When a chat's saved messages and artifacts last changed (chat sync skips chats where these didn't). */
+  chatStamp(id: string): string {
+    const st = (f: string): string => {
+      try {
+        const s = statSync(f)
+        return `${s.mtimeMs}:${s.size}`
+      } catch {
+        return '-'
+      }
+    }
+    return `${st(this.historyFile(id))}|${st(this.artifactsFile(id))}`
+  }
+
   // ---------- images (one encrypted file each, in a folder per chat) ----------
   private imageDir(sessionId: string): string {
     return join(this.imagesDir, sessionId.replace(/[^a-zA-Z0-9-]/g, ''))
@@ -243,6 +273,9 @@ export class SecureStore {
   saveImage(sessionId: string, id: string, data: Buffer): void {
     mkdirSync(this.imageDir(sessionId), { recursive: true })
     this.atomicWrite(this.imageFile(sessionId, id), this.encrypt(data))
+  }
+  hasImage(sessionId: string, id: string): boolean {
+    return existsSync(this.imageFile(sessionId, id))
   }
   loadImage(sessionId: string, id: string): Buffer | null {
     const f = this.imageFile(sessionId, id)
@@ -364,6 +397,19 @@ export class SecureStore {
   }
   setBackupState(patch: Partial<BackupState>): void {
     this.vault.backup = { ...this.vault.backup, ...patch }
+    this.saveVault()
+  }
+
+  // ---------- chat sync ----------
+  getSyncState(): SyncState {
+    return this.vault.sync ?? {}
+  }
+  setSyncState(patch: Partial<SyncState>): void {
+    this.vault.sync = { ...this.vault.sync, ...patch }
+    this.saveVault()
+  }
+  clearSyncState(): void {
+    delete this.vault.sync
     this.saveVault()
   }
 

@@ -32,6 +32,9 @@ import { addMemory, editMemory, removeMemory, setMemory } from '../memory'
 import type { PersonalContext } from '../agent'
 import type { AgentEvent, AppSettings, MemoryItem, Project } from '../../shared/types'
 import { newTotpSecret, otpauthUrl, verifyTotp } from './totp'
+import { SyncKeys, SyncTombstones } from './sync'
+import { validChatId, type ChatSyncSide } from '../chatSync'
+import type { SyncChat } from '../../shared/sync'
 
 export type Handler = (...args: unknown[]) => unknown
 export type ProtocolHandler = (req: Request) => Response | Promise<Response>
@@ -75,6 +78,8 @@ export interface WebServerOptions {
   updateUrl?: string
   /** the address people open (LOCALCLAUDE_PUBLIC_URL), when a proxy in front changes the Host header */
   publicUrl?: string
+  /** chat sync with the desktop app (/sync/v1/…, signed in with a sync key from the Account page) */
+  sync?: { side: ChatSyncSide; settings(): AppSettings }
 }
 
 interface CallContext {
@@ -158,6 +163,10 @@ export class WebServer {
   /** signed in with a backup code: how many are left, told once the app opens */
   private backupNotices = new Map<string, number>()
   readonly backups: ServerBackups
+  /** keys the desktop app syncs chats with */
+  readonly syncKeys: SyncKeys
+  /** chats deleted here, so synced desktops delete them too */
+  readonly syncDeleted: SyncTombstones
   /** notifications on people's phones and computers (Web Push) */
   readonly push: PushStore
   /** the public address people last used, for push services to know who's sending */
@@ -172,7 +181,8 @@ export class WebServer {
     signIn: new RateLimiter(LIMITS.signIn.max, LIMITS.signIn.windowMs),
     api: new RateLimiter(LIMITS.api.max, LIMITS.api.windowMs),
     messages: new RateLimiter(LIMITS.messages.max, LIMITS.messages.windowMs),
-    uploads: new RateLimiter(LIMITS.uploads.max, LIMITS.uploads.windowMs)
+    uploads: new RateLimiter(LIMITS.uploads.max, LIMITS.uploads.windowMs),
+    sync: new RateLimiter(LIMITS.api.max, LIMITS.api.windowMs)
   }
   /** who sent the last message in each chat, so its reply's tokens count for them */
   private lastSender = new Map<string, { userId: string; deviceId?: string; engine: string; model: string }>()
@@ -196,6 +206,8 @@ export class WebServer {
     this.auditLog = new AuditLog(join(o.dataDir, 'web', 'audit.jsonl'), o.secret)
     this.workspaces = new Workspaces(join(o.dataDir, 'web', 'shares.json'))
     this.features = new FeaturePolicy(join(o.dataDir, 'web', 'features.json'))
+    this.syncKeys = new SyncKeys(join(o.dataDir, 'web', 'sync-keys.json'))
+    this.syncDeleted = new SyncTombstones(join(o.dataDir, 'web', 'sync-deleted.json'))
     this.backups = new ServerBackups(join(o.dataDir, 'web'), join(o.dataDir, 'backups', 'server'))
     this.push = new PushStore(join(o.dataDir, 'web', 'push.json'), () => {
       const contact = process.env.LOCALCLAUDE_PUSH_CONTACT
@@ -962,6 +974,9 @@ export class WebServer {
       }
     }
 
+    // ---- chat sync with the desktop app (a sync key, not a session cookie)
+    if (path.startsWith('/sync/')) return this.syncRoute(req, res, path, method, url)
+
     const cookies = parseCookies(req.headers.cookie)
     const token = cookies[COOKIE]
 
@@ -1067,6 +1082,35 @@ export class WebServer {
       res.setHeader('Cache-Control', 'no-store')
       return html(res, 200, this.accountHtml(user, deviceId, undefined, undefined, out))
     }
+    if (path === '/account/sync-key' && method === 'POST') {
+      if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
+      const f = await readForm(req)
+      if (f.action === 'revoke') {
+        const row = this.syncKeys.revoke(user.id, f.id ?? '')
+        if (!row) return html(res, 404, this.accountHtml(user, deviceId, undefined, 'That sync key no longer exists.'))
+        this.record('sync.key.revoked', { req, user, deviceId, detail: row.name })
+        return html(res, 200, this.accountHtml(user, deviceId, `${row.name} can no longer sync. Disconnect it in its Settings → Sync too.`))
+      }
+      if (!this.o.sync) return html(res, 400, this.accountHtml(user, deviceId, undefined, 'Sync is off on this server.'))
+      if (user.role === 'guest') return html(res, 403, this.accountHtml(user, deviceId, undefined, 'Guest accounts can’t sync chats.'))
+      const ip = this.ip(req)
+      const wait = this.auth.lockedFor(ip)
+      if (wait) return html(res, 429, this.accountHtml(user, deviceId, undefined, `Too many tries. Wait ${Math.ceil(wait / 60)} minutes.`))
+      if (!this.auth.verifyCode(user.id, (f.code ?? '').replace(/\s/g, ''))) {
+        this.auth.recordFailure(ip)
+        this.record('password.wrong', { req, user, deviceId, detail: 'making a sync key' })
+        return html(res, 400, this.accountHtml(user, deviceId, undefined, 'That authenticator code isn’t right. Try the current one.'))
+      }
+      let made: { key: string; row: { name: string } }
+      try {
+        made = this.syncKeys.create(user.id, f.name ?? '')
+      } catch (e) {
+        return html(res, 400, this.accountHtml(user, deviceId, undefined, (e as Error).message))
+      }
+      this.record('sync.key.created', { req, user, deviceId, detail: made.row.name })
+      res.setHeader('Cache-Control', 'no-store')
+      return html(res, 200, this.accountHtml(user, deviceId, undefined, undefined, undefined, { key: made.key, name: made.row.name }))
+    }
     if (path === '/account/device' && method === 'POST') {
       if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
       const f = await readForm(req)
@@ -1145,14 +1189,14 @@ export class WebServer {
     return this.static(req, res, path)
   }
 
-  private accountHtml(user: WebUser, currentDevice: string, notice?: string, error?: string, freshBackupCodes?: string[]): string {
+  private accountHtml(user: WebUser, currentDevice: string, notice?: string, error?: string, freshBackupCodes?: string[], freshSyncKey?: { key: string; name: string }): string {
     const now = Date.now()
     const usage = {
       today: this.usage.totals(this.usage.since(dayStart(now), user.id)),
       month: this.usage.totals(this.usage.since(monthStart(now), user.id)),
       bars: this.usage.progress(user.id, user.role, now)
     }
-    return accountPage({ user, devices: this.deviceRows(user.id, currentDevice), usage, activity: this.auditRows(this.auditLog.forUser(user.id)), passkeys: this.auth.listPasskeys(user.id), backup: { ...this.auth.backupCodesLeft(user.id), fresh: freshBackupCodes }, notice, error })
+    return accountPage({ user, devices: this.deviceRows(user.id, currentDevice), usage, activity: this.auditRows(this.auditLog.forUser(user.id)), passkeys: this.auth.listPasskeys(user.id), backup: { ...this.auth.backupCodesLeft(user.id), fresh: freshBackupCodes }, sync: this.o.sync && user.role !== 'guest' ? { keys: this.syncKeys.list(user.id), fresh: freshSyncKey, address: this.o.publicUrl || this.lastOrigin } : undefined, notice, error })
   }
 
   private auditRows(entries: AuditEntry[]): AuditRow[] {
@@ -1647,6 +1691,8 @@ export class WebServer {
             this.o.personal?.forgetUser(target.id)
             this.push.forgetUser(target.id)
             this.features.forgetUser(target.id)
+            this.syncKeys.forgetUser(target.id)
+            this.syncDeleted.forgetUser(target.id)
           }
           done = `${target.username} was removed.`
           break
@@ -2015,6 +2061,83 @@ export class WebServer {
     })
   }
 
+  /**
+   * Chat sync with the desktop app. The desktop signs in with a sync key (Account → Desktop app sync) and
+   * sees only its owner's own chats: the list with fingerprints, one chat at a time, and changes that
+   * name the version they were made on, so nothing is overwritten that it hasn't seen.
+   */
+  private async syncRoute(req: IncomingMessage, res: ServerResponse, path: string, method: string, url: URL): Promise<void> {
+    const sync = this.o.sync
+    if (!sync) return json(res, 404, { error: 'Chat sync is off on this server.' })
+    const given = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1] ?? ''
+    const key = given ? this.syncKeys.find(given) : undefined
+    const user = key ? this.auth.getUser(key.userId) : undefined
+    if (!key || !user) {
+      const wait = this.limits.signIn.hit(this.ip(req))
+      this.record('sync.refused', { req, detail: given ? 'a wrong or revoked sync key' : 'no sync key', dedupe: `sync|${this.ip(req)}` })
+      if (wait) res.setHeader('Retry-After', String(wait))
+      return json(res, wait ? 429 : 401, { error: 'This sync key is wrong or was revoked. Make a new one on the server’s Account page.' })
+    }
+    if (user.disabled || (user.expiresAt && user.expiresAt < Date.now()) || user.role === 'guest') {
+      this.record('sync.refused', { req, user, detail: 'account turned off, expired or a guest', dedupe: `sync|${user.id}` })
+      return json(res, 403, { error: 'This account can’t sync chats.' })
+    }
+    const wait = this.limits.sync.hit(user.id)
+    if (wait) {
+      res.setHeader('Retry-After', String(wait))
+      return json(res, 429, { error: `Too many sync requests. Wait ${wait} seconds.` })
+    }
+    const side = sync.side
+    const mine = (id: string): boolean => this.chatOwner(id) === user.id
+    try {
+      if (path === '/sync/v1/hello' && method === 'GET') return json(res, 200, { user: user.username, name: user.name, version: this.o.version })
+      if (path === '/sync/v1/heads' && method === 'GET') return json(res, 200, { heads: side.heads(mine), deleted: this.syncDeleted.list(user.id) })
+      const m = /^\/sync\/v1\/chats\/([^/]+)$/.exec(path)
+      if (!m) return json(res, 404, { error: 'Not found' })
+      const id = decodeURIComponent(m[1])
+      if (!validChatId(id)) return json(res, 400, { error: 'Bad chat id' })
+      const exists = side.exists(id)
+      if (exists && !mine(id)) return json(res, 403, { error: 'That chat isn’t yours.' })
+      if (method === 'GET') {
+        const chat = exists ? side.read(id) : null
+        return chat ? json(res, 200, { chat, fp: side.fingerprint(id) }) : json(res, 404, { error: 'No such chat' })
+      }
+      if (method === 'DELETE') {
+        if (!exists) return json(res, 200, { ok: true })
+        if (side.isBusy(id) || side.fingerprint(id) !== url.searchParams.get('base')) return json(res, 409, { conflict: true })
+        const title = (await this.chatTitle(id)) || 'Untitled chat'
+        side.remove(id)
+        this.owners.forget(id)
+        this.workspaces.forgetChat(id)
+        // the person's other synced computers delete it too
+        this.syncDeleted.add(id, user.id)
+        this.record('chat.deleted', { req, user, target: { kind: 'chat', id, name: title }, detail: 'deleted on a synced desktop' })
+        return json(res, 200, { ok: true })
+      }
+      if (method === 'PUT') {
+        const body = decodeWire((await readBody(req, 256 * 1024 * 1024)).toString('utf8')) as { chat?: SyncChat; base?: string }
+        const chat = body?.chat
+        if (!chat || typeof chat !== 'object' || !chat.meta || typeof chat.meta !== 'object' || !Array.isArray(chat.history)) return json(res, 400, { error: 'Bad chat' })
+        if (exists && (side.isBusy(id) || !body.base || side.fingerprint(id) !== body.base)) return json(res, 409, { conflict: true })
+        const settings = sync.settings()
+        const own = this.o.personal?.getUserSettings(user.id) ?? {}
+        let permissionMode = own.defaultPermissionMode ?? settings.defaultPermissionMode
+        if (!this.accessFor(user).features.fullAccess && isUnattendedMode(permissionMode)) permissionMode = 'default'
+        // a new chat is theirs before it's written, so its updates reach them
+        if (!exists) this.owners.set(id, user.id)
+        const head = side.write({ ...chat, meta: { ...chat.meta, id } }, { cwd: settings.defaultCwd, permissionMode, mayUseProject: (p) => this.projectOwner(p) === user.id })
+        this.syncDeleted.clear(id)
+        return json(res, 200, { head })
+      }
+      return json(res, 405, { error: 'Method not allowed' })
+    } catch (e) {
+      const text = e instanceof Error ? e.message : String(e)
+      if (/replying/i.test(text)) return json(res, 409, { conflict: true })
+      log('warn', `web: sync for ${user.username} failed: ${text}`)
+      return json(res, 500, { error: text })
+    }
+  }
+
   private async invoke(req: IncomingMessage, res: ServerResponse, user: WebUser, deviceId: string): Promise<void> {
     this.lastOrigin = this.origin(req)
     const body = await readBody(req, 64 * 1024 * 1024)
@@ -2151,6 +2274,8 @@ export class WebServer {
       }
     }
     if (ch === 'sessions:delete' && typeof args[0] === 'string') {
+      // synced desktops delete it too
+      if (this.o.sync) this.syncDeleted.add(args[0], this.chatOwner(args[0]))
       this.owners.forget(args[0])
       this.workspaces.forgetChat(args[0])
     }

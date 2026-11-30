@@ -5,6 +5,7 @@ import { AppearancePanel, KeyboardPanel, ModsPanel } from './Customize'
 import { Icon } from './Icon'
 import { Avatar, pickAvatar } from './Avatar'
 import { BackupsPanel } from './Backups'
+import { SyncPanel } from './SyncPanel'
 import { ConnectorsPanel } from './ConnectorsPanel'
 import { PluginsPanel } from './PluginsPanel'
 import { SkillsPanel } from './SkillsPanel'
@@ -41,6 +42,7 @@ const TABS: [string, string, string][] = [
   ['memory', 'Memory & data', 'memory'],
   ['obsidian', 'Obsidian', 'file'],
   ['backups', 'Backups', 'upload'],
+  ['sync', 'Sync', 'retry'],
   ['usage', 'Usage', 'sliders'],
   ['deepseek', 'DeepSeek', 'terminal'],
   ['opencode', 'OpenCode', 'terminal'],
@@ -113,7 +115,8 @@ export function SettingsDialog(props: {
   const webUser = useWebUser()
   const admin = canManage(webUser)
   const can = useFeatures()
-  const tabs = admin ? TABS : TABS.filter(([k]) => (webUser?.role === 'guest' ? GUEST_TABS : MEMBER_TABS).has(k))
+  // Sync is the desktop app's: the browser version is the server it syncs with
+  const tabs = (admin ? TABS : TABS.filter(([k]) => (webUser?.role === 'guest' ? GUEST_TABS : MEMBER_TABS).has(k))).filter(([k]) => k !== 'sync' || !api.isWeb)
   const tabLabel = TABS.find(([k]) => k === props.tab)?.[1] ?? 'Settings'
   // a section this account can't see (e.g. opened from a link): show the first one it can
   const { onTab } = props
@@ -482,6 +485,7 @@ export function SettingsDialog(props: {
           {props.tab === 'connectors' && <ConnectorsPanel settings={s} onChange={props.onChange} />}
           {props.tab === 'obsidian' && <ObsidianPanel settings={s} onChange={props.onChange} />}
           {props.tab === 'backups' && <BackupsPanel settings={s} onChange={props.onChange} onRestore={props.onImport} />}
+          {props.tab === 'sync' && !api.isWeb && <SyncPanel />}
 
           {props.tab === 'deepseek' && <DeepSeekPanel settings={s} auth={props.auth} onChange={props.onChange} onAuthChanged={props.onAuthChanged} />}
           {props.tab === 'opencode' && <OpenCodePanel settings={s} onChange={props.onChange} onAuthChanged={props.onAuthChanged} />}
