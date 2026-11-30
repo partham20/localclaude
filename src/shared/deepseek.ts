@@ -9,7 +9,7 @@ export const ENGINES: { value: Engine; label: string; short: string; hint: strin
   { value: 'claude', label: 'Claude Code', short: 'Claude', hint: 'Claude models, with your subscription or Console key' },
   { value: 'deepseek', label: 'DeepSeek Harness', short: 'DeepSeek', hint: 'DeepSeek models through dsh, billed to your DeepSeek API key' },
   { value: 'opencode', label: 'OpenCode', short: 'OpenCode', hint: '75+ providers, local models and free models, through OpenCode' },
-  { value: 'gemini', label: 'Gemini CLI', short: 'Gemini', hint: 'Google’s Gemini models, with your Gemini API key or Google sign-in' },
+  { value: 'gemini', label: 'Gemini CLI', short: 'Gemini', hint: 'Google’s Gemini models, with your Gemini API key or Vertex AI' },
   { value: 'codex', label: 'Codex', short: 'Codex', hint: 'OpenAI’s models through Codex, with ChatGPT or an OpenAI API key' }
 ]
 

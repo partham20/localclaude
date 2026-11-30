@@ -42,7 +42,7 @@ export const CLI_ENGINES: Record<CliEngineId, CliEngineInfo> = {
       { env: 'GOOGLE_API_KEY', name: 'Vertex AI key', url: 'https://console.cloud.google.com/apis/credentials' }
     ],
     loginFile: '.gemini/oauth_creds.json',
-    loginHint: 'Run gemini in a terminal once and pick “Log in with Google” (for Google AI Pro, Ultra or Workspace accounts).',
+    loginHint: 'A Google sign-in for a business account (Gemini Code Assist) works too: run gemini in a terminal once and log in there. Personal Google AI plans moved to Antigravity, so use an API key with those.',
     homepage: 'https://github.com/google-gemini/gemini-cli'
   },
   codex: {

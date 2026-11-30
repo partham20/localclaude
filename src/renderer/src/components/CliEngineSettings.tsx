@@ -240,7 +240,7 @@ export function CliEnginePanel(props: { engine: CliEngineId; settings: AppSettin
       <p className="muted">
         {engine === 'gemini' ? (
           <>
-            Run chats on Google’s {link(info.homepage, 'Gemini CLI')} instead of Claude Code, with Gemini models and your Gemini API key (or Vertex AI, or a Google
+            Run chats on Google’s {link(info.homepage, 'Gemini CLI')} instead of Claude Code, with Gemini models and your Gemini API key (or Vertex AI, or a business Google
             sign-in made in a terminal).
           </>
         ) : (
