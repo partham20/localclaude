@@ -38,6 +38,19 @@ jobs:
       - name: Build
         run: npm run build
 
+      # Photon for VS Code: typechecked, built and packed (the .vsix is kept with the run)
+      - name: VS Code extension
+        if: runner.os == 'Linux'
+        working-directory: vscode-extension
+        run: npm ci && npm run typecheck && npm run package
+
+      - name: Keep the VS Code extension
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: photon-vscode
+          path: vscode-extension/*.vsix
+
       # The real app with a scripted Claude (no account or network needed)
       - name: End-to-end tests (Windows)
         if: runner.os == 'Windows'

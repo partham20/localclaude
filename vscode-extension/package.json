@@ -1,0 +1,86 @@
+{
+  "name": "photon-vscode",
+  "displayName": "Photon",
+  "description": "Your Photon's chats in VS Code: Claude Code, DeepSeek and OpenCode chats on your own Photon server, in a side panel.",
+  "version": "0.1.0",
+  "publisher": "photon-local",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "AI",
+    "Chat"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "photon",
+          "title": "Photon",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "photon": [
+        {
+          "type": "webview",
+          "id": "photon.chat",
+          "name": "Chat"
+        }
+      ]
+    },
+    "commands": [
+      { "command": "photon.signIn", "title": "Sign in", "category": "Photon" },
+      { "command": "photon.signOut", "title": "Sign out", "category": "Photon" },
+      { "command": "photon.newChat", "title": "New chat", "category": "Photon", "icon": "$(add)" },
+      { "command": "photon.askAboutSelection", "title": "Ask about the selection", "category": "Photon" },
+      { "command": "photon.addFile", "title": "Add this file to the message", "category": "Photon" }
+    ],
+    "keybindings": [
+      { "command": "photon.askAboutSelection", "key": "ctrl+alt+p", "mac": "cmd+alt+p", "when": "editorTextFocus" }
+    ],
+    "menus": {
+      "view/title": [
+        { "command": "photon.newChat", "when": "view == photon.chat", "group": "navigation" }
+      ],
+      "editor/context": [
+        { "command": "photon.askAboutSelection", "when": "editorHasSelection", "group": "photon" }
+      ],
+      "explorer/context": [
+        { "command": "photon.addFile", "when": "!explorerResourceIsFolder", "group": "photon" }
+      ]
+    },
+    "configuration": {
+      "title": "Photon",
+      "properties": {
+        "photon.server": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Your Photon's address, like `https://chat.example.com`. Set by **Photon: Sign in**."
+        },
+        "photon.folder": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "The folder on your Photon where new chats start. Empty: the folder open in VS Code (best when VS Code is connected to that machine, for example over Remote-SSH)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch",
+    "typecheck": "tsc --noEmit -p .",
+    "package": "node build.mjs --production && vsce package --no-dependencies --allow-missing-repository"
+  },
+  "devDependencies": {
+    "@types/vscode": "1.90.0",
+    "@vscode/vsce": "^3.2.1",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.6.0"
+  }
+}

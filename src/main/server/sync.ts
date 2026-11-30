@@ -36,10 +36,18 @@ function writeJson(file: string, value: unknown): void {
   renameSync(tmp, file)
 }
 
+/**
+ * Keys that sign a program in as someone: sync keys (lcs_, the desktop app syncing chats) and app keys
+ * (lca_, the VS Code extension and the command line, which use the account like the browser does).
+ */
 export class SyncKeys {
   private keys: SyncKey[]
 
-  constructor(private file: string) {
+  constructor(
+    private file: string,
+    private prefix: 'lcs_' | 'lca_' = 'lcs_',
+    private kind = 'sync'
+  ) {
     const v = readJson<SyncKey[]>(file, [])
     this.keys = Array.isArray(v) ? v.filter((k) => k && typeof k.hash === 'string' && typeof k.userId === 'string') : []
   }
@@ -47,9 +55,9 @@ export class SyncKeys {
   /** A new key for someone: the key itself is only returned here. */
   create(userId: string, name: string): { key: string; row: SyncKey } {
     const mine = this.keys.filter((k) => k.userId === userId)
-    if (mine.length >= MAX_KEYS) throw new Error(`You have ${MAX_KEYS} sync keys. Revoke one you don't use first.`)
-    const key = 'lcs_' + randomBytes(32).toString('base64url')
-    const row: SyncKey = { id: randomUUID(), userId, name: name.trim().slice(0, 60) || 'Desktop app', hash: hashOf(key), createdAt: Date.now() }
+    if (mine.length >= MAX_KEYS) throw new Error(`You have ${MAX_KEYS} ${this.kind} keys. Revoke one you don't use first.`)
+    const key = this.prefix + randomBytes(32).toString('base64url')
+    const row: SyncKey = { id: randomUUID(), userId, name: name.trim().slice(0, 60) || (this.prefix === 'lca_' ? 'App' : 'Desktop app'), hash: hashOf(key), createdAt: Date.now() }
     this.keys.push(row)
     this.save()
     return { key, row }
@@ -57,7 +65,7 @@ export class SyncKeys {
 
   /** The key's record, if it's one of ours (and notes when it was used, at most once a minute). */
   find(key: string): SyncKey | undefined {
-    if (!/^lcs_[A-Za-z0-9_-]{40,60}$/.test(key)) return undefined
+    if (!key.startsWith(this.prefix) || !/^[A-Za-z0-9_-]{40,60}$/.test(key.slice(4))) return undefined
     const h = hashOf(key)
     const row = this.keys.find((k) => k.hash === h)
     if (row && (!row.lastUsedAt || Date.now() - row.lastUsedAt > 60_000)) {
@@ -65,6 +73,14 @@ export class SyncKeys {
       this.save()
     }
     return row
+  }
+
+  /** a key's record by its id (to name it in the audit log) */
+  byId(id: string): Omit<SyncKey, 'hash'> | undefined {
+    const row = this.keys.find((k) => k.id === id)
+    if (!row) return undefined
+    const { hash: _h, ...k } = row
+    return k
   }
 
   list(userId: string): Omit<SyncKey, 'hash'>[] {

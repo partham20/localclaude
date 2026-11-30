@@ -8,6 +8,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 const require = createRequire(import.meta.url)
 const electron = require('electron')
@@ -913,6 +914,60 @@ try {
     await sy.p.waitForSelector('text=/can no longer sync/')
     if ((await call('GET', '/sync/v1/heads')).status !== 401) throw new Error('a revoked key still works')
     await sy.c.close()
+  })
+
+  await step('an app key: VS Code and the command line use the account like the browser does, until it’s revoked', async () => {
+    // the client the extension and the command line use, built from its source
+    const { build } = await import('esbuild')
+    const out = join(work, 'photon-client.mjs')
+    await build({ entryPoints: [resolve('src/shared/photonClient.ts')], bundle: true, platform: 'node', format: 'esm', outfile: out, logLevel: 'silent' })
+    const { connectPhoton } = await import(pathToFileURL(out).href)
+    const ak = await signUp(await invite('member'), 'ak')
+    await ak.p.goto(BASE + '/account')
+    await ak.p.fill('#ak-name', 'VS Code test')
+    await ak.p.fill('#ak-code', totp(ak.secret, 1))
+    await ak.p.click('form[action="/account/app-key"] button')
+    await ak.p.waitForSelector('#app-key code.secret')
+    const key = (await ak.p.textContent('#app-key code.secret')).trim()
+    if (!/^lca_/.test(key)) throw new Error('key: ' + key)
+    const refused = async (p, re, what) => {
+      const e = await p.then(() => null, (err) => err)
+      if (!e || !re.test(e.message)) throw new Error(`${what}: ${e ? e.message : 'went through'}`)
+    }
+    await refused(connectPhoton({ server: BASE, key: 'lca_' + 'x'.repeat(43) }).hello(), /wrong or was revoked/, 'a wrong key')
+    // a sync key isn't an app key
+    await refused(connectPhoton({ server: BASE, key: 'lcs_' + 'x'.repeat(43) }).hello(), /wrong or was revoked/, 'a sync key')
+    const client = connectPhoton({ server: BASE, key })
+    const who = await client.hello()
+    if (who.user.username !== 'ak') throw new Error('hello: ' + JSON.stringify(who))
+    const events = []
+    client.api.onEvent((e) => events.push(e))
+    await sleep(500)
+    const chat = await client.api.createSession()
+    await client.api.send({ sessionId: chat.id, text: 'hello from vs code', attachments: [] })
+    let replied = false
+    for (let i = 0; i < 100 && !replied; i++) {
+      await sleep(100)
+      replied = (await client.api.history(chat.id)).some((m) => m.role === 'assistant' && m.parts.some((p) => p.kind === 'text' && p.text.includes('Echo: hello from vs code')))
+    }
+    if (!replied) throw new Error('no reply')
+    for (let i = 0; i < 50 && !events.some((e) => e.type === 'turn-done' && e.sessionId === chat.id); i++) await sleep(100)
+    if (!events.some((e) => e.type === 'text-delta' && e.sessionId === chat.id)) throw new Error('the reply didn’t stream: ' + JSON.stringify(events.map((e) => e.type)))
+    // the chat is theirs: it's in their browser's list too
+    const listed = await ak.p.evaluate(async () => (await (await fetch('/api/invoke', { method: 'POST', headers: { 'x-localclaude': '1' }, body: '{"ch":"sessions:list","args":[]}' })).json()).value)
+    if (!listed.some((m) => m.id === chat.id)) throw new Error('the chat isn’t in their list')
+    // with the same limits as their browser
+    await refused(client.api.history(adminChat), /belongs to someone else/, "someone else's chat")
+    await refused(client.api.setSettings({ defaultCwd: '/' }), /Only an admin/, 'server settings')
+    // revoked: out at once
+    await ak.p.goto(BASE + '/account')
+    await ak.p.click('form[action="/account/app-key"] button:has-text("Revoke")')
+    await ak.p.waitForSelector('text=/VS Code test is signed out/')
+    await refused(client.api.listSessions(), /wrong or was revoked/, 'a revoked key')
+    client.close()
+    await page.goto(BASE + '/admin/activity?days=1')
+    await page.waitForSelector('td:has-text("Made an app key")')
+    await ak.c.close()
   })
 
   await step('the account page lists this session; sign out works', async () => {

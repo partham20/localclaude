@@ -10,3 +10,4 @@ docker-compose.override.yml
 data
 workspace
 site
+vscode-extension

@@ -63,6 +63,10 @@ import { mapUsage } from '../src/main/usage'
 import { ChatSyncSide, runSync, sameContent, type SyncRemote } from '../src/main/chatSync'
 import { planSync, looksLikeSyncKey, syncServerUrl, type SyncChat } from '../src/shared/sync'
 import { SyncKeys, SyncTombstones } from '../src/main/server/sync'
+import { SseParser, connectPhoton, isAppKey, normalizeServer } from '../src/shared/photonClient'
+import { resultPreview, toolSummary } from '../src/shared/clientText'
+import { markdown } from '../vscode-extension/src/webview/markdown'
+import { createServer as createHttpServer } from 'node:http'
 import { allowedSyncUrl, httpRemote } from '../src/main/syncController'
 import { fitToScreens } from '../src/main/windowState'
 import { resolveStyle } from '../src/shared/styles'
@@ -3094,6 +3098,7 @@ await schedulesAndResearch()
 await voiceTyping()
 await remoteControl()
 await integratedTerminal()
+await photonClient()
 await serverMode()
 await chatSync()
 await webPush()
@@ -3737,4 +3742,98 @@ async function integratedTerminal(): Promise<void> {
   assert.equal(policy.resolve('guest', 'g').features.terminal, false)
   assert.equal(policy.resolve('admin', 'a').features.terminal, true)
   console.log('✓ integrated terminal: a shell per tab, output batched and kept for redraw, sizes clamped, only yours, a few at a time, closed with your account; guests don’t get it')
+}
+
+/** The client the VS Code extension and the command line use: addresses, keys, calls and the event stream. */
+async function photonClient(): Promise<void> {
+  assert.equal(normalizeServer('chat.example.com/'), 'https://chat.example.com')
+  assert.equal(normalizeServer(' https://chat.example.com/path?x=1 '), 'https://chat.example.com')
+  assert.equal(normalizeServer('localhost:8080'), 'http://localhost:8080')
+  assert.throws(() => normalizeServer('http://chat.example.com'), /https/, 'a key never goes over plain http to another computer')
+  assert.throws(() => normalizeServer('ftp://x'), /https/)
+  assert.throws(() => normalizeServer(''), /address/)
+  assert.ok(isAppKey('lca_' + 'a'.repeat(43)) && !isAppKey('lcs_' + 'a'.repeat(43)) && !isAppKey('lca_short'))
+  // server-sent events split across chunks
+  const got: string[] = []
+  const sse = new SseParser((d) => got.push(d))
+  sse.push('retry: 3000\n\ndata: {"a"')
+  sse.push(':1}\r\n\r\ndata: x\ndata: y\n\n')
+  assert.deepEqual(got, ['{"a":1}', 'x\ny'])
+  // app keys are their own kind: a sync key isn't one, and the other way round
+  const dir = mkdtempSync(join(tmpdir(), 'lc-appkeys-'))
+  const apps = new SyncKeys(join(dir, 'app-keys.json'), 'lca_', 'app')
+  const syncs = new SyncKeys(join(dir, 'sync-keys.json'))
+  const a = apps.create('u1', '')
+  const s1 = syncs.create('u1', 'x')
+  assert.ok(a.key.startsWith('lca_') && isAppKey(a.key))
+  assert.equal(a.row.name, 'App')
+  assert.equal(apps.find(a.key)?.userId, 'u1')
+  assert.equal(apps.find(s1.key), undefined)
+  assert.equal(syncs.find(a.key), undefined)
+  assert.equal(apps.byId(a.row.id)?.name, 'App')
+  assert.equal((apps.byId(a.row.id) as any)?.hash, undefined, 'the hash stays inside')
+  // against a pretend server: the key goes as a bearer token, calls keep undefined, events arrive
+  const seen: { path: string; auth?: string; body?: string }[] = []
+  let stream: import('node:http').ServerResponse | undefined
+  const server = createHttpServer((req, res) => {
+    let body = ''
+    req.on('data', (c) => (body += c))
+    req.on('end', () => {
+      seen.push({ path: req.url ?? '', auth: req.headers.authorization, body })
+      if (req.headers.authorization !== `Bearer ${a.key}`) {
+        res.writeHead(401, { 'content-type': 'application/json' })
+        return res.end(JSON.stringify({ ok: false, error: 'This app key is wrong or was revoked.' }))
+      }
+      if (req.url === '/client/v1/hello') return res.end(JSON.stringify({ ok: true, user: { id: 'u1', username: 'sam', name: 'Sam', role: 'member' }, version: '9.9.9' }))
+      if (req.url === '/client/v1/events') {
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.write('data: {"ch":"web:hello","payload":{"clientId":"c1"}}\n\n')
+        stream = res
+        return
+      }
+      if (req.url === '/client/v1/invoke') {
+        const msg = JSON.parse(body)
+        if (msg.ch === 'sessions:create') return res.end(JSON.stringify({ ok: true, value: { id: 'chat1', echo: msg.args } }))
+        return res.end(JSON.stringify({ ok: false, error: 'Only an admin can change that.' }))
+      }
+      res.writeHead(404).end()
+    })
+  })
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()))
+  const port = (server.address() as import('node:net').AddressInfo).port
+  const bad = connectPhoton({ server: `127.0.0.1:${port}`, key: 'lca_' + 'b'.repeat(43) })
+  await assert.rejects(bad.hello(), /wrong or was revoked/)
+  const conn: boolean[] = []
+  const c = connectPhoton({ server: `http://127.0.0.1:${port}`, key: a.key, onConnection: (on) => conn.push(on) })
+  assert.equal((await c.hello()).user.username, 'sam')
+  const events: unknown[] = []
+  c.api.onEvent((e) => events.push(e))
+  for (let i = 0; i < 50 && !stream; i++) await new Promise((r) => setTimeout(r, 20))
+  assert.ok(stream, 'the event stream opened')
+  stream!.write('data: {"ch":"agent:event","payload":{"type":"status","sessionId":"chat1","status":"running"}}\n\n')
+  stream!.write('data: {"ch":"other","payload":1}\n\n')
+  for (let i = 0; i < 50 && !events.length; i++) await new Promise((r) => setTimeout(r, 20))
+  assert.deepEqual(events, [{ type: 'status', sessionId: 'chat1', status: 'running' }])
+  assert.deepEqual(conn, [true])
+  const made = (await c.api.createSession(undefined, 'p1')) as any
+  assert.deepEqual([...made.echo], [undefined, 'p1', undefined, undefined], 'undefined arguments stay undefined')
+  await assert.rejects(c.api.setSettings({}), /Only an admin/)
+  assert.ok(seen.filter((x) => x.path === '/client/v1/invoke').every((x) => x.auth === `Bearer ${a.key}`))
+  c.close()
+  stream!.end()
+  await new Promise<void>((r) => server.close(() => r()))
+  // the one-line words for a tool call
+  assert.equal(toolSummary('Edit', { file_path: '/src/app.ts', old_string: 'a' }), 'Edit(/src/app.ts)')
+  assert.equal(toolSummary('Bash', { command: 'npm   test\n' }), 'Bash(npm test)')
+  assert.equal(toolSummary('mcp__photon-memory__remember', {}), 'photon-memory: remember')
+  assert.equal(toolSummary('Bash', { command: 'x'.repeat(200) }, 10), 'Bash(xxxxxxxxx…)')
+  assert.equal(resultPreview(' a\n  b '), 'a b')
+  // the panel's Markdown: escaped, and links only to web addresses
+  const html = markdown('# Hi <b>\n\n**bold** `<i>` [x](javascript:alert(1)) [y](https://e.com)\n\n```js\nif (a < b) {}\n```\n- one\n- two')
+  assert.ok(html.includes('<h3>Hi &lt;b&gt;</h3>'))
+  assert.ok(html.includes('<b>bold</b>') && html.includes('<code>&lt;i&gt;</code>'))
+  assert.ok(!html.includes('javascript:alert(1)"') && !/href="javascript/.test(html), 'no script links')
+  assert.ok(html.includes('<a href="https://e.com">y</a>'))
+  assert.ok(html.includes('if (a &lt; b) {}') && html.includes('<ul><li>one</li><li>two</li></ul>'))
+  console.log('✓ Photon client (VS Code, command line): addresses and keys checked, bearer calls with undefined kept, events streamed, app keys separate from sync keys; tool lines and safe Markdown')
 }
