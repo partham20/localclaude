@@ -1,0 +1,12 @@
+// Photon's landing page at photon.quarks.stream: a Worker that only serves the files in ./public.
+// Deploy from this folder with:  npx wrangler deploy
+// On deploy, Cloudflare adds photon.quarks.stream to the Worker and creates its DNS record.
+{
+  "name": "quarks-photon",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "./public",
+    "not_found_handling": "404-page"
+  },
+  "routes": [{ "pattern": "photon.quarks.stream", "custom_domain": true }]
+}
