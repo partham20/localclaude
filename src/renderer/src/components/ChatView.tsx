@@ -185,7 +185,7 @@ export function ChatView(props: {
         const pick = await new Promise<'undo' | 'keep' | null>((resolve) =>
           setChoice({
             title: 'Undo the file changes too?',
-            body: `Claude changed ${files} file${files === 1 ? '' : 's'} after this message. Undo them before asking again, or keep them as they are?`,
+            body: `${meta.engine ? engineLabel(meta.engine) : 'Claude'} changed ${files} file${files === 1 ? '' : 's'} after this message. Undo them before asking again, or keep them as they are?`,
             resolve
           })
         )

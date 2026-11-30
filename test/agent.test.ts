@@ -67,6 +67,8 @@ import { resolveStyle } from '../src/shared/styles'
 import { DeepSeekSession, cleanDeepSeekKey, displayTool, dshPermissionMode, toolOutput } from '../src/main/deepseek'
 import { deepseekModelLabel } from '../src/shared/deepseek'
 import { OpenCodeSession, cleanOpenCodeKey, opencodeConfig, opencodePackage, opencodePermissions, opencodeTool, tarEntryWriter } from '../src/main/opencode'
+import { ACP_FORK } from '../src/main/acpEngine'
+import { CHECKPOINT_MAX_FILE, FileCheckpoints, editedPaths } from '../src/main/checkpoints'
 import { opencodeModelLabel, opencodeProvider } from '../src/shared/opencode'
 import { gzipSync } from 'node:zlib'
 import { Readable } from 'node:stream'
@@ -365,6 +367,9 @@ function memStore() {
     saveHistory: (id: string, h: any) => (s.hist[id] = h),
     loadArtifacts: (id: string) => s.arts[id] ?? [],
     saveArtifacts: (id: string, a: any) => (s.arts[id] = a),
+    loadCheckpoints: (id: string) => JSON.parse(JSON.stringify((s as any).checkpoints?.[id] ?? [])),
+    saveCheckpoints: (id: string, t: any) => (((s as any).checkpoints ??= {})[id] = JSON.parse(JSON.stringify(t))),
+    deleteCheckpoints: (id: string) => delete (s as any).checkpoints?.[id],
     listProjects: () => [...s.projects],
     getProject: (id: string) => s.projects.find((p) => p.id === id),
     upsertProject: (p: any) => upsert(s.projects, p),
@@ -1338,6 +1343,143 @@ async function opencodeEngine() {
   m.shutdownAll()
   delete process.env.LOCALCLAUDE_OPENCODE
   console.log('✓ OpenCode: build per platform, unpacking, tools, permission modes, keys, a real ACP exchange, switching harness')
+}
+
+/** Rewind in DeepSeek Harness and OpenCode chats: Photon keeps the files itself, and the conversation goes back by starting a new session. */
+async function acpRewind() {
+  // the files a tool call changes
+  assert.deepEqual(editedPaths({ kind: 'edit', locations: [{ path: '/w/a.ts' }], rawInput: { path: 'a.ts' } }), ['/w/a.ts', 'a.ts'])
+  assert.deepEqual(editedPaths({ kind: 'read', locations: [{ path: '/w/a.ts' }] }), [], 'reading changes nothing')
+  assert.deepEqual(editedPaths({ name: 'Write', input: { file_path: 'b.ts', content: 'x' } }), ['b.ts'])
+  assert.deepEqual(
+    editedPaths({ name: 'Patch', rawInput: { patchText: '*** Begin Patch\n*** Update File: src/x.ts\n@@\n*** Add File: y.ts\n+hi\n*** Delete File: z.ts\n*** End Patch' } }),
+    ['src/x.ts', 'y.ts', 'z.ts']
+  )
+  assert.deepEqual(editedPaths({ kind: 'execute', rawInput: { command: 'rm -rf x' } }), [], 'shell commands aren’t tracked')
+
+  // checkpoints on their own: the first copy of a file in a turn wins, and restoring goes back to the earliest turn chosen
+  const dir = mkdtempSync(join(tmpdir(), 'lc-cp-'))
+  const saved: any = {}
+  const cpStore = { loadCheckpoints: (id: string) => saved[id] ?? [], saveCheckpoints: (id: string, t: any) => (saved[id] = JSON.parse(JSON.stringify(t))) }
+  const cp = new FileCheckpoints(cpStore, 'c', () => dir)
+  writeFileSync(join(dir, 'a.txt'), 'one\n')
+  cp.begin('u1')
+  cp.before(['a.txt'])
+  writeFileSync(join(dir, 'a.txt'), 'two\n')
+  cp.before(['a.txt'])
+  cp.end()
+  cp.begin('u2')
+  cp.before(['a.txt', 'new.txt'])
+  writeFileSync(join(dir, 'a.txt'), 'three\n')
+  writeFileSync(join(dir, 'new.txt'), 'fresh\n')
+  // reported after the change: the text before counts only when the text after is the whole file
+  writeFileSync(join(dir, 'whole.txt'), 'after')
+  cp.changed('whole.txt', 'before', 'after')
+  writeFileSync(join(dir, 'part.txt'), 'head\nafter\ntail')
+  cp.changed('part.txt', 'before', 'after')
+  cp.end()
+  assert.equal(saved.c.length, 2)
+  assert.deepEqual(saved.c[1].missed, [join(dir, 'part.txt')])
+  const p2 = cp.preview(['u2'])
+  assert.deepEqual(p2.files.sort(), [join(dir, 'a.txt'), join(dir, 'new.txt'), join(dir, 'whole.txt')].sort())
+  assert.deepEqual(p2.missed, [join(dir, 'part.txt')])
+  assert.ok(p2.insertions >= 3 && p2.deletions >= 2)
+  assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'three\n', 'a preview changes nothing')
+  const r2 = cp.restore(['u2'])
+  assert.equal(r2.changed.length, 3)
+  assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'two\n')
+  assert.ok(!existsSync(join(dir, 'new.txt')), 'a file the turn made goes')
+  assert.equal(readFileSync(join(dir, 'whole.txt'), 'utf8'), 'before')
+  cp.restore(['u1', 'u2'])
+  assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'one\n', 'back to before the earliest message')
+  assert.equal(cp.preview(['u1', 'u2']).files.length, 0, 'nothing left to restore')
+  cp.forget(['u2'])
+  assert.deepEqual(saved.c.map((t: any) => t.messageId), ['u1'])
+  // too big to keep: noted, not copied
+  writeFileSync(join(dir, 'big.bin'), Buffer.alloc(CHECKPOINT_MAX_FILE + 1))
+  cp.begin('u3')
+  cp.before(['big.bin'])
+  cp.end()
+  assert.deepEqual(saved.c.at(-1).missed, [join(dir, 'big.bin')])
+  assert.equal(saved.c.at(-1).files.length, 0)
+
+  // a real OpenCode chat: edits are kept, and rewind undoes them and goes back in the conversation
+  const work = mkdtempSync(join(tmpdir(), 'lc-acp-rw-'))
+  writeFileSync(join(work, 'notes.txt'), 'original\n')
+  const st: any = memStore()
+  st._s.settings.defaultEngine = 'opencode'
+  st._s.settings.defaultPermissionMode = 'bypassPermissions'
+  const events: any[] = []
+  const m = new SessionManager(st, (e) => events.push(e), { transcriptExists: () => true })
+  process.env.LOCALCLAUDE_OPENCODE = process.cwd() + '/test/e2e/fake-opencode.mjs'
+  const chat = m.create(work)
+  await m.setMode(chat.id, 'bypassPermissions')
+  const waitFor = async (what: string, fn: () => boolean) => {
+    for (let i = 0; i < 100 && !fn(); i++) await new Promise((r) => setTimeout(r, 50))
+    assert.ok(fn(), 'timed out waiting for ' + what)
+  }
+  const text = () => JSON.stringify(m.history(chat.id))
+  m.send({ sessionId: chat.id, text: 'hello first', attachments: [] })
+  await waitFor('the first reply', () => text().includes('OpenCode says: hello first') && !m.isRunning(chat.id))
+  m.send({ sessionId: chat.id, text: 'change files', attachments: [] })
+  await waitFor('the edits', () => text().includes('Changed two files.') && !m.isRunning(chat.id))
+  assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\nchanged by opencode\n')
+  assert.equal(readFileSync(join(work, 'made.txt'), 'utf8'), 'brand new\n')
+  const users = m.history(chat.id).filter((x) => x.role === 'user')
+  assert.ok(users.every((u) => u.uuid && u.forkAt), 'every message can be rewound to')
+  const second = users[1]
+  const prev = await m.rewindPreview(chat.id, second.id)
+  assert.ok(prev.canRewind)
+  assert.deepEqual(prev.filesChanged!.sort(), [join(work, 'made.txt'), join(work, 'notes.txt')].sort())
+  const firstSession = st.getSession(chat.id).sdkSessionId
+  // code only: the files go back, the conversation stays
+  const rc = await m.rewind(chat.id, { messageId: second.id, code: true, conversation: false })
+  assert.ok(rc.ok)
+  assert.equal(rc.filesChanged, 2)
+  assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n')
+  assert.ok(!existsSync(join(work, 'made.txt')))
+  assert.match(text(), /Restored 2 files to before .{1,2}change files/)
+  assert.equal(st.getSession(chat.id).sdkSessionId, firstSession, 'the session goes on')
+  // the edits again, then the conversation (and the code) back to before them, kept as an earlier version
+  m.send({ sessionId: chat.id, text: 'change files', attachments: [] })
+  await waitFor('the edits again', () => existsSync(join(work, 'made.txt')) && !m.isRunning(chat.id))
+  const again = m.history(chat.id).filter((x) => x.role === 'user').at(-1)!
+  const rv = await m.rewind(chat.id, { messageId: again.id, code: true, conversation: true, keep: true })
+  assert.ok(rv.ok)
+  assert.equal(rv.text, 'change files')
+  assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n')
+  assert.ok(!m.history(chat.id).some((x) => x.id === again.id), 'the message and what followed are gone')
+  const meta = st.getSession(chat.id)
+  assert.equal(meta.sdkSessionId, undefined, 'a new session next time')
+  assert.ok(meta.imported && meta.rewound)
+  assert.match(importedContext(meta, m.history(chat.id), 'opencode'), /went back to an earlier point/)
+  assert.ok(!st._s.checkpoints?.[chat.id]?.some((t: any) => t.messageId === again.id), 'its checkpoints are forgotten')
+  // the next message carries the earlier messages and the replaced reply as an earlier version
+  m.send({ sessionId: chat.id, text: 'hello after', attachments: [] })
+  await waitFor('the reply after', () => text().includes('OpenCode says: hello after (with earlier messages)') && !m.isRunning(chat.id))
+  const after = m.history(chat.id).filter((x) => x.role === 'user').at(-1)!
+  assert.equal(after.earlier?.length, 1)
+  assert.ok(st.getSession(chat.id).sdkSessionId && !st.getSession(chat.id).rewound)
+  // older messages in these chats can be gone back to too (nothing from the engine is needed)
+  const old = { id: 'u-old', role: 'user', parts: [{ kind: 'text', text: 'old' }], ts: 1 }
+  st._s.hist['old-chat'] = [old]
+  const sess = new OpenCodeSession({ ...meta, id: 'old-chat' }, st, () => {}, () => st._s.settings, {} as any)
+  assert.equal(sess.history[0].forkAt, ACP_FORK)
+  assert.equal(sess.history[0].uuid, undefined, 'but its files weren’t kept')
+  // switching harness forgets the checkpoints
+  m.setEngine(chat.id, 'claude')
+  assert.equal(st._s.checkpoints?.[chat.id], undefined)
+  m.shutdownAll()
+  delete process.env.LOCALCLAUDE_OPENCODE
+  // Windows holds a folder while the engine (just told to stop) still runs in it
+  for (const d of [dir, work]) {
+    try {
+      rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+    } catch {
+      /* a temp folder left behind is fine */
+    }
+  }
+  console.log('✓ rewind in DeepSeek and OpenCode chats: edited files kept per message, code and conversation rewind, earlier versions, a new session with context')
 }
 
 /** Skills, plugins and connectors: what's found on disk, switched off, imported, and passed to both engines. */
@@ -2666,6 +2808,7 @@ await signInChoices()
 await consoleKeyBilling()
 await deepseekEngine()
 await opencodeEngine()
+await acpRewind()
 await subscriptionToken()
 // ---------------------------------------------------------------- Web Push (browser version notifications)
 async function webPush(): Promise<void> {

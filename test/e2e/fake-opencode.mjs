@@ -4,6 +4,8 @@
 // the rules in OPENCODE_CONFIG_CONTENT, and a model list depends on the provider keys it was given.
 import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 if (process.argv.at(-1) !== 'acp') {
   process.stderr.write('fake-opencode: expected the acp command\n')
@@ -98,6 +100,27 @@ async function prompt(id, { sessionId, prompt: blocks }) {
       content: ok ? [{ type: 'diff', path: 'notes.txt', oldText: 'old line', newText: 'new line' }] : [{ type: 'content', content: { type: 'text', text: 'rejected' } }]
     })
     say(sessionId, ok ? 'Edited notes.txt.' : 'Not allowed to edit.')
+  } else if (t.includes('change files')) {
+    // an edit that says which file first, then changes it; and a new file that's only reported once written
+    const call = 'call_edit_' + randomUUID().slice(0, 6)
+    const file = join(process.cwd(), 'notes.txt')
+    update(sessionId, { sessionUpdate: 'tool_call', toolCallId: call, name: 'edit', title: 'notes.txt', kind: 'edit', status: 'pending', locations: [{ path: file }], rawInput: { path: file } })
+    await sleep(20)
+    const old = readFileSync(file, 'utf8')
+    writeFileSync(file, old + 'changed by opencode\n')
+    update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: call, status: 'completed', content: [{ type: 'diff', path: file, oldText: 'x', newText: 'changed by opencode' }] })
+    const made = 'call_write_' + randomUUID().slice(0, 6)
+    writeFileSync(join(process.cwd(), 'made.txt'), 'brand new\n')
+    update(sessionId, {
+      sessionUpdate: 'tool_call',
+      toolCallId: made,
+      name: 'write',
+      title: 'made.txt',
+      kind: 'edit',
+      status: 'completed',
+      content: [{ type: 'diff', path: 'made.txt', oldText: null, newText: 'brand new\n' }]
+    })
+    say(sessionId, 'Changed two files.')
   } else if (t.includes('flaky')) {
     update(sessionId, { sessionUpdate: 'session_info_update', _meta: { 'opencode/retry': { attempt: 2, error: { type: 'provider.transport', message: 'overloaded' } } } })
     await sleep(50)
