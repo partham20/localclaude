@@ -383,7 +383,7 @@ export function Sidebar(props: {
           />
         ) : (
           <>
-            <span className="session-title">{s.title}</span>
+            <span className="session-title">{s.title}{s.attempt && <span className="muted"> · try {s.attempt.index}</span>}</span>
             {s.ownedBy && !pend ? (
               <span className="item-icon owner-tag" title={`${s.ownedBy}’s chat`} data-owner={s.ownedBy}>
                 {s.ownedBy.slice(0, 1).toUpperCase()}

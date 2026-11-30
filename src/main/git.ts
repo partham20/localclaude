@@ -71,3 +71,20 @@ export async function createWorktree(cwd: string, name: string): Promise<{ path:
   await git(root, ['worktree', 'add', '-b', branch, path], 60_000)
   return { path, branch }
 }
+
+/** The branch name for try `index` of several tries at one ask (see AttemptInfo). */
+export function attemptBranch(group: string, index: number): string {
+  return `try-${group}-${index}`
+}
+
+/**
+ * Remove the worktree one of several tries ran in, once you kept another. Only a worktree Photon made for a
+ * try (in <repo>-worktrees, on a try- branch) is removed; its branch stays, so committed work isn't lost.
+ */
+export async function removeAttemptWorktree(cwd: string): Promise<void> {
+  if (!cwd || !existsSync(cwd)) return
+  const [branch, common] = await Promise.all([git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']), git(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir'])])
+  if (!/^try-[a-z0-9]+-\d+$/.test(branch.trim()) || !/-worktrees$/.test(dirname(cwd))) throw new Error('This folder isn’t a worktree Photon made for a try.')
+  const main = dirname(common.trim())
+  await git(main, ['worktree', 'remove', '--force', cwd], 60_000)
+}

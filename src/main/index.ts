@@ -58,7 +58,7 @@ import { normalizeAppearance } from '../shared/customize'
 import { createExampleMod, listMods, openModsFolder, serveModFile } from './mods'
 import { stopComputerHelper } from './computer'
 import { attachContextMenu } from './contextMenu'
-import { createWorktree, gitStatus } from './git'
+import { createWorktree, removeAttemptWorktree, gitStatus } from './git'
 import { testMcpServer } from './mcpCheck'
 import { IMAGE_EXT, sniffImageType, thumbnail } from './images'
 import { KnowledgeService } from './knowledge'
@@ -468,7 +468,7 @@ function registerIpc(): void {
     manager.delete(id)
     if (!temporary) chatSync?.deleted(id)
   })
-  handle('sessions:update', (id: string, patch: Partial<Pick<SessionMeta, 'title' | 'cwd' | 'pinned' | 'projectId'>>) => manager.updateMeta(id, patch))
+  handle('sessions:update', (id: string, patch: Partial<Pick<SessionMeta, 'title' | 'cwd' | 'pinned' | 'projectId' | 'attempt'>>) => manager.updateMeta(id, patch))
 
   // ---- artifacts
   handle('artifacts:list', (sessionId: string) => store.loadArtifacts(sessionId))
@@ -988,6 +988,11 @@ function registerIpc(): void {
     if (meta.sdkSessionId) throw new Error('This chat has already started; start a new chat to use a new worktree.')
     const { path } = await createWorktree(meta.cwd, name)
     return manager.updateMeta(sessionId, { cwd: path })
+  })
+  handle('git:removeAttempt', async (sessionId: string) => {
+    const meta = store.getSession(sessionId)
+    if (!meta?.attempt) throw new Error('Not one of several tries.')
+    await removeAttemptWorktree(meta.cwd)
   })
   handle('files:openInEditor', (path: string) => shell.openExternal('vscode://file/' + path.replace(/\\/g, '/')))
   handle('shell:openExternal', (url: string) => {

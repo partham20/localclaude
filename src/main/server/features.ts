@@ -152,6 +152,7 @@ const UNATTENDED = new Set(['bypassPermissions', 'auto'])
 /** Calls that belong to a feature as a whole. */
 const BY_CHANNEL: Record<string, FeatureKey> = {
   'export:run': 'export',
+  'git:removeAttempt': 'attempts',
   'design:export': 'design',
   'design:exportAll': 'design',
   'design:handoff': 'design',
@@ -193,6 +194,7 @@ export function featureOfCall(ch: string, args: unknown[], running = false): Fea
     }
     case 'sessions:update': {
       const patch = (args[1] ?? {}) as Record<string, unknown>
+      if (patch.attempt) return 'attempts'
       return typeof patch.projectId === 'string' && patch.projectId ? 'projects' : null
     }
     case 'chat:send': {

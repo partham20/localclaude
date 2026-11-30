@@ -7,6 +7,7 @@ import type {
   ImportResult,
   MemoryItem,
   AppSettings,
+  Attachment,
   AuthStatus,
   ChatMessage,
   ContextUsage,
@@ -445,6 +446,51 @@ export default function App() {
       setPermissions((p) => p.filter((x) => x.sessionId !== id))
     },
     [activeId]
+  )
+
+  /** Send the first message as `n` tries at once: this chat and n - 1 more, each in its own git worktree. */
+  const startAttempts = useCallback(async (from: SessionMeta, text: string, attachments: Attachment[], n: number) => {
+    const group = Math.random().toString(36).slice(2, 8)
+    const chats: SessionMeta[] = [from]
+    try {
+      for (let i = 2; i <= n; i++) {
+        const c = await api.createSession(from.cwd, from.projectId)
+        if (c.model !== from.model) await api.setModel(c.id, from.model)
+        if (c.permissionMode !== from.permissionMode) await api.setMode(c.id, from.permissionMode)
+        chats.push({ ...c, model: from.model, permissionMode: from.permissionMode })
+      }
+      const ready: SessionMeta[] = []
+      for (const [i, c] of chats.entries()) {
+        await api.createWorktree(c.id, `try-${group}-${i + 1}`)
+        ready.push(await api.updateSession(c.id, { attempt: { group, index: i + 1, of: n } }))
+      }
+      for (const c of ready) loaded.current.add(c.id)
+      setHistories((h) => ({ ...h, ...Object.fromEntries(ready.filter((c) => c.id !== from.id).map((c) => [c.id, []])) }))
+      setSessions((list) => [...ready.filter((c) => !list.some((s) => s.id === c.id)), ...list.map((s) => ready.find((c) => c.id === s.id) ?? s)])
+      for (const c of ready) await api.send({ sessionId: c.id, text, attachments })
+    } catch (e) {
+      // nothing sent: the extra chats go again, and the first one stays as it was
+      for (const c of chats.slice(1)) await api.deleteSession(c.id).catch(() => undefined)
+      throw e
+    }
+  }, [])
+
+  /** Keep one try: the other tries' chats and worktrees are deleted (their branches stay). */
+  const keepAttempt = useCallback(
+    async (keep: SessionMeta) => {
+      const others = sessions.filter((s) => s.attempt && s.attempt.group === keep.attempt?.group && s.id !== keep.id)
+      for (const o of others) {
+        await api.removeAttemptWorktree(o.id).catch(() => undefined)
+        await api.deleteSession(o.id)
+        loaded.current.delete(o.id)
+      }
+      const gone = new Set(others.map((o) => o.id))
+      setSessions((list) => list.filter((s) => !gone.has(s.id)))
+      nav.current.stack = nav.current.stack.filter((x) => !gone.has(x))
+      nav.current.i = Math.min(nav.current.i, nav.current.stack.length - 1)
+      setToast({ text: `Kept try ${keep.attempt?.index}. ${others.length === 1 ? 'The other try was' : `${others.length} other tries were`} deleted.` })
+    },
+    [sessions]
   )
 
   const renameChat = useCallback(async (id: string, title: string) => {
@@ -1071,6 +1117,10 @@ export default function App() {
             onFindHandled={() => setFindRequest(null)}
             onOpenDesigns={() => setPage({ kind: 'designs' })}
             onHandoff={(artifactId, version) => void handoffDesign(active.id, artifactId, version)}
+            attempts={active.attempt ? sessions.filter((s) => s.attempt?.group === active.attempt!.group).sort((a, b) => a.attempt!.index - b.attempt!.index) : undefined}
+            onAttempts={(text, attachments, n) => startAttempts(active, text, attachments, n)}
+            onOpenChat={openChat}
+            onKeepAttempt={() => keepAttempt(active)}
           />
         ) : (
           <div className="empty-main">

@@ -107,7 +107,7 @@ export function makeApi(t: ApiTransport) {
     listSessions: () => inv<SessionMeta[]>('sessions:list'),
     createSession: (cwd?: string, projectId?: string, design?: DesignInfo, opts?: NewChatOptions) => inv<SessionMeta>('sessions:create', cwd, projectId, design, opts),
     deleteSession: (id: string) => inv<void>('sessions:delete', id),
-    updateSession: (id: string, patch: Partial<Pick<SessionMeta, 'title' | 'cwd' | 'pinned' | 'projectId'>>) => inv<SessionMeta>('sessions:update', id, patch),
+    updateSession: (id: string, patch: Partial<Pick<SessionMeta, 'title' | 'cwd' | 'pinned' | 'projectId' | 'attempt'>>) => inv<SessionMeta>('sessions:update', id, patch),
     history: (id: string) => inv<ChatMessage[]>('sessions:history', id),
     isRunning: (id: string) => inv<boolean>('sessions:running', id),
 
@@ -169,6 +169,8 @@ export function makeApi(t: ApiTransport) {
     availablePlugins: () => inv<{ plugins: AvailablePlugin[]; error?: string }>('plugins:available'),
     pluginAction: (a: PluginAction) => inv<PluginActionResult>('plugins:action', a),
     createWorktree: (sessionId: string, name: string) => inv<SessionMeta>('git:worktree', sessionId, name),
+    /** remove the worktree a try ran in (its branch stays) */
+    removeAttemptWorktree: (sessionId: string) => inv<void>('git:removeAttempt', sessionId),
     openInEditor: (path: string) => inv<void>('files:openInEditor', path),
     setWindowTheme: (dark: boolean, colors?: { color?: string; symbolColor?: string }) => inv<void>('window:theme', dark, colors),
     /** whole-window zoom (Settings → Appearance) */

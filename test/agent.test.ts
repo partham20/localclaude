@@ -2,7 +2,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { AVATAR_MAX_LENGTH, isAvatarImage } from '../src/shared/avatar'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import { MAX_EARLIER, PROJECT_KNOWLEDGE_LIMIT, SessionManager, agentsMdPrompt, keepEarlier, systemAppend } from '../src/main/agent'
+import { MAX_EARLIER, PROJECT_KNOWLEDGE_LIMIT, SessionManager, agentsMdPrompt, cleanAttempt, keepEarlier, systemAppend } from '../src/main/agent'
 import { CODEX_FEATURES, FIX_REVIEW_PROMPT, PULL_REQUEST_PROMPT, REVIEW_PROMPT, codexOn } from '../src/shared/codex'
 import { continueEarlier } from '../src/main/earlier'
 import { viewVersions } from '../src/shared/versions'
@@ -21,7 +21,7 @@ import { backupDue, backupFileName, backupZip, createBackup, decryptBackup, encr
 import { buildChatsExport, buildFullExport, buildProjectExport, chatMarkdown, importBackup, importedContext, parseBackup, readBackup } from '../src/main/exporter'
 import { MEMORY_TOOLS, addMemory, createMemoryServer, editMemory, getMemory, removeMemory } from '../src/main/memory'
 import { createZip, readZip } from '../src/main/zip'
-import { branchName, createWorktree, gitStatus } from '../src/main/git'
+import { attemptBranch, branchName, createWorktree, gitStatus, removeAttemptWorktree } from '../src/main/git'
 import { testMcpServer } from '../src/main/mcpCheck'
 import { claudeCodeMcpServers, enabledPluginMcpServers, importSkill, installedPlugins, listSkills, saveSkill, skillOverrides, skillsForChat, skillsPreamble } from '../src/main/extensions'
 import { withMcpAuth } from '../src/main/mcpAuth'
@@ -322,6 +322,25 @@ async function codingAgentOptions() {
   assert.equal(codexOn({ codex: { sandbox: true } }, 'sandbox', { sandbox: false }), false)
   assert.equal(CODEX_FEATURES.every((f) => FEATURES.some((x) => x.key === f.key && x.group === 'agent')), true)
   rmSync(dir, { recursive: true, force: true })
+  // several tries: what a try's info can be, and the worktree a try ran in goes once you keep another
+  assert.deepEqual(cleanAttempt({ group: 'ab12', index: 2, of: 3 }), { group: 'ab12', index: 2, of: 3 })
+  assert.equal(cleanAttempt({ group: 'ab12', index: 4, of: 3 }), undefined)
+  assert.equal(cleanAttempt({ group: '../x', index: 1, of: 2 }), undefined)
+  assert.equal(cleanAttempt({ group: 'ab', index: 1, of: 5 }), undefined)
+  const tryMeta = mgr.create(process.cwd())
+  assert.deepEqual(mgr.updateMeta(tryMeta.id, { attempt: { group: 'g1', index: 1, of: 2 } }).attempt, { group: 'g1', index: 1, of: 2 })
+  assert.equal(mgr.updateMeta(tryMeta.id, { attempt: { group: 'bad group', index: 1, of: 2 } }).attempt, undefined)
+  const repoDir = mkdtempSync(join(tmpdir(), 'lc-tries-'))
+  const repo = join(repoDir, 'app')
+  mkdirSync(repo)
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo })
+  execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'start'], { cwd: repo })
+  const wt = await createWorktree(repo, attemptBranch('g1', 2))
+  await assert.rejects(removeAttemptWorktree(repo), /isn’t a worktree Photon made/)
+  await removeAttemptWorktree(wt.path)
+  assert.equal(existsSync(wt.path), false)
+  assert.ok(execFileSync('git', ['branch', '--list', 'try-g1-2'], { cwd: repo, encoding: 'utf8' }).includes('try-g1-2'), 'the branch stays')
+  rmSync(repoDir, { recursive: true, force: true })
   // the Review, Open pull request and Fix review comments prompts
   assert.ok(REVIEW_PROMPT.includes("Don't edit any files") && REVIEW_PROMPT.includes('git diff'))
   assert.ok(PULL_REQUEST_PROMPT.includes('gh pr create') && PULL_REQUEST_PROMPT.includes('default branch'))

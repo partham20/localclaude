@@ -131,6 +131,13 @@ export function ChatView(props: {
   onOpenDesigns: () => void
   /** a design: build it in code, in a new chat */
   onHandoff: (artifactId: string, version: number) => void
+  /** the other tries at this chat's ask, this one included, in order (Settings → Coding agent) */
+  attempts?: SessionMeta[]
+  /** send the first message as several tries, each in its own worktree */
+  onAttempts?: (text: string, attachments: Attachment[], n: number) => Promise<void>
+  onOpenChat?: (id: string) => void
+  /** keep this try: the others' chats and worktrees go */
+  onKeepAttempt?: () => Promise<void>
 }) {
   const { meta, history, runtime } = props
   /** a design (from the Design page) shows its canvas beside the chat instead of the artifact panel */
@@ -237,6 +244,8 @@ export function ChatView(props: {
   const canQueue = can.queue && !design
   // research mode: many searches, then a cited report (stays on in this chat until turned off)
   const [research, setResearch] = useState(false)
+  // several tries at the first message, each in its own worktree
+  const [tries, setTries] = useState(1)
   const researchOn = research && can.research && !design
   // after Stop, waiting messages come back to the box you type in
   useEffect(() => {
@@ -248,6 +257,8 @@ export function ChatView(props: {
     return () => window.removeEventListener('lc:queue-returned', onReturned)
   }, [meta.id])
   const started = !!meta.sdkSessionId || history.length > 0
+  const triesOn = !!props.onAttempts && !started && !!git && !design && !meta.temporary && !meta.attempt && codexOn(props.settings, 'attempts', can)
+  const otherTries = (props.attempts ?? []).filter((a) => a.id !== meta.id)
   const files = useMemo(() => changedFiles(history), [history])
   // the branch and changes of the chat's folder, checked again after each reply and when you come back to the window
   const refreshGit = useCallback(() => void api.gitStatus(meta.cwd).then(setGit), [meta.cwd])
@@ -375,7 +386,8 @@ export function ChatView(props: {
     setSendError(null)
     if (taRef.current) taRef.current.style.height = 'auto'
     try {
-      await api.send({ sessionId: meta.id, text: t, attachments: sent, research: (researchOn && !t.startsWith('/')) || undefined })
+      if (triesOn && tries > 1 && !t.startsWith('/')) await props.onAttempts!(t, sent, tries)
+      else await api.send({ sessionId: meta.id, text: t, attachments: sent, research: (researchOn && !t.startsWith('/')) || undefined })
     } catch (e) {
       // not sent (e.g. a usage limit in the browser version): give the message back and say why
       setText((cur) => cur || t)
@@ -819,6 +831,32 @@ export function ChatView(props: {
               }}
             />
           )}
+          {meta.attempt && otherTries.length > 0 && (
+            <div className="tries-bar" role="toolbar" aria-label="Tries at this ask">
+              <span className="muted small">Tries</span>
+              {(props.attempts ?? []).map((a) => (
+                <button
+                  key={a.id}
+                  className={'tries-chip' + (a.id === meta.id ? ' on' : '')}
+                  aria-current={a.id === meta.id || undefined}
+                  title={a.cwd}
+                  onClick={() => a.id !== meta.id && props.onOpenChat?.(a.id)}
+                >
+                  {a.attempt?.index ?? '?'}
+                </button>
+              ))}
+              <span className="grow" />
+              {props.onKeepAttempt && (
+                <button className="btn ghost small" disabled={busy} onClick={() =>
+                    confirm(
+                      `Keep try ${meta.attempt?.index}? The other ${otherTries.length === 1 ? 'try' : `${otherTries.length} tries`} and their worktrees are deleted. Their branches stay, with anything they committed.`
+                    ) && void props.onKeepAttempt!().catch((e) => setSendError(e instanceof Error ? e.message : String(e)))
+                  } title="Delete the other tries’ chats and worktrees">
+                  Keep this one
+                </button>
+              )}
+            </div>
+          )}
           <ImagesContext.Provider value={images}>
             <div
               className="messages"
@@ -1099,6 +1137,29 @@ export function ChatView(props: {
                   {voice.state === 'recording' && <span className="small">{Math.floor(voice.seconds / 60)}:{String(voice.seconds % 60).padStart(2, '0')}</span>}
                   {voice.state === 'transcribing' && <span className="small">Writing…</span>}
                 </button>
+              )}
+              {triesOn && (
+                <Menu
+                  className={'below-menu tries-menu' + (tries > 1 ? ' on' : '')}
+                  direction="up"
+                  title="Several tries at once: each runs in its own git worktree, and you keep the best"
+                  trigger={
+                    <>
+                      <Icon name="branch" size={15} />
+                      {tries > 1 && <span className="style-name">{tries} tries</span>}
+                    </>
+                  }
+                  entries={[
+                    { section: 'Tries at this ask' },
+                    ...[1, 2, 3, 4].map((n) => ({
+                      key: 'tries' + n,
+                      label: n === 1 ? 'One try' : `${n} tries at once`,
+                      hint: n === 1 ? 'In this folder' : 'Each in its own worktree',
+                      checked: tries === n,
+                      onSelect: () => setTries(n)
+                    }))
+                  ]}
+                />
               )}
               {can.research && !design && (
                 <button
