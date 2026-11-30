@@ -138,6 +138,13 @@ const scheduler = new Scheduler({
   save: (list) => store.setSchedules(list),
   blocked: (s) => (s.owner && web ? web.scheduleBlocked(s.owner, s.deviceId, !!s.research) : null),
   run: async (s) => {
+    // a follow-up, or a task that carries on in the same chat: send it there while that chat is still here
+    const same = s.chatId ?? (s.sameChat ? s.lastChatId : undefined)
+    if (same && store.getSession(same)) {
+      manager.send({ sessionId: same, text: s.prompt, attachments: [], research: s.research || undefined })
+      return same
+    }
+    if (s.chatId) throw new Error('The chat for this follow-up was deleted.')
     const meta = manager.create(s.cwd, s.projectId)
     manager.updateMeta(meta.id, { title: s.title })
     // the browser version: the chat is its owner's, with their settings
@@ -1209,6 +1216,11 @@ app.whenReady().then(() => {
     },
     {
       knowledge,
+      // the browser version: a follow-up belongs to whoever the chat belongs to
+      followUps: {
+        schedule: (chatId, f) => scheduler.followUp(chatId, f, web ? { owner: web.chatOwner(chatId) } : undefined),
+        list: (chatId) => scheduler.followUps(chatId)
+      },
       titleFor: (user, reply) => (store.getSettings().autoTitles ? generateTitle(user, reply) : Promise.resolve(null)),
       // the test stand-in for Claude Code doesn't write transcripts
       transcriptExists: process.env.LOCALCLAUDE_FAKE_AGENT ? () => true : undefined

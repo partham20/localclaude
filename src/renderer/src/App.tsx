@@ -1025,7 +1025,7 @@ export default function App() {
         {page.kind === 'artifacts' ? (
           <ArtifactsView headerLeft={headerLeft} projects={projects} onOpen={openArtifact} />
         ) : page.kind === 'schedules' ? (
-          <SchedulesView headerLeft={headerLeft} projects={projects} onOpenChat={openChat} />
+          <SchedulesView headerLeft={headerLeft} projects={projects} settings={settings} onOpenChat={openChat} />
         ) : page.kind === 'designs' ? (
           <DesignsView
             headerLeft={headerLeft}

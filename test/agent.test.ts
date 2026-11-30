@@ -345,6 +345,20 @@ async function codingAgentOptions() {
   assert.ok(REVIEW_PROMPT.includes("Don't edit any files") && REVIEW_PROMPT.includes('git diff'))
   assert.ok(PULL_REQUEST_PROMPT.includes('gh pr create') && PULL_REQUEST_PROMPT.includes('default branch'))
   assert.ok(FIX_REVIEW_PROMPT.includes('pulls/{number}/comments'))
+  // Claude's follow-up tool: only when switched on and Photon can schedule
+  const fuMgr = mgr as any
+  const prevDeps = { ...fuMgr.deps }
+  const scheduled: unknown[] = []
+  fuMgr.deps.followUps = { schedule: (chatId: string, f: unknown) => (scheduled.push([chatId, f]), { title: 'x', nextRun: 1 }), list: () => [] }
+  let fopts = fuMgr.get(mgr.create(dir).id).buildOptions()
+  assert.equal(fopts.mcpServers.followups?.type, 'sdk')
+  assert.ok(fopts.allowedTools.includes('mcp__followups__schedule_followup'))
+  store.getSettings = () => ({ ...st(), codex: { followUps: false } })
+  fopts = fuMgr.get(mgr.create(dir).id).buildOptions()
+  assert.equal(fopts.mcpServers.followups, undefined)
+  store.getSettings = st
+  Object.assign(fuMgr.deps, prevDeps)
+  delete fuMgr.deps.followUps
   console.log('✓ coding agent: sandbox and AGENTS.md follow Settings, admin off wins; review and pull request prompts')
 }
 
@@ -3395,7 +3409,20 @@ async function schedulesAndResearch(): Promise<void> {
   assert.throws(() => sch.remove(daily.id, 'u2'))
   sch.remove(daily.id, 'u1')
   assert.equal(sch.list().length, 1)
-  console.log('✓ scheduled tasks: next run by time zone (weekdays, weekly, hourly, once, DST), runs due tasks once, skips long-missed runs, respects admin switches and owners')
+  // a follow-up Claude schedules: a one-time task for that chat, never early, at most a few per chat
+  const fu = sch.followUp('chat-9', { prompt: 'check the build', at: clock + 90_000, title: 'Build' }, { owner: 'u1' })
+  assert.equal(fu.chatId, 'chat-9')
+  assert.equal(fu.repeat, 'once')
+  assert.ok(fu.nextRun! >= clock + 90_000 && fu.nextRun! < clock + 90_000 + 61_000)
+  assert.deepEqual(sch.followUps('chat-9').map((s) => s.title), ['Build'])
+  assert.throws(() => sch.followUp('chat-9', { prompt: 'x', at: clock + 1000 }), /at least a minute/)
+  assert.throws(() => sch.followUp('chat-9', { prompt: 'x', at: clock + 40 * 86_400_000 }), /30 days/)
+  for (let i = 0; i < 4; i++) sch.followUp('chat-9', { prompt: 'x' + i, at: clock + 120_000 + i * 60_000 })
+  assert.throws(() => sch.followUp('chat-9', { prompt: 'x', at: clock + 600_000 }), /already has 5/)
+  // editing a follow-up keeps its chat; "same chat" is kept too
+  assert.equal(sch.save({ ...fu, title: 'Build check' }, { owner: 'u1' }).chatId, 'chat-9')
+  assert.equal(sch.save({ title: 'Daily standup', prompt: 'x', repeat: 'daily', time: '09:00', tz: ist, enabled: true, sameChat: true }).sameChat, true)
+  console.log('✓ scheduled tasks: next run by time zone (weekdays, weekly, hourly, once, DST), runs due tasks once, skips long-missed runs, respects admin switches and owners; follow-ups and same-chat runs')
 
   // research mode
   const rp = researchPrompt('Best RTOS for a Cortex-M4?', true)

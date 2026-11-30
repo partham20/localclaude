@@ -21,6 +21,10 @@ export interface Schedule {
   projectId?: string
   /** send it in research mode */
   research?: boolean
+  /** each run carries on in the chat the last run used, rather than starting a new chat */
+  sameChat?: boolean
+  /** a follow-up Claude scheduled: it runs in this chat */
+  chatId?: string
   /** browser version: whose it is, and the device they set it up from */
   owner?: string
   deviceId?: string
@@ -36,7 +40,7 @@ export interface Schedule {
 
 /** What you fill in to make or change a scheduled task. */
 export type ScheduleInput = Pick<Schedule, 'title' | 'prompt' | 'repeat' | 'time' | 'tz' | 'enabled'> &
-  Partial<Pick<Schedule, 'id' | 'days' | 'date' | 'cwd' | 'projectId' | 'research'>>
+  Partial<Pick<Schedule, 'id' | 'days' | 'date' | 'cwd' | 'projectId' | 'research' | 'sameChat'>>
 
 export const REPEATS: { value: Repeat; label: string }[] = [
   { value: 'once', label: 'Once' },
