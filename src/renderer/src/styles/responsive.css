@@ -41,36 +41,6 @@
   .msg-actions {
     opacity: 0.7;
   }
-  /* code blocks: Copy is always shown, so it gets a header row above the code (the language, or "Code", then Copy)
-     instead of covering the first line, as in the Claude app */
-  .codeblock {
-    border-radius: 16px;
-  }
-  .codeblock-tools {
-    position: static;
-    justify-content: space-between;
-    min-height: 40px;
-    padding: 2px 6px 2px 14px;
-    border-bottom: 1px solid rgb(255 255 255 / 0.09); /* code is on a dark fill in both themes */
-  }
-  .codeblock-tools:not(:has(.codeblock-lang))::before {
-    content: 'Code';
-  }
-  .codeblock-tools {
-    font-family: var(--sans);
-  }
-  .codeblock-tools::before,
-  .codeblock-lang {
-    font-size: 13px;
-    color: #a8a59c;
-  }
-  .codeblock-tools .icon-btn {
-    background: transparent;
-    font-size: 13px;
-  }
-  .codeblock pre {
-    padding: 12px 14px 14px;
-  }
   /* finger-sized targets */
   .icon-btn {
     min-width: 36px;
@@ -268,22 +238,9 @@
     gap: 8px;
   }
   .titlebar .header-actions .icon-btn,
-  .titlebar .title-actions .icon-btn,
-  .title-menu > .menu-trigger {
-    background: color-mix(in srgb, var(--bg-elev) 82%, transparent);
-    border: 1px solid color-mix(in srgb, var(--border-strong) 70%, transparent);
-    -webkit-backdrop-filter: blur(16px);
-    backdrop-filter: blur(16px);
-    box-shadow: 0 2px 10px -4px rgb(0 0 0 / 0.35);
-  }
-  .titlebar .header-actions .icon-btn,
   .titlebar .title-actions .icon-btn {
     width: 44px;
     height: 44px;
-    padding: 0;
-    border-radius: 50%;
-    display: inline-grid;
-    place-items: center;
   }
   .title-actions {
     gap: 8px;
@@ -294,8 +251,6 @@
   }
   .title-menu > .menu-trigger {
     height: 40px;
-    padding: 0 12px 0 16px;
-    border-radius: 999px;
   }
   .titlebar .crumb,
   .titlebar .crumb-sep {
@@ -312,12 +267,6 @@
   .turn > .md {
     font-size: 17px;
     line-height: 1.6;
-  }
-  /* inline code: a bordered chip, as in the Claude app */
-  .md :not(pre) > code {
-    border: 1px solid var(--border-strong);
-    border-radius: 6px;
-    padding: 1px 5px;
   }
 
   /* sidebar: bigger rows and text, like the Claude app's list */
