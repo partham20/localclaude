@@ -3,7 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { AVATAR_MAX_LENGTH, isAvatarImage } from '../src/shared/avatar'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { MAX_EARLIER, PROJECT_KNOWLEDGE_LIMIT, SessionManager, agentsMdPrompt, cleanAttempt, keepEarlier, systemAppend } from '../src/main/agent'
-import { CODEX_FEATURES, FIX_REVIEW_PROMPT, PULL_REQUEST_PROMPT, REVIEW_PROMPT, codexOn } from '../src/shared/codex'
+import { CODEX_FEATURES, FIX_REVIEW_PROMPT, PREVIEW_PICK_SCRIPT, PULL_REQUEST_PROMPT, REVIEW_PROMPT, codexOn, isLocalUrl, previewNote, previewUrl } from '../src/shared/codex'
 import { continueEarlier } from '../src/main/earlier'
 import { viewVersions } from '../src/shared/versions'
 import { removeTranscript } from '../src/main/transcripts'
@@ -341,6 +341,22 @@ async function codingAgentOptions() {
   assert.equal(existsSync(wt.path), false)
   assert.ok(execFileSync('git', ['branch', '--list', 'try-g1-2'], { cwd: repo, encoding: 'utf8' }).includes('try-g1-2'), 'the branch stays')
   rmSync(repoDir, { recursive: true, force: true })
+  // the app preview opens only this computer's addresses
+  assert.equal(isLocalUrl('http://localhost:5173/app'), true)
+  assert.equal(isLocalUrl('http://127.0.0.1:8080'), true)
+  assert.equal(isLocalUrl('https://[::1]:3000/'), true)
+  assert.equal(isLocalUrl('http://localhost.evil.com/'), false)
+  assert.equal(isLocalUrl('http://localhost@evil.com/'), false)
+  assert.equal(isLocalUrl('https://example.com/'), false)
+  assert.equal(isLocalUrl('file:///etc/passwd'), false)
+  assert.equal(previewUrl('5173'), 'http://localhost:5173/')
+  assert.equal(previewUrl('localhost:3000/x'), 'http://localhost:3000/x')
+  assert.equal(previewUrl('example.com'), null)
+  assert.doesNotThrow(() => new Function('return ' + PREVIEW_PICK_SCRIPT), 'the pick script parses')
+  assert.equal(
+    previewNote({ selector: 'main > button.save', tag: 'button', text: 'Save', url: 'http://localhost:5173/' }, ' Make it green '),
+    'On my running app at http://localhost:5173/, the <button> “Save” (`main > button.save`): Make it green'
+  )
   // the Review, Open pull request and Fix review comments prompts
   assert.ok(REVIEW_PROMPT.includes("Don't edit any files") && REVIEW_PROMPT.includes('git diff'))
   assert.ok(PULL_REQUEST_PROMPT.includes('gh pr create') && PULL_REQUEST_PROMPT.includes('default branch'))
