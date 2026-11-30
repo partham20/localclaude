@@ -11,6 +11,7 @@ import { applyEvent, toolResultToText } from '../shared/reducer'
 import type {
   AgentEvent,
   AppSettings,
+  Artifact,
   ChatMessage,
   ChatSearchHit,
   ContentPart,
@@ -1486,6 +1487,36 @@ export class SessionManager {
     if (meta?.temporary) this.forgetTemporary(meta)
     this.store.deleteSession(id)
     this.index.forget(id)
+  }
+  /** Chat sync: save an open chat's messages now, so what's saved is what's on screen. */
+  flushOne(id: string): void {
+    this.sessions.get(id)?.flush()
+  }
+  /**
+   * Chat sync: a newer version of a chat came from your other computer or your server. An open (idle) chat
+   * stops its harness and starts again from the new messages with your next message.
+   */
+  applySynced(meta: SessionMeta, history: ChatMessage[], artifacts: Artifact[]): void {
+    const s = this.sessions.get(meta.id)
+    if (s?.running || this.waiting.get(meta.id)?.length) throw new Error('Claude is replying in this chat')
+    if (s) {
+      s.shutdown()
+      this.sessions.delete(meta.id)
+    }
+    this.store.saveHistory(meta.id, history)
+    this.store.saveArtifacts(meta.id, artifacts)
+    this.store.upsertSession(meta)
+    this.index.forget(meta.id)
+    this.emit({ type: 'meta', meta })
+    this.emit({ type: 'history-reset', sessionId: meta.id, history })
+    this.emit({ type: 'synced', sessionId: meta.id, artifacts })
+  }
+  /** Chat sync: the chat was deleted on your other computer or your server. */
+  deleteSynced(id: string): void {
+    if (this.isRunning(id)) throw new Error('Claude is replying in this chat')
+    // windows hear first (in the browser version, only those who could see it)
+    this.emit({ type: 'synced', sessionId: id, artifacts: [], removed: true })
+    this.delete(id)
   }
   /** Save every open chat's history now (before exporting). */
   flushAll(): void {

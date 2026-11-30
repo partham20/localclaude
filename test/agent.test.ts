@@ -58,6 +58,10 @@ import { generateKeyPairSync, randomBytes, sign as cryptoSign, type KeyObject } 
 import { decodeWire, encodeWire } from '../src/shared/wire'
 import { projectDirName, transcriptExists } from '../src/main/transcripts'
 import { mapUsage } from '../src/main/usage'
+import { ChatSyncSide, runSync, sameContent, type SyncRemote } from '../src/main/chatSync'
+import { planSync, looksLikeSyncKey, syncServerUrl, type SyncChat } from '../src/shared/sync'
+import { SyncKeys, SyncTombstones } from '../src/main/server/sync'
+import { allowedSyncUrl, httpRemote } from '../src/main/syncController'
 import { fitToScreens } from '../src/main/windowState'
 import { resolveStyle } from '../src/shared/styles'
 import { DeepSeekSession, cleanDeepSeekKey, displayTool, dshPermissionMode, toolOutput } from '../src/main/deepseek'
@@ -72,7 +76,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { homedir, tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { DEFAULT_EXPORT_OPTIONS } from '../src/shared/types'
-import type { AgentEvent, ChatMessage, SessionMeta, AppSettings } from '../src/shared/types'
+import type { AgentEvent, Artifact, ChatMessage, SessionMeta, AppSettings } from '../src/shared/types'
 import { DEFAULT_SETTINGS } from '../src/shared/types'
 import { StaticCache, compressible, pickEncoding } from '../src/main/server/compress'
 import { brotliDecompressSync, gunzipSync } from 'node:zlib'
@@ -2945,6 +2949,7 @@ await schedulesAndResearch()
 await voiceTyping()
 await remoteControl()
 await serverMode()
+await chatSync()
 await webPush()
 // The live test sends one tiny real prompt through Claude Code (uses your plan). Opt in with LOCALCLAUDE_E2E=1.
 if (process.env.LOCALCLAUDE_E2E) await realSpawn()
@@ -3283,4 +3288,215 @@ async function voiceTyping(): Promise<void> {
   assert.equal(voiceProviderFor('groq', { voiceGroq: false }), 'local')
   assert.equal(voiceProviderFor('gemini', { voiceGemini: true }), 'gemini')
   console.log('✓ voice typing: 16 kHz audio in, Whisper loaded once, one transcription at a time, clear errors; Groq and Gemini where allowed, Whisper when they fail; read-aloud text without Markdown')
+}
+
+
+/** Chat sync between the desktop app and your server: what goes where, conflicts, deletes, and the keys. */
+async function chatSync(): Promise<void> {
+  // ---- the rules
+  const h = (id: string, fp: string) => ({ id, fp, updatedAt: 1, title: id })
+  const plan = (...a: Parameters<typeof planSync>) => Object.fromEntries(planSync(...a).map((x) => [x.id, x.kind]))
+  assert.deepEqual(plan([h('a', '1'), h('b', '1')], [h('a', '1'), h('c', '1')], [], {}, {}), { a: 'both', b: 'push', c: 'pull' }, 'first sync: compare, copy each way')
+  const st = { a: { local: '1', remote: '1' }, b: { local: '1', remote: '1' }, c: { local: '1', remote: '1' }, d: { local: '1', remote: '1' } }
+  assert.deepEqual(plan([h('a', '2'), h('b', '1'), h('c', '2'), h('d', '1')], [h('a', '1'), h('b', '2'), h('c', '2'), h('d', '1')], [], {}, st), { a: 'push', b: 'pull', c: 'both' }, 'unchanged chats are left alone')
+  // deleted on the server: gone here too, unless it changed here since
+  assert.deepEqual(plan([h('a', '1'), h('b', '2')], [], [{ id: 'a', at: 1 }, { id: 'b', at: 1 }], {}, st), { a: 'delete-local', b: 'push', c: 'forget', d: 'forget' })
+  // deleted here: gone on the server too, unless it changed there since
+  assert.deepEqual(plan([], [h('a', '1'), h('b', '2')], [], { a: 1, b: 1 }, { a: st.a, b: st.b }), { a: 'delete-remote', b: 'pull' })
+  assert.deepEqual(plan([h('a', '2')], [h('a', '1')], [], {}, { a: st.a }, new Set(['a'])), {}, 'a chat Claude is replying in waits')
+  assert.equal(syncServerUrl('chat.example.com/'), 'https://chat.example.com')
+  assert.equal(syncServerUrl('http://localhost:8080/x'), 'http://localhost:8080')
+  assert.equal(syncServerUrl('not a url at all'), null)
+  assert.ok(allowedSyncUrl('https://chat.example.com') && allowedSyncUrl('http://127.0.0.1:9') && !allowedSyncUrl('http://chat.example.com'))
+  assert.ok(looksLikeSyncKey('lcs_' + 'a'.repeat(43)) && !looksLikeSyncKey('lcs_short') && !looksLikeSyncKey('a'.repeat(47)))
+
+  // ---- two sides, each with its own chats
+  const side = (name: string, transcripts = false) => {
+    const metas = new Map<string, SessionMeta>()
+    const hist = new Map<string, ChatMessage[]>()
+    const arts = new Map<string, Artifact[]>()
+    const imgs = new Map<string, Buffer>()
+    const busy = new Set<string>()
+    let v = 0
+    const st: any = {
+      listSessions: () => [...metas.values()],
+      getSession: (id: string) => metas.get(id),
+      loadHistory: (id: string) => hist.get(id) ?? [],
+      loadArtifacts: (id: string) => arts.get(id) ?? [],
+      loadImage: (sid: string, id: string) => imgs.get(sid + '/' + id) ?? null,
+      saveImage: (sid: string, id: string, d: Buffer) => imgs.set(sid + '/' + id, d),
+      hasImage: (sid: string, id: string) => imgs.has(sid + '/' + id),
+      chatStamp: () => String(v),
+      getProject: (id: string) => (id === 'p1' ? ({ id } as any) : undefined),
+      getSettings: () => ({ ...DEFAULT_SETTINGS, defaultCwd: '/home/' + name })
+    }
+    const sessions = {
+      flushOne: () => {},
+      isRunning: (id: string) => busy.has(id),
+      applySynced: (m: SessionMeta, history: ChatMessage[], a: Artifact[]) => {
+        if (busy.has(m.id)) throw new Error('Claude is replying in this chat')
+        metas.set(m.id, m)
+        hist.set(m.id, history)
+        arts.set(m.id, a)
+        v++
+      },
+      deleteSynced: (id: string) => {
+        metas.delete(id)
+        hist.delete(id)
+        v++
+      }
+    }
+    const s = new ChatSyncSide(st, sessions, () => transcripts)
+    const add = (id: string, title: string, msgs: string[], extra: Partial<SessionMeta> = {}) => {
+      const t = Date.now() + v
+      metas.set(id, { id, title, cwd: '/home/' + name, additionalDirs: [], permissionMode: 'default', createdAt: t, updatedAt: t, model: 'default', ...extra } as SessionMeta)
+      hist.set(id, msgs.map((text, i) => ({ id: id + i, role: i % 2 ? 'assistant' : 'user', parts: [{ kind: 'text', text }], ...(i % 2 ? {} : { uuid: 'u-' + id + i }) }) as ChatMessage))
+      v++
+    }
+    const say = (id: string, text: string) => {
+      hist.set(id, [...(hist.get(id) ?? []), { id: id + 'x' + v, role: 'user', parts: [{ kind: 'text', text }] } as ChatMessage])
+      const m = metas.get(id)!
+      metas.set(id, { ...m, updatedAt: m.updatedAt + 1000 })
+      v++
+    }
+    return { s, metas, hist, imgs, busy, add, say, remove: (id: string) => sessions.deleteSynced(id) }
+  }
+  const desk = side('desk', true)
+  const srv = side('srv')
+  // the server's side of the wire, as server/index.ts answers it
+  const remote: SyncRemote = {
+    heads: async () => ({ heads: srv.s.heads(), deleted: [...gone].map((id) => ({ id, at: 1 })) }),
+    get: async (id) => ({ chat: srv.s.read(id)!, fp: srv.s.fingerprint(id) }),
+    put: async (id, chat, base) => {
+      if (srv.s.exists(id) && (srv.s.isBusy(id) || srv.s.fingerprint(id) !== base)) return { conflict: true }
+      gone.delete(id)
+      return { head: srv.s.write({ ...chat, meta: { ...chat.meta, id } }, { cwd: '/srv', permissionMode: 'default', mayUseProject: () => false }) }
+    },
+    remove: async (id, base) => {
+      if (srv.s.fingerprint(id) !== base) return { conflict: true }
+      srv.remove(id)
+      return { ok: true }
+    }
+  }
+  const gone = new Set<string>()
+  let mem = { pairs: {}, deleted: {} } as { pairs: Record<string, any>; deleted: Record<string, number> }
+  const save = (m: typeof mem) => (mem = m)
+  const pass = () => runSync(desk.s, remote, mem, save)
+
+  desk.add('d1', 'Desk chat', ['hi', 'hello'], { permissionMode: 'bypassPermissions', additionalDirs: ['/secret'], projectId: 'p1', sdkSessionId: 'sdk-1' })
+  desk.imgs.set('d1/img1', Buffer.from('png'))
+  desk.hist.set('d1', [...desk.hist.get('d1')!, { id: 'pic', role: 'user', parts: [{ kind: 'text', text: 'see this' }], imageRefs: [{ id: 'img1', mediaType: 'image/png' } as any] } as ChatMessage])
+  srv.add('s1', 'Server chat', ['from the browser', 'ok'])
+  let r = await pass()
+  assert.deepEqual([r.pushed, r.pulled, r.conflicts, r.errors.length], [1, 1, 0, 0])
+  // the server never takes the desktop's folders, mode or harness session; the images come along
+  const onSrv = srv.metas.get('d1')!
+  assert.equal(onSrv.cwd, '/srv')
+  assert.deepEqual(onSrv.additionalDirs, [])
+  assert.equal(onSrv.permissionMode, 'default')
+  assert.equal(onSrv.projectId, undefined, 'a project that isn’t theirs on the server')
+  assert.equal(onSrv.sdkSessionId, undefined)
+  assert.equal(onSrv.imported, true, 'its messages go to Claude as context with the next one')
+  assert.ok(srv.hist.get('d1')!.every((m) => !m.uuid), 'rewind points stay with the harness that made them')
+  assert.equal(srv.imgs.get('d1/img1')?.toString(), 'png')
+  // a chat from the server lands in this computer's default folder
+  assert.equal(desk.metas.get('s1')!.cwd, '/home/desk')
+  assert.equal(desk.hist.get('s1')!.length, 2)
+  // nothing changed: nothing to do
+  r = await pass()
+  assert.deepEqual([r.pushed, r.pulled, r.deleted, r.conflicts], [0, 0, 0, 0])
+
+  // a reply on the desktop goes up; the desktop keeps its own harness session
+  desk.say('d1', 'more from the desk')
+  r = await pass()
+  assert.equal(r.pushed, 1)
+  assert.equal(srv.hist.get('d1')!.length, 4)
+  assert.equal(desk.metas.get('d1')!.sdkSessionId, 'sdk-1')
+  // a rename on the server comes down, and the desktop keeps its place in the conversation
+  srv.metas.set('d1', { ...srv.metas.get('d1')!, title: 'Renamed in the browser', updatedAt: Date.now() + 99_000 })
+  r = await pass()
+  assert.equal(r.pulled, 1)
+  assert.equal(desk.metas.get('d1')!.title, 'Renamed in the browser')
+  assert.equal(desk.metas.get('d1')!.sdkSessionId, 'sdk-1')
+  assert.equal(desk.metas.get('d1')!.permissionMode, 'bypassPermissions', 'this computer’s own mode stays')
+
+  // both sides changed it: the newer one keeps the chat, the other is kept as a copy on both sides
+  desk.say('s1', 'desk side')
+  srv.say('s1', 'server side')
+  srv.metas.set('s1', { ...srv.metas.get('s1')!, updatedAt: Date.now() + 500_000 })
+  r = await pass()
+  assert.equal(r.conflicts, 1)
+  assert.match(desk.hist.get('s1')!.at(-1)!.parts[0].kind === 'text' ? (desk.hist.get('s1')!.at(-1)!.parts[0] as any).text : '', /server side/)
+  const copy = [...desk.metas.values()].find((m) => m.title === "Server chat (this computer's copy)")
+  assert.ok(copy, 'the desktop’s version kept as its own chat')
+  r = await pass()
+  assert.ok(srv.metas.has(copy!.id), 'and that copy reaches the server too')
+  r = await pass()
+  assert.deepEqual([r.pushed, r.pulled, r.conflicts], [0, 0, 0], 'settled')
+
+  // deleted on the desktop: the server deletes it too
+  desk.remove('s1')
+  mem.deleted['s1'] = Date.now()
+  r = await pass()
+  assert.equal(r.deleted, 1)
+  assert.ok(!srv.metas.has('s1'))
+  // deleted on the server: the desktop deletes it too; changed on the desktop since, it comes back instead
+  srv.remove(copy!.id)
+  gone.add(copy!.id)
+  srv.remove('d1')
+  gone.add('d1')
+  desk.say('d1', 'still using it')
+  r = await pass()
+  assert.ok(!desk.metas.has(copy!.id))
+  assert.ok(srv.metas.has('d1'), 'changed after the delete: nothing is lost')
+  // a chat Claude is replying in waits for the next sync
+  desk.say('d1', 'one more')
+  desk.busy.add('d1')
+  r = await pass()
+  assert.equal(r.waiting, 1)
+  desk.busy.delete('d1')
+  r = await pass()
+  assert.equal(r.pushed, 1)
+  // a pushed change that names an old version waits (someone changed it meanwhile)
+  assert.ok('conflict' in (await remote.put('d1', desk.s.read('d1')!, 'old')))
+  assert.ok(sameContent(desk.s.read('d1')!, srv.s.read('d1')!))
+  assert.throws(() => desk.s.write({ meta: { id: '../x' } } as unknown as SyncChat), /valid id/)
+
+  // ---- over HTTP: the key goes in a header, 409 means wait
+  const seen: { url: string; auth: string; method: string }[] = []
+  const fakeFetch = (async (url: string, init: any) => {
+    seen.push({ url, auth: init.headers.authorization, method: init.method })
+    if (init.method === 'PUT') return new Response('{"conflict":true}', { status: 409 })
+    if (url.endsWith('/hello')) return new Response('{"error":"This sync key is wrong or was revoked."}', { status: 401 })
+    return new Response(encodeWire({ heads: [h('a', '1')], deleted: [] }), { status: 200 })
+  }) as unknown as typeof fetch
+  const http = httpRemote('https://chat.example.com', 'lcs_k', fakeFetch)
+  assert.equal((await http.heads()).heads[0].id, 'a')
+  assert.deepEqual(await http.put('a b', desk.s.read('d1')!, 'x'), { conflict: true })
+  await assert.rejects(http.hello(), /wrong or was revoked/)
+  assert.equal(seen[0].auth, 'Bearer lcs_k')
+  assert.equal(seen[1].url, 'https://chat.example.com/sync/v1/chats/a%20b')
+
+  // ---- keys: shown once, kept as a hash, per person, revocable
+  const dir = mkdtempSync(join(tmpdir(), 'lc-sync-'))
+  const keys = new SyncKeys(join(dir, 'sync-keys.json'))
+  const made = keys.create('u1', '  Work laptop ')
+  assert.ok(looksLikeSyncKey(made.key))
+  assert.ok(!readFileSync(join(dir, 'sync-keys.json'), 'utf8').includes(made.key), 'only its hash is saved')
+  assert.equal(new SyncKeys(join(dir, 'sync-keys.json')).find(made.key)?.userId, 'u1')
+  assert.equal(keys.find('lcs_' + 'z'.repeat(43)), undefined)
+  assert.deepEqual(keys.list('u1').map((k) => k.name), ['Work laptop'])
+  assert.ok(!('hash' in keys.list('u1')[0]))
+  assert.equal(keys.revoke('u2', made.row.id), undefined, 'only its owner revokes it')
+  assert.ok(keys.revoke('u1', made.row.id))
+  assert.equal(keys.find(made.key), undefined)
+  const tomb = new SyncTombstones(join(dir, 'sync-deleted.json'))
+  tomb.add('c1', 'u1')
+  tomb.add('c2', 'u2')
+  tomb.add('old', 'u1', Date.now() - 100 * 86_400_000)
+  assert.deepEqual(new SyncTombstones(join(dir, 'sync-deleted.json')).list('u1').map((t) => t.id), ['c1'])
+  tomb.clear('c1')
+  assert.deepEqual(tomb.list('u1'), [])
+  rmSync(dir, { recursive: true, force: true })
+  console.log('✓ chat sync: copies each way, keeps both versions when both changed, deletes follow, waits while Claude replies; the server keeps its own folders and modes; keys are hashed and per person')
 }

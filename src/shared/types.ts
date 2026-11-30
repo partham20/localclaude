@@ -375,6 +375,8 @@ export type AgentEvent =
   /** the messages waiting for the current reply to finish; `returned` are given back after Stop */
   | { type: 'queue'; sessionId: string; items: QueuedMessage[]; returned?: string[] }
   | { type: 'artifact'; sessionId: string; artifact: Artifact }
+  /** chat sync brought a newer version of this chat (its artifacts are these), or removed it */
+  | { type: 'synced'; sessionId: string; artifacts: Artifact[]; removed?: boolean }
   | { type: 'project'; project: Project }
   | { type: 'global-memory'; items: MemoryItem[]; /** the chat whose memory tool changed it (browser version: only its owner hears) */ sessionId?: string }
 

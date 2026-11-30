@@ -1,6 +1,7 @@
 // The renderer's API to the main process. Built over a transport so the same API works in the
 // Electron window (preload, IPC) and in a browser (the self-hosted server mode).
 import type { Schedule, ScheduleInput } from './schedules'
+import type { SyncStatus } from './sync'
 import type { Transcript, VoiceProvider, VoiceStatus } from './voice'
 import type {
   WebSessionInfo,
@@ -252,6 +253,12 @@ export function makeApi(t: ApiTransport) {
     setBackupPassword: (password: string | null) => inv<BackupStatus>('backup:setPassword', password),
     backupNow: () => inv<BackupResult>('backup:runNow'),
     backupSaveAs: (password: string) => inv<BackupResult>('backup:saveAs', password),
+    /** desktop app: chat sync with your server (Settings → Sync) */
+    syncStatus: () => inv<SyncStatus>('sync:status'),
+    syncConnect: (url: string, key: string) => inv<SyncStatus>('sync:connect', url, key),
+    syncDisconnect: () => inv<SyncStatus>('sync:disconnect'),
+    syncNow: () => inv<SyncStatus>('sync:now'),
+    onSyncStatus: (cb: (s: SyncStatus) => void) => on<SyncStatus>('sync:status', cb),
     /** browser version only: who is signed in to Photon here, and their role */
     webSession: () => inv<WebSessionInfo | null>('web:session'),
     /** browser version: an admin changed what this person may use here (Admin → Features) */

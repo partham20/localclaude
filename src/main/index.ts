@@ -94,6 +94,9 @@ import { isAvatarImage } from '../shared/avatar'
 import { WebServer, type Handler, type ProtocolHandler } from './server'
 import { installDesktopStandIns } from './server/desktop'
 import { serverConfig } from './server/config'
+import { ChatSyncSide } from './chatSync'
+import { SyncController } from './syncController'
+import { transcriptExists as claudeTranscriptExists } from './transcripts'
 
 // Artifact previews load from artifact://view/<chat>/<artifact>/<version> in a sandboxed frame;
 // chat images from lcimg://chat/<chat>/<image> (decrypted on request).
@@ -126,6 +129,8 @@ let win: BrowserWindow | null = null
 const store = new SecureStore()
 let manager: SessionManager
 let web: WebServer | null = null
+/** chat sync with your server (desktop only) */
+let chatSync: SyncController | null = null
 /** scheduled tasks: a new chat with a prompt at set times */
 const scheduler = new Scheduler({
   load: () => store.getSchedules(),
@@ -455,7 +460,11 @@ function registerIpc(): void {
   // ---- sessions
   handle('sessions:list', () => store.listSessions())
   handle('sessions:create', (cwd?: string, projectId?: string, design?: DesignInfo, opts?: NewChatOptions) => manager.create(cwd, projectId, design, opts))
-  handle('sessions:delete', (id: string) => manager.delete(id))
+  handle('sessions:delete', (id: string) => {
+    const temporary = store.getSession(id)?.temporary
+    manager.delete(id)
+    if (!temporary) chatSync?.deleted(id)
+  })
   handle('sessions:update', (id: string, patch: Partial<Pick<SessionMeta, 'title' | 'cwd' | 'pinned' | 'projectId'>>) => manager.updateMeta(id, patch))
 
   // ---- artifacts
@@ -691,6 +700,13 @@ function registerIpc(): void {
 
   // ---- backups
   handle('backup:status', () => backupStatus())
+  // chat sync with your server: the desktop app only (the browser version is the server)
+  if (!SERVER) {
+    handle('sync:status', () => chatSync?.status() ?? { configured: false, running: false })
+    handle('sync:connect', (url: string, key: string) => chatSync!.connect(String(url ?? ''), String(key ?? '')))
+    handle('sync:disconnect', () => chatSync!.disconnect())
+    handle('sync:now', () => chatSync!.run())
+  }
   handle('backup:setPassword', (password: string | null) => {
     if (password !== null && password.length < MIN_PASSWORD) throw new Error(`Use at least ${MIN_PASSWORD} characters.`)
     store.setBackupState({ password: password ?? undefined })
@@ -1170,6 +1186,7 @@ app.whenReady().then(() => {
       send('agent:event', e)
       notify(e)
       syncToVault(e)
+      if (e.type === 'turn-done') chatSync?.later()
       if (e.type === 'error') log('warn', `chat ${e.sessionId.slice(0, 8)}: ${e.text.slice(0, 500)}`)
     },
     {
@@ -1195,12 +1212,23 @@ app.whenReady().then(() => {
     () => store.getSettings()
   )
   if (store.lock.ok) warmVault()
+  const syncSide = new ChatSyncSide(store, manager, process.env.LOCALCLAUDE_FAKE_AGENT ? () => true : (sdk, cwd) => claudeTranscriptExists(sdk, cwd))
+  if (!SERVER && store.lock.ok) {
+    chatSync = new SyncController({
+      side: syncSide,
+      get: () => store.getSyncState(),
+      set: (patch) => store.setSyncState(patch),
+      clear: () => store.clearSyncState(),
+      status: (st) => send('sync:status', st)
+    })
+    if (chatSync.status().configured && !TEST_MODE) chatSync.start()
+  }
   registerIpc()
   serveArtifacts()
   serveImages()
   serveProtocol('lcmod', (req) => serveModFile(req.url, (id) => store.lock.ok && !!store.getSettings().mods?.[id]))
   if (SERVER) {
-    web = new WebServer({ ...SERVER, handlers, protocols, personal: store, rendererDir: join(__dirname, '../renderer'), version: app.getVersion() })
+    web = new WebServer({ ...SERVER, handlers, protocols, personal: store, rendererDir: join(__dirname, '../renderer'), version: app.getVersion(), sync: store.lock.ok ? { side: syncSide, settings: () => store.getSettings() } : undefined })
     // each chat runs with its owner's memory, name and settings
     const server = web
     manager.setPersonal((id) => server.personalFor(id))
@@ -1224,6 +1252,7 @@ if (SERVER) process.on('SIGTERM', () => app.quit())
 
 app.on('before-quit', () => {
   remote.stop()
+  chatSync?.stop()
   manager?.shutdownAll()
   scheduler.stop()
   stopComputerHelper()
