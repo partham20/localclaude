@@ -33,7 +33,7 @@
   gap: 14px;
 }
 
-/* empty chat: spark + greeting, like the Claude app */
+/* empty chat: Photon mark + greeting */
 .chat-empty {
   margin-top: 14vh;
   text-align: center;
@@ -116,7 +116,7 @@
   font-size: 15.5px;
 }
 
-/* working indicator: animated spark */
+/* working indicator: the Photon mark, turning */
 .working {
   display: flex;
   align-items: center;
