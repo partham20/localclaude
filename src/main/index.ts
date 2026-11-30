@@ -94,6 +94,7 @@ import { isAvatarImage } from '../shared/avatar'
 import { WebServer, type Handler, type ProtocolHandler } from './server'
 import { installDesktopStandIns } from './server/desktop'
 import { serverConfig } from './server/config'
+import { TerminalManager } from './terminals'
 import { ChatSyncSide } from './chatSync'
 import { SyncController } from './syncController'
 import { transcriptExists as claudeTranscriptExists } from './transcripts'
@@ -155,6 +156,8 @@ const voice = new Voice({
   keys: (p) => store.getVoiceKey(p),
   models: () => ({ gemini: store.getSettings().voiceGeminiModel, groq: store.getSettings().voiceGroqModel })
 })
+// the integrated terminal: shells in the chat's folder (on the server, in server mode)
+const terminals = new TerminalManager((e) => send('terminal:event', e))
 /** Every IPC handler, so server mode can answer the same calls over HTTP. */
 const handlers = new Map<string, Handler>()
 /** artifact://, lcimg:// and lcmod:// handlers, also served over HTTP in server mode. */
@@ -707,6 +710,15 @@ function registerIpc(): void {
     handle('sync:disconnect', () => chatSync!.disconnect())
     handle('sync:now', () => chatSync!.run())
   }
+  // the browser version's server adds who is asking as the last argument (WebServer.personalCall)
+  handle('terminal:open', (opts: { cwd?: string; cols?: number; rows?: number } | undefined, owner?: string) => terminals.open(opts ?? {}, owner))
+  handle('terminal:list', (owner?: string) => terminals.list(owner))
+  handle('terminal:attach', (id: string, owner?: string) => terminals.attach(id, owner))
+  handle('terminal:write', (id: string, data: string, owner?: string) => terminals.write(id, data, owner))
+  handle('terminal:resize', (id: string, cols: number, rows: number, owner?: string) => terminals.resize(id, cols, rows, owner))
+  handle('terminal:close', (id: string, owner?: string) => terminals.close(id, owner))
+  // the server's own: an account was removed (never reachable from a browser)
+  handle('terminal:closeFor', (owner: string) => terminals.closeFor(String(owner)))
   handle('backup:setPassword', (password: string | null) => {
     if (password !== null && password.length < MIN_PASSWORD) throw new Error(`Use at least ${MIN_PASSWORD} characters.`)
     store.setBackupState({ password: password ?? undefined })
@@ -1254,6 +1266,7 @@ app.on('before-quit', () => {
   remote.stop()
   chatSync?.stop()
   manager?.shutdownAll()
+  terminals.closeAll()
   scheduler.stop()
   stopComputerHelper()
 })

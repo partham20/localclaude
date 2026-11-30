@@ -347,6 +347,7 @@ export const KEY_ACTIONS: KeyAction[] = [
   { id: 'appearance', label: 'Appearance settings', default: 'Mod+Shift+,' },
   { id: 'toggleSidebar', label: 'Show or hide the sidebar', default: 'Mod+B' },
   { id: 'toggleTranscript', label: 'Show or hide Claude’s steps in detail', default: 'Mod+O' },
+  { id: 'toggleTerminal', label: 'Show or hide the terminal', default: 'Mod+`' },
   { id: 'find', label: 'Find in chat', default: 'Mod+F' },
   { id: 'export', label: 'Export what’s on screen', default: 'Mod+Shift+E' },
   { id: 'back', label: 'Back', default: 'Alt+ArrowLeft' },

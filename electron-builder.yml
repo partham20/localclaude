@@ -20,6 +20,8 @@ asarUnpack:
   - node_modules/onnxruntime-node/bin/**
   - node_modules/@img/**
   - node_modules/sharp/**
+  # the terminal's pseudo-terminals (native)
+  - node_modules/@lydell/**
 linux:
   files:
     - '!node_modules/onnxruntime-node/bin/napi-v*/{darwin,win32}/**'

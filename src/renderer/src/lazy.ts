@@ -30,6 +30,8 @@ export const SetupScreen = named(loaders.setup, 'SetupScreen')
 export const RemoteDialog = named(loaders.remote, 'RemoteDialog')
 export const DesignCanvas = named(loaders.canvas, 'DesignCanvas')
 export const SchedulesView = named(loaders.schedules, 'SchedulesView')
+// the terminal (xterm.js) only loads once you open it, and isn't fetched ahead
+export const TerminalPanel = named(() => import('./components/TerminalPanel'), 'TerminalPanel')
 
 let prefetched = false
 /** Fetch the other screens once the app has settled (a no-op after the first call). */

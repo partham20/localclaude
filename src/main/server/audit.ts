@@ -51,6 +51,7 @@ export const ACTIONS: Record<string, { label: string; cat: AuditCategory; bad?: 
   'sync.key.created': { label: 'Made a sync key for the desktop app', cat: 'device' },
   'sync.key.revoked': { label: 'Revoked a sync key', cat: 'device' },
   'sync.refused': { label: 'Chat sync refused', cat: 'device', bad: true },
+  'terminal.opened': { label: 'Opened a terminal on the server', cat: 'server' },
   'device.approved': { label: 'Approved a device', cat: 'device' },
   'device.blocked': { label: 'Blocked a device', cat: 'device' },
   'device.unblocked': { label: 'Unblocked a device', cat: 'device' },

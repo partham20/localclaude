@@ -31,7 +31,7 @@ export interface FeatureExplained {
 export const ROLE_DEFAULTS: Record<Role, Partial<FeatureMap>> = {
   admin: {},
   member: {},
-  guest: { projects: false, memory: false, export: false, sharing: false, fullAccess: false, scheduled: false, design: false, voiceGemini: false, voiceGroq: false }
+  guest: { projects: false, memory: false, export: false, sharing: false, fullAccess: false, terminal: false, scheduled: false, design: false, voiceGemini: false, voiceGroq: false }
 }
 
 const GUARDS = new Set(['', 'ask', 'block', 'off'])
@@ -167,7 +167,8 @@ const BY_CHANNEL: Record<string, FeatureKey> = {
 /** Prefixes of calls that belong to a feature (any call that starts with them). */
 const BY_PREFIX: [string, FeatureKey][] = [
   ['voice:', 'voice'],
-  ['schedules:', 'scheduled']
+  ['schedules:', 'scheduled'],
+  ['terminal:', 'terminal']
 ]
 
 /** Project calls that only read: answered with nothing when projects are off, instead of refused. */

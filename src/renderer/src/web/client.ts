@@ -17,7 +17,7 @@ async function inv<T>(channel: string, ...args: unknown[]): Promise<T> {
   const r = await fetch('/api/invoke', {
     method: 'POST',
     credentials: 'same-origin',
-    headers: { 'content-type': 'application/json', 'x-localclaude': '1', 'x-localclaude-client': clientId },
+    headers: { 'content-type': 'application/json', 'x-localclaude': '1', 'x-localclaude-client': clientId, ...(channel === 'terminal:write' ? { 'x-localclaude-call': channel } : {}) },
     body: encodeWire({ ch: channel, args })
   })
   if (r.status === 401) {
