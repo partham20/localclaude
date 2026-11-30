@@ -3,10 +3,12 @@
 // except what guests can't use anyway). The server checks every call with featureOfCall below, and each
 // chat runs with the tools that are on for whoever sent its latest message (settingsOverlay).
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { FEATURE_KEYS, allOn, featureLabel, type FeatureAccess, type FeatureKey, type FeatureMap, type GuardOverride } from '../../shared/features'
+import { FEATURE_KEYS, allOn, engineFeature, featureLabel, type FeatureAccess, type FeatureKey, type FeatureMap, type GuardOverride } from '../../shared/features'
 import type { AppSettings } from '../../shared/types'
 import { CODEX_FEATURES } from '../../shared/codex'
 import type { Role } from './roles'
+
+export { engineFeature }
 
 /** One layer's choices: a feature left out (or a guard of undefined) follows the layer below. */
 export interface FeatureRule {
@@ -203,7 +205,7 @@ export function featureOfCall(ch: string, args: unknown[], running = false): Fea
       return running ? 'queue' : null
     }
     case 'chat:setEngine':
-      return args[1] && args[1] !== 'claude' ? 'otherEngines' : null
+      return engineFeature(args[1])
     case 'chat:setMode':
       return UNATTENDED.has(String(args[1])) ? 'fullAccess' : null
     case 'chat:respond': {

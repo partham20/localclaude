@@ -17,6 +17,7 @@ import { ShortcutField, StylesEditor, UsagePanel, VoiceSettings } from './Settin
 import { useFeatures } from '../web/useFeatures'
 import { DeepSeekPanel } from './DeepSeekSettings'
 import { OpenCodePanel } from './OpenCodeSettings'
+import { CliEnginePanel } from './CliEngineSettings'
 import { SafetyPanel } from './SafetyPanel'
 import { CodingAgentPanel } from './CodingAgentPanel'
 import { claudeModelMenu } from '../../../shared/models'
@@ -48,6 +49,8 @@ const TABS: [string, string, string][] = [
   ['usage', 'Usage', 'sliders'],
   ['deepseek', 'DeepSeek', 'terminal'],
   ['opencode', 'OpenCode', 'terminal'],
+  ['gemini', 'Gemini CLI', 'terminal'],
+  ['codex', 'Codex', 'terminal'],
   ['account', 'Account & privacy', 'key'],
   ['about', 'About', 'question']
 ]
@@ -492,6 +495,9 @@ export function SettingsDialog(props: {
 
           {props.tab === 'deepseek' && <DeepSeekPanel settings={s} auth={props.auth} onChange={props.onChange} onAuthChanged={props.onAuthChanged} />}
           {props.tab === 'opencode' && <OpenCodePanel settings={s} onChange={props.onChange} onAuthChanged={props.onAuthChanged} />}
+          {(props.tab === 'gemini' || props.tab === 'codex') && (
+            <CliEnginePanel key={props.tab} engine={props.tab} settings={s} onChange={props.onChange} onAuthChanged={props.onAuthChanged} />
+          )}
           {props.tab === 'account' && (
             <>
               <h2>Account & privacy</h2>

@@ -78,6 +78,8 @@ import { fitToScreens } from '../src/main/windowState'
 import { resolveStyle } from '../src/shared/styles'
 import { DeepSeekSession, cleanDeepSeekKey, displayTool, dshPermissionMode, toolOutput } from '../src/main/deepseek'
 import { deepseekModelLabel } from '../src/shared/deepseek'
+import { acpTool, cleanVersion, codexModes, findCli, geminiModes } from '../src/main/cliEngines'
+import { CLI_ENGINES, compareVersions } from '../src/shared/cliEngines'
 import { OpenCodeSession, cleanOpenCodeKey, opencodeConfig, opencodePackage, opencodePermissions, opencodeTool, tarEntryWriter } from '../src/main/opencode'
 import { ACP_FORK } from '../src/main/acpEngine'
 import { CHECKPOINT_MAX_FILE, FileCheckpoints, editedPaths } from '../src/main/checkpoints'
@@ -2988,7 +2990,137 @@ async function webPush(): Promise<void> {
   console.log('✓ web push: encrypted for the device (RFC 8291), signed with VAPID, gone devices forgotten; service worker')
 }
 
+
+async function cliEnginesTest() {
+  // tools from Gemini CLI and Codex, as Claude Code's
+  assert.deepEqual(acpTool(undefined, 'Run ls', { command: ['/bin/bash', '-lc', 'npm test'] }, { kind: 'execute' }).input.command, 'npm test')
+  assert.equal(acpTool(undefined, 'Run ls', { command: ['git', 'status', 'a b'] }, { kind: 'execute' }).input.command, 'git status "a b"')
+  assert.equal(acpTool('run_shell_command', 'ls', { command: 'ls' }).name, 'Bash')
+  assert.equal(acpTool(undefined, 'ls', { command: 'ls' }, { kind: 'execute' }).name, 'Bash')
+  assert.deepEqual(acpTool('read_file', 'x', { absolute_path: '/a/b.ts' }).input.file_path, '/a/b.ts')
+  assert.equal(acpTool(undefined, 'Read b.ts', {}, { kind: 'read', locations: [{ path: '/a/b.ts' }] }).input.file_path, '/a/b.ts')
+  const edit = acpTool('replace', 'b.ts', { file_path: '/a/b.ts', old_string: 'x', new_string: 'y' })
+  assert.equal(edit.name, 'Edit')
+  assert.equal(edit.input.old_string, 'x')
+  assert.equal(acpTool(undefined, 'Write b.ts', { file_path: 'b.ts', content: 'hi' }, { kind: 'edit' }).name, 'Write', 'an edit with the whole file is a write')
+  assert.equal(acpTool('write_file', 'b.ts', { file_path: 'b.ts', content: 'hi' }).input.content, 'hi')
+  assert.equal(acpTool('google_web_search', 'q', { query: 'acp' }).name, 'WebSearch')
+  assert.equal(acpTool(undefined, 'Search', { query: 'acp' }, { kind: 'fetch' }).name, 'WebSearch')
+  assert.equal(acpTool(undefined, 'Fetch', { url: 'https://x.y' }, { kind: 'fetch' }).name, 'WebFetch')
+  assert.equal(acpTool('search_file_content', 'TODO', { pattern: 'TODO' }).name, 'Grep')
+  assert.deepEqual(acpTool('update_plan', 'Plan', { plan: [{ step: 'One', status: 'completed' }] }).input, { todos: [{ content: 'One', status: 'completed' }] })
+  assert.equal(acpTool('mcp__x__y', 'Something', {}).name, 'mcp__x__y', 'unknown tools keep their name')
+  assert.equal(acpTool(undefined, 'Thinking about it', {}).name, 'Thinking about it')
+
+  // permission modes, best first
+  assert.deepEqual(geminiModes('bypassPermissions'), ['yolo'])
+  assert.equal(geminiModes('acceptEdits')[0], 'autoEdit')
+  assert.equal(geminiModes('plan')[0], 'plan')
+  assert.deepEqual(codexModes('default'), ['read-only'])
+  assert.equal(codexModes('acceptEdits')[0], 'workspace-write')
+  assert.equal(codexModes('auto')[0], 'agent')
+  assert.equal(codexModes('bypassPermissions')[0], 'agent-full-access')
+
+  // versions: the tested one by default, a newer one only when asked
+  assert.equal(compareVersions('0.71.1', '0.72.0'), -1)
+  assert.equal(compareVersions('1.10.0', '1.9.9'), 1)
+  assert.equal(compareVersions('2.12.1', '2.12.1'), 0)
+  assert.equal(compareVersions('1.0.0-beta.1', '1.0.0'), -1)
+  assert.equal(cleanVersion('gemini', undefined), CLI_ENGINES.gemini.pinned)
+  assert.equal(cleanVersion('codex', 'pinned'), CLI_ENGINES.codex.pinned)
+  assert.equal(cleanVersion('codex', '2.13.0'), '2.13.0')
+  assert.equal(cleanVersion('codex', 'latest'), 'latest')
+  assert.equal(cleanVersion('codex', '1.0; rm -rf /'), null, 'nothing but a version reaches npm')
+
+  // each engine has its own feature for admins
+  assert.equal(featureOfCall('chat:setEngine', ['c', 'gemini']), 'geminiEngine')
+  assert.equal(featureOfCall('chat:setEngine', ['c', 'codex']), 'codexEngine')
+  assert.equal(featureOfCall('chat:setEngine', ['c', 'opencode']), 'otherEngines')
+  assert.equal(featureOfCall('chat:setEngine', ['c', 'claude']), null)
+
+  // finding it: your own command, then Photon's install, then PATH
+  assert.equal(findCli('gemini', { geminiCommand: '/opt/gemini/bundle/gemini.js' })?.via, 'custom')
+  assert.deepEqual(findCli('gemini', { geminiCommand: '/opt/gemini/bundle/gemini.js' })?.args, ['/opt/gemini/bundle/gemini.js', '--acp'])
+  assert.deepEqual(findCli('codex', { codexCommand: 'my-codex' })?.args, [])
+
+  // a real ACP exchange with each scripted engine
+  process.env.LOCALCLAUDE_GEMINI = process.cwd() + '/test/e2e/fake-cli-engine.mjs'
+  process.env.LOCALCLAUDE_CODEX = process.cwd() + '/test/e2e/fake-cli-engine.mjs'
+  const st: any = memStore()
+  st._s.settings.defaultEngine = 'gemini'
+  st._s.settings.geminiModel = 'gemini-2.5-pro'
+  const events: any[] = []
+  const m = new SessionManager(st, (e) => events.push(e), { transcriptExists: () => true })
+  const waitFor = async (what: string, fn: () => boolean) => {
+    for (let i = 0; i < 100 && !fn(); i++) await new Promise((r) => setTimeout(r, 50))
+    assert.ok(fn(), 'timed out waiting for ' + what)
+  }
+  const chat = m.create(process.cwd())
+  assert.equal(chat.engine, 'gemini')
+  assert.equal(chat.model, 'gemini-2.5-pro')
+  const text = () => JSON.stringify(m.history(chat.id))
+  // no key: what to do about it comes first
+  m.send({ sessionId: chat.id, text: 'hello', attachments: [] })
+  await waitFor('the error', () => /needs a key or a sign-in/.test(text()) && !m.isRunning(chat.id))
+  assert.match(text(), /Settings → Gemini CLI/)
+  st.setOpenCodeKey('GEMINI_API_KEY', 'AIza-TEST-ONLY')
+  m.send({ sessionId: chat.id, text: 'what do you know', attachments: [] })
+  await waitFor('a reply', () => text().includes('Gemini facts') && !m.isRunning(chat.id))
+  // the model and mode lists (no config options): session/set_model and session/set_mode
+  assert.match(text(), /model=gemini-2.5-pro mode=default effort=none key=yes/)
+  assert.ok(m.cliModels.gemini.some((x) => x.value === 'gemini-3-flash-preview'), 'the model menu gets its list')
+  await m.setMode(chat.id, 'bypassPermissions')
+  m.send({ sessionId: chat.id, text: 'what do you know', attachments: [] })
+  await waitFor('yolo', () => /mode=yolo/.test(text()) && !m.isRunning(chat.id))
+  // a command asks first in the default mode; the card is Bash
+  await m.setMode(chat.id, 'default')
+  m.send({ sessionId: chat.id, text: 'run a command', attachments: [] })
+  await waitFor('the permission', () => events.some((e) => e.type === 'permission'))
+  const req = events.find((e) => e.type === 'permission').request
+  assert.equal(req.toolName, 'Bash')
+  assert.equal(req.input.command, 'ls')
+  assert.match(req.title, /Allow Gemini CLI/)
+  m.respond(chat.id, req.requestId, { behavior: 'allow' })
+  await waitFor('the tool', () => text().includes('Gemini found one file.') && !m.isRunning(chat.id))
+  // reopened later: session/load, and its replay isn't added to the chat
+  const sid = st.getSession(chat.id).sdkSessionId
+  assert.ok(sid?.startsWith('gm_'))
+  m.shutdownAll()
+  m.send({ sessionId: chat.id, text: 'after a restart', attachments: [] })
+  await waitFor('the reply', () => text().includes('Gemini says: after a restart') && !m.isRunning(chat.id))
+  assert.equal(st.getSession(chat.id).sdkSessionId, sid, 'the same session is reloaded')
+  assert.ok(!text().includes('REPLAYED ANSWER'), 'the replay is ignored')
+
+  // Codex: an API key sign-in first, then its config options (model, reasoning, mode)
+  const cx = m.setEngine(chat.id, 'codex')
+  assert.equal(cx.engine, 'codex')
+  st._s.settings.effort = 'high'
+  m.send({ sessionId: chat.id, text: 'what do you know', attachments: [] })
+  await waitFor('needs a key', () => /Codex needs a key or a sign-in/.test(text()) && !m.isRunning(chat.id))
+  st.setOpenCodeKey('OPENAI_API_KEY', 'sk-TEST-ONLY')
+  await m.setModel(chat.id, 'gpt-6.2-astra')
+  m.send({ sessionId: chat.id, text: 'what do you know', attachments: [] })
+  await waitFor('codex facts', () => text().includes('Codex facts') && !m.isRunning(chat.id))
+  assert.match(text(), /model=gpt-6.2-astra mode=read-only effort=high key=yes authed=yes/)
+  assert.match(text(), /context=yes/, 'the earlier messages went along')
+  m.send({ sessionId: chat.id, text: 'run a command', attachments: [] })
+  await waitFor('codex permission', () => events.filter((e) => e.type === 'permission').length === 2)
+  const creq = events.filter((e) => e.type === 'permission')[1].request
+  assert.equal(creq.toolName, 'Bash')
+  assert.equal(creq.input.command, 'ls', 'bash -lc is unwrapped')
+  m.respond(chat.id, creq.requestId, { behavior: 'allow' })
+  await waitFor('codex tool', () => text().includes('Codex found one file.') && !m.isRunning(chat.id))
+  await m.setMode(chat.id, 'acceptEdits')
+  m.send({ sessionId: chat.id, text: 'what do you know', attachments: [] })
+  await waitFor('workspace-write', () => /mode=workspace-write/.test(text()) && !m.isRunning(chat.id))
+  m.shutdownAll()
+  delete process.env.LOCALCLAUDE_GEMINI
+  delete process.env.LOCALCLAUDE_CODEX
+  console.log('✓ Gemini CLI and Codex: tools, modes, versions, admin features, key errors, model and mode lists, session/load, API key sign-in, config options')
+}
+
 await checkpointsAndRewind()
+await cliEnginesTest()
 await slashCommandOutput()
 await computerUseOption()
 await codingAgentOptions()

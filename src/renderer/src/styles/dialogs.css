@@ -170,3 +170,22 @@
   background: var(--danger);
   color: #fff;
 }
+.toast.with-action {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.toast-action {
+  flex: none;
+  border: 1px solid color-mix(in srgb, var(--bg) 40%, transparent);
+  background: transparent;
+  color: inherit;
+  border-radius: 8px;
+  padding: 4px 10px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.toast-action:hover {
+  background: color-mix(in srgb, var(--bg) 15%, transparent);
+}

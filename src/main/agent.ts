@@ -56,6 +56,8 @@ import { MEMORY_TOOLS, createMemoryServer, memoryPrompt } from './memory'
 import type { SecureStore } from './store'
 import { DeepSeekSession } from './deepseek'
 import { OpenCodeSession } from './opencode'
+import { CliEngineSession } from './cliEngines'
+import type { CliEngineId } from '../shared/cliEngines'
 import { engineLabel } from '../shared/deepseek'
 import { continueEarlier, keepEarlier } from './earlier'
 import { codexOn } from '../shared/codex'
@@ -1256,8 +1258,24 @@ function friendlyError(text: string): string {
   return text
 }
 
+/** The model new chats on an engine start with (Settings). */
+export function engineModel(st: AppSettings, engine: Engine): string {
+  switch (engine) {
+    case 'deepseek':
+      return st.deepseekModel
+    case 'opencode':
+      return st.opencodeModel
+    case 'gemini':
+      return st.geminiModel ?? ''
+    case 'codex':
+      return st.codexModel ?? ''
+    default:
+      return st.defaultModel
+  }
+}
+
 export class SessionManager {
-  private sessions = new Map<string, AgentSession | DeepSeekSession | OpenCodeSession>()
+  private sessions = new Map<string, AgentSession | DeepSeekSession | OpenCodeSession | CliEngineSession>()
   private reportedModels: ModelOption[] = []
   /** Claude Code's model menu: from this run, else the one remembered from an earlier run */
   get models(): ModelOption[] {
@@ -1272,6 +1290,8 @@ export class SessionManager {
   deepseekModels: { value: string; displayName: string; description: string }[] = []
   /** OpenCode's models (from the providers you've connected), as the last OpenCode session listed them */
   opencodeModels: { value: string; displayName: string; description: string }[] = []
+  /** Gemini CLI's and Codex's models, from a running chat */
+  cliModels: Record<CliEngineId, { value: string; displayName: string; description: string }[]> = { gemini: [], codex: [] }
   private deps: SessionDeps
   /** full-text search over every chat */
   readonly index: ChatIndex
@@ -1331,7 +1351,7 @@ export class SessionManager {
     return this.index.search(query, { limit: 40 })
   }
 
-  private get(id: string): AgentSession | DeepSeekSession | OpenCodeSession {
+  private get(id: string): AgentSession | DeepSeekSession | OpenCodeSession | CliEngineSession {
     let s = this.sessions.get(id)
     if (!s) {
       const meta = this.store.getSession(id)
@@ -1343,6 +1363,15 @@ export class SessionManager {
         })
         this.sessions.set(id, ds)
         return ds
+      }
+      if (meta.engine === 'gemini' || meta.engine === 'codex') {
+        const engine = meta.engine
+        const cs = new CliEngineSession(engine, meta, this.store, this.emit, this.settingsFor(id), {
+          titleFor: this.deps.titleFor,
+          onModels: (m) => (this.cliModels[engine] = m)
+        })
+        this.sessions.set(id, cs)
+        return cs
       }
       if (meta.engine === 'opencode') {
         const oc = new OpenCodeSession(meta, this.store, this.emit, this.settingsFor(id), {
@@ -1398,7 +1427,7 @@ export class SessionManager {
       resumeAt: undefined,
       imported: started || undefined,
       switchedFrom: started ? from : undefined,
-      model: engine === 'deepseek' ? st.deepseekModel : engine === 'opencode' ? st.opencodeModel : st.defaultModel,
+      model: engineModel(st, engine),
       updatedAt: Date.now()
     }
     this.store.upsertSession(meta)
@@ -1439,7 +1468,7 @@ export class SessionManager {
       cwd: cwd || project?.cwd || st.defaultCwd,
       additionalDirs: [],
       engine: !design && st.defaultEngine !== 'claude' ? st.defaultEngine : undefined,
-      model: design || st.defaultEngine === 'claude' ? st.defaultModel : st.defaultEngine === 'deepseek' ? st.deepseekModel : st.opencodeModel,
+      model: design ? st.defaultModel : engineModel(st, st.defaultEngine),
       permissionMode: st.defaultPermissionMode,
       titleSource: 'auto',
       temporary: temporary || undefined,

@@ -26,7 +26,7 @@ import { adminFeaturesPage, type FeatureFormView, sharePage, sharedChatPage, typ
 import { ServerBackups, UpdateCheck, RELEASES_URL, folderSize, metricsText, type Metric } from './ops'
 import { chatIdOf, checkCall, filterResult, GUEST_QUIET, guestArgs, isAdminOnly, isUnattendedMode, maySee, ROLES, type Role, type Scope } from './roles'
 import { Workspaces, type ChatAccess, type ShareLevel } from './workspaces'
-import { accessKey, emptyWhenOff, FeaturePolicy, featureArgs, featureOfCall, featureOffText, isUnattended, settingsOverlay, type FeatureRule } from './features'
+import { accessKey, emptyWhenOff, engineFeature, FeaturePolicy, featureArgs, featureOfCall, featureOffText, isUnattended, settingsOverlay, type FeatureRule } from './features'
 import { FEATURE_KEYS, type FeatureAccess, type FeatureKey, type GuardOverride } from '../../shared/features'
 import { addMemory, editMemory, removeMemory, setMemory } from '../memory'
 import type { PersonalContext } from '../agent'
@@ -54,7 +54,7 @@ export interface PersonalStore {
 }
 
 /** Settings each person keeps for themselves; the rest are the server's and only an admin changes them. */
-export const PERSONAL_SETTINGS = new Set<keyof AppSettings>(['theme', 'replyFont', 'uiFont', 'appearance', 'keybindings', 'userName', 'userAvatar', 'defaultModel', 'defaultPermissionMode', 'showAllChats', 'voiceLanguage', 'voiceProvider', 'codex'])
+export const PERSONAL_SETTINGS = new Set<keyof AppSettings>(['theme', 'replyFont', 'uiFont', 'appearance', 'keybindings', 'userName', 'userAvatar', 'defaultModel', 'defaultPermissionMode', 'showAllChats', 'voiceLanguage', 'voiceProvider', 'codex', 'hiddenEngines'])
 
 /** Settings with others on top, the coding-agent switches merged one by one (an admin's off wins). */
 function cleanCodex(v: unknown): AppSettings['codex'] {
@@ -1494,7 +1494,7 @@ export class WebServer {
         return { key: id || 'none', label: d ? this.auth.deviceName(d) : id ? 'A forgotten device' : 'Unknown device', detail: d ? (this.auth.getUser(d.userId)?.username ?? '') : undefined, totals: t }
       })
       .sort((a, b) => b.totals.in + b.totals.out - (a.totals.in + a.totals.out))
-    const engineLabel: Record<string, string> = { claude: 'Claude Code', deepseek: 'DeepSeek', opencode: 'OpenCode' }
+    const engineLabel: Record<string, string> = { claude: 'Claude Code', deepseek: 'DeepSeek', opencode: 'OpenCode', gemini: 'Gemini CLI', codex: 'Codex' }
     const models: UsageRow[] = [...this.usage.groupBy(events, (e) => `${e.engine}\u0000${e.model}`)]
       .map(([k, t]) => {
         const [engine, model] = k.split('\u0000')
@@ -1502,7 +1502,7 @@ export class WebServer {
       })
       .sort((a, b) => b.totals.in + b.totals.out - (a.totals.in + a.totals.out))
     const roleQuotas: QuotaForm[] = (['member', 'guest', 'admin'] as const).map((r) => ({ scope: 'role:' + r, label: `Every ${r} (default)`, quota: this.usage.settings.roles[r] ?? {} }))
-    const rates = (['deepseek', 'opencode'] as const).map((e) => ({ engine: e, label: engineLabel[e], in: this.usage.settings.rates[e]?.in ?? 0, out: this.usage.settings.rates[e]?.out ?? 0 }))
+    const rates = (['deepseek', 'opencode', 'gemini', 'codex'] as const).map((e) => ({ engine: e, label: engineLabel[e], in: this.usage.settings.rates[e]?.in ?? 0, out: this.usage.settings.rates[e]?.out ?? 0 }))
     return adminUsagePage({
       days,
       pendingDevices: this.auth.listDevices().filter((d) => d.status === 'pending').length,
@@ -1699,7 +1699,7 @@ export class WebServer {
       return html(res, 200, this.usageHtml(30, { notice: `Limits saved for ${who}.` }))
     }
     if (path === '/admin/usage/rates') {
-      for (const e of ['deepseek', 'opencode']) {
+      for (const e of ['deepseek', 'opencode', 'gemini', 'codex']) {
         const r = { in: limitFromForm(f[`${e}_in`]) ?? 0, out: limitFromForm(f[`${e}_out`]) ?? 0 }
         if (r.in || r.out) this.usage.settings.rates[e] = r
         else delete this.usage.settings.rates[e]
@@ -2299,6 +2299,15 @@ export class WebServer {
       this.record('call.refused', { req, user, deviceId, detail: `${ch}: ${why}`, dedupe: `feature|${user.id}|${need}` })
       return json(res, 200, { ok: false, error: why })
     }
+    // a chat on a harness that's off for this person (an admin switched it off after the chat moved there)
+    if (ch === 'chat:send') {
+      const off = await this.engineOff(chatIdOf(ch, args), access)
+      if (off) {
+        const why = featureOffText(off, this.offByDevice(user, deviceId, off))
+        this.record('call.refused', { req, user, deviceId, detail: `${ch}: ${why}`, dedupe: `feature|${user.id}|${off}` })
+        return json(res, 200, { ok: false, error: why })
+      }
+    }
     args = featureArgs(ch, args, access)
     // what each person keeps for themselves is answered here, before the role rules for the server's own
     const own = await this.personalCall(user, ch, args, deviceId).catch((e: Error) => ({ error: e.message }))
@@ -2357,6 +2366,18 @@ export class WebServer {
       for (const p of call.downloads) this.offerDownload(p)
     })
     await this.sendWire(req, res, encodeWire(out))
+  }
+
+  /** The feature a chat's harness needs, when it's off for this person. */
+  private async engineOff(id: unknown, access: FeatureAccess): Promise<FeatureKey | null> {
+    if (typeof id !== 'string') return null
+    try {
+      const metas = (await this.o.handlers.get('sessions:list')?.()) as { id: string; engine?: string }[] | undefined
+      const need = engineFeature(metas?.find((m) => m.id === id)?.engine)
+      return need && !access.features[need] ? need : null
+    } catch {
+      return null
+    }
   }
 
   private async chatRunning(id: unknown): Promise<boolean> {

@@ -44,6 +44,7 @@ import { Icon } from './components/Icon'
 import { Spark } from './components/Spark'
 import { billsConsoleKey } from '../../shared/billing'
 import { ENGINES, engineLabel } from '../../shared/deepseek'
+import { CLI_ENGINES } from '../../shared/cliEngines'
 
 export interface SessionRuntime {
   status: 'idle' | 'running' | 'starting'
@@ -142,12 +143,12 @@ export default function App() {
     return api.onRemote(setRemote)
   }, [])
   const [exportReq, setExportReq] = useState<{ scope: ExportScope; sessionId?: string; sessionIds?: string[]; projectId?: string } | null>(null)
-  const [toast, setToast] = useState<{ text: string; error?: boolean } | null>(null)
+  const [toast, setToast] = useState<{ text: string; error?: boolean; action?: { label: string; run: () => void } } | null>(null)
   /** ask the open chat to show its find bar */
   const [findRequest, setFindRequest] = useState<{ query: string; n: number } | null>(null)
   useEffect(() => {
     if (!toast) return
-    const t = setTimeout(() => setToast(null), toast.error ? 9000 : 6000)
+    const t = setTimeout(() => setToast(null), toast.action ? 20000 : toast.error ? 9000 : 6000)
     return () => clearTimeout(t)
   }, [toast])
   const loaded = useRef(new Set<string>())
@@ -645,6 +646,35 @@ export default function App() {
   const can = useFeatures()
   const webUser = useWebUser()
   const terminalAllowed = can.terminal && canManage(webUser)
+  // a newer Gemini CLI or Codex than the one Photon installed: offered once a session, one click to update
+  const offeredUpdates = useRef(false)
+  useEffect(() => {
+    if (offeredUpdates.current || !settings || settings.engineUpdates === 'off' || !canManage(webUser)) return
+    offeredUpdates.current = true
+    const t = setTimeout(() => {
+      void api.engineUpdates().then((list) => {
+        const u = list[0]
+        if (!u) return
+        const label = CLI_ENGINES[u.engine].label
+        setToast({
+          text: `${label} ${u.latest} is out (you have ${u.version}).${list.length > 1 ? ` ${CLI_ENGINES[list[1].engine].label} has an update too, in Settings.` : ''}`,
+          action: {
+            label: 'Update',
+            run: () => {
+              const off = api.onEngineInstall((e) => {
+                if (e.engine !== u.engine || e.type !== 'done') return
+                off()
+                setToast(e.ok ? { text: `${label} ${e.version} installed. Settings → ${label} can go back to the tested version.` } : { text: e.error ?? `${label} couldn’t be updated.`, error: true })
+              })
+              setToast({ text: `Updating ${label}…` })
+              void api.installEngine(u.engine, u.latest)
+            }
+          }
+        })
+      })
+    }, 8000)
+    return () => clearTimeout(t)
+  }, [settings, webUser])
   const [terminalOpen, setTerminalOpen] = useState(() => {
     try {
       return localStorage.getItem('photon.terminal.open') === '1'
@@ -796,6 +826,8 @@ export default function App() {
     ]
     tabs.push(['deepseek', 'DeepSeek Harness', 'terminal'])
     tabs.push(['opencode', 'OpenCode', 'terminal'])
+    tabs.push(['gemini', 'Gemini CLI', 'terminal'])
+    tabs.push(['codex', 'Codex', 'terminal'])
     for (const [tab, label, icon] of tabs) items.push({ id: `settings:${tab}`, title: `Settings: ${label}`, run: () => setSettingsOpen(tab), icon, group: 'Settings' })
     // switch harness: the chat you're in, and what new chats use
     const current = sessions.find((x) => x.id === activeId)
@@ -804,7 +836,7 @@ export default function App() {
         items.push({
           id: 'engine:switch:' + to,
           title: `Switch harness: move this chat to ${engineLabel(to)}`,
-          keywords: 'engine deepseek claude dsh opencode model provider',
+          keywords: 'engine deepseek claude dsh opencode gemini codex openai google model provider',
           run: () =>
             void api.setEngine(current.id, to).then(
               (m) => setSessions((list) => list.map((x) => (x.id === m.id ? m : x))),
@@ -819,7 +851,7 @@ export default function App() {
         items.push({
           id: 'engine:default:' + next,
           title: `Switch harness: new chats use ${engineLabel(next)}`,
-          keywords: 'engine deepseek claude dsh opencode default',
+          keywords: 'engine deepseek claude dsh opencode gemini codex default',
           run: () => void updateSettings({ defaultEngine: next }),
           icon: 'terminal',
           group: 'Settings'
@@ -1195,8 +1227,20 @@ export default function App() {
         />
       )}
       {toast && (
-        <div className={'toast' + (toast.error ? ' error' : '')} role="status" onClick={() => setToast(null)}>
+        <div className={'toast' + (toast.error ? ' error' : '') + (toast.action ? ' with-action' : '')} role="status" onClick={() => setToast(null)}>
           {toast.text}
+          {toast.action && (
+            <button
+              type="button"
+              className="toast-action"
+              onClick={(e) => {
+                e.stopPropagation()
+                toast.action!.run()
+              }}
+            >
+              {toast.action.label}
+            </button>
+          )}
         </div>
       )}
     </div>

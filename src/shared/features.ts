@@ -18,6 +18,8 @@ export type FeatureKey =
   | 'chatSearch'
   | 'design'
   | 'otherEngines'
+  | 'geminiEngine'
+  | 'codexEngine'
   | 'export'
   | 'sharing'
   | 'connectors'
@@ -62,7 +64,9 @@ export const FEATURES: FeatureInfo[] = [
   { key: 'temporaryChat', label: 'Temporary chats', hint: 'Chats that aren’t saved and don’t touch memory', group: 'chat' },
   { key: 'research', label: 'Research mode', hint: 'Long, many-source searches that end in a cited report', group: 'chat' },
   { key: 'scheduled', label: 'Scheduled tasks', hint: 'Running a prompt at set times, with a notification', group: 'chat' },
-  { key: 'otherEngines', label: 'DeepSeek and OpenCode', hint: 'Switching a chat to another harness', group: 'chat' },
+  { key: 'otherEngines', label: 'DeepSeek and OpenCode', hint: 'Switching a chat to DeepSeek Harness or OpenCode', group: 'chat' },
+  { key: 'geminiEngine', label: 'Gemini CLI', hint: 'Switching a chat to Gemini CLI', group: 'chat' },
+  { key: 'codexEngine', label: 'Codex', hint: 'Switching a chat to Codex', group: 'chat' },
   { key: 'projects', label: 'Projects', hint: 'Making, opening and changing projects', group: 'content' },
   { key: 'memory', label: 'Memory', hint: 'Claude remembering facts across chats, and the Memory page', group: 'content' },
   { key: 'artifacts', label: 'Artifacts', hint: 'Pages, apps, diagrams and documents in the side panel', group: 'content' },
@@ -117,4 +121,11 @@ export const ALL_FEATURES: FeatureAccess = { features: allOn(), guard: '' }
 
 export function featureLabel(key: FeatureKey): string {
   return FEATURES.find((f) => f.key === key)?.label ?? key
+}
+
+/** The feature a harness needs (Claude Code needs none). */
+export function engineFeature(engine: unknown): FeatureKey | null {
+  if (engine === 'gemini') return 'geminiEngine'
+  if (engine === 'codex') return 'codexEngine'
+  return engine && engine !== 'claude' ? 'otherEngines' : null
 }
