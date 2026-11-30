@@ -66,6 +66,10 @@ import { SyncKeys, SyncTombstones } from '../src/main/server/sync'
 import { SseParser, connectPhoton, isAppKey, normalizeServer } from '../src/shared/photonClient'
 import { resultPreview, toolSummary } from '../src/shared/clientText'
 import { markdown } from '../vscode-extension/src/webview/markdown'
+import { findChat, parseArgs, readEngine, readMode } from '../cli/src/args'
+import { configPath, loadConfig } from '../cli/src/config'
+import { Renderer, transcript } from '../cli/src/render'
+import { run as runCli, type Io as CliIo } from '../cli/src/main'
 import { createServer as createHttpServer } from 'node:http'
 import { allowedSyncUrl, httpRemote } from '../src/main/syncController'
 import { fitToScreens } from '../src/main/windowState'
@@ -3099,6 +3103,7 @@ await voiceTyping()
 await remoteControl()
 await integratedTerminal()
 await photonClient()
+await photonCli()
 await serverMode()
 await chatSync()
 await webPush()
@@ -3836,4 +3841,189 @@ async function photonClient(): Promise<void> {
   assert.ok(html.includes('<a href="https://e.com">y</a>'))
   assert.ok(html.includes('if (a &lt; b) {}') && html.includes('<ul><li>one</li><li>two</li></ul>'))
   console.log('✓ Photon client (VS Code, command line): addresses and keys checked, bearer calls with undefined kept, events streamed, app keys separate from sync keys; tool lines and safe Markdown')
+}
+
+/** The `photon` command: its words, where it keeps the key, how a reply is drawn, and a whole question against a pretend server. */
+async function photonCli(): Promise<void> {
+  assert.deepEqual(parseArgs([]), { command: 'chat', words: [], flags: {} })
+  assert.deepEqual(parseArgs(['-p', 'why is it red?', '--chat', '3']), { command: 'ask', words: ['why is it red?'], flags: { chat: '3' } })
+  assert.deepEqual(parseArgs(['fix', 'the', 'test', '--mode=edits']), { command: 'unknown', words: ['fix', 'the', 'test'], flags: { mode: 'edits' } })
+  assert.deepEqual(parseArgs(['chats', '--json']), { command: 'chats', words: [], flags: { json: true } })
+  assert.deepEqual(parseArgs(['delete', '2', '-y']), { command: 'delete', words: ['2'], flags: { yes: true } })
+  assert.deepEqual(parseArgs(['--', '--not-a-flag']), { command: 'unknown', words: ['--not-a-flag'], flags: {} })
+  assert.equal(parseArgs(['-h']).command, 'help')
+  assert.equal(readMode('edits'), 'acceptEdits')
+  assert.equal(readMode('bypass'), 'bypassPermissions')
+  assert.equal(readMode('sure'), undefined)
+  assert.equal(readEngine('dsh'), 'deepseek')
+  assert.equal(readEngine('gpt'), undefined)
+  const chats = [
+    { id: 'aaaa1111', title: 'Fix the login page' },
+    { id: 'aaab2222', title: 'Release notes' },
+    { id: 'cccc3333', title: 'Login rate limits' }
+  ]
+  assert.equal((findChat(chats, '2') as { id: string }).id, 'aaab2222')
+  assert.equal((findChat(chats, 'cccc') as { id: string }).id, 'cccc3333')
+  assert.equal((findChat(chats, 'release') as { id: string }).id, 'aaab2222')
+  assert.match((findChat(chats, 'aaa') as { error: string }).error, /more than one/)
+  assert.match((findChat(chats, 'login') as { error: string }).error, /more than one/)
+  assert.match((findChat(chats, 'nothing') as { error: string }).error, /No chat/)
+  assert.equal(configPath({ XDG_CONFIG_HOME: '/x' }, 'linux', '/h'), join('/x', 'photon', 'cli.json'))
+  assert.equal(configPath({}, 'linux', '/h'), join('/h', '.config', 'photon', 'cli.json'))
+  assert.equal(configPath({ APPDATA: 'C:\\A' }, 'win32', 'C:\\h'), join('C:\\A', 'Photon', 'cli.json'))
+  assert.equal(loadConfig('/does/not/exist', { PHOTON_SERVER: 's', PHOTON_KEY: 'k' }).from, 'env')
+
+  // a reply drawn as it streams: words, a tool call on its own line with its result under it
+  let drawn = ''
+  const r = new Renderer('c1', (t) => (drawn += t))
+  r.event({ type: 'text-delta', sessionId: 'c1', messageId: 'm', partIndex: 0, text: 'Looking at it.' })
+  r.event({ type: 'text-delta', sessionId: 'other', messageId: 'x', partIndex: 0, text: 'NOT MINE' })
+  r.event({ type: 'tool-start', sessionId: 'c1', messageId: 'm', partIndex: 1, toolUseId: 't1', name: 'Bash' })
+  r.event({ type: 'tool-input-delta', sessionId: 'c1', messageId: 'm', partIndex: 1, json: '{"command":"npm' })
+  r.event({ type: 'tool-input-delta', sessionId: 'c1', messageId: 'm', partIndex: 1, json: ' test"}' })
+  r.event({ type: 'tool-result', sessionId: 'c1', toolUseId: 't1', result: '3 passing\n1 failing', isError: true })
+  r.event({ type: 'text-delta', sessionId: 'c1', messageId: 'm2', partIndex: 0, text: 'One test fails.' })
+  const end = r.event({ type: 'turn-done', sessionId: 'c1', stats: { costUsd: 0, inputTokens: 1, outputTokens: 1, durationMs: 2500, numTurns: 1 }, isError: false })
+  assert.deepEqual(end, { done: true, failed: false })
+  assert.equal(drawn, 'Looking at it.\n⏺ Bash(npm test)\n  ⎿  3 passing 1 failing\nOne test fails.\n2.5s\n')
+  const t = transcript([
+    { id: 'u', role: 'user', parts: [{ kind: 'text', text: 'hi' }], ts: 1 },
+    { id: 'a', role: 'assistant', parts: [{ kind: 'text', text: 'Hello.' }, { kind: 'tool', toolUseId: 'x', name: 'Read', input: { file_path: '/a.ts' }, result: 'ok', done: true }], ts: 2 }
+  ])
+  assert.equal(t, '› hi\n\nHello.\n⏺ Read(/a.ts)\n  ⎿  ok\n')
+
+  // the whole thing against a pretend Photon
+  const key = 'lca_' + 'k'.repeat(43)
+  const calls: { ch: string; args: unknown[] }[] = []
+  const streams = new Set<import('node:http').ServerResponse>()
+  const push = (payload: unknown): void => {
+    for (const s of streams) s.write(`data: ${JSON.stringify({ ch: 'agent:event', payload })}\n\n`)
+  }
+  const meta = (id: string, title: string): Record<string, unknown> => ({ id, title, cwd: '/srv', additionalDirs: [], model: '', permissionMode: 'default', createdAt: 1, updatedAt: Date.now() })
+  const server = createHttpServer((req, res) => {
+    let body = ''
+    req.on('data', (c) => (body += c))
+    req.on('end', () => {
+      if (req.headers.authorization !== `Bearer ${key}`) {
+        res.writeHead(401)
+        return res.end(JSON.stringify({ ok: false, error: 'This app key is wrong or was revoked.' }))
+      }
+      if (req.url === '/client/v1/hello') return res.end(JSON.stringify({ ok: true, user: { id: 'u1', username: 'sam', name: 'Sam', role: 'member' }, version: '9.9.9' }))
+      if (req.url === '/client/v1/events') {
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.write(': hi\n\n')
+        streams.add(res)
+        res.on('close', () => streams.delete(res))
+        return
+      }
+      const msg = JSON.parse(body) as { ch: string; args: unknown[] }
+      calls.push(msg)
+      const ok = (value?: unknown): void => void res.end(JSON.stringify({ ok: true, value }))
+      if (msg.ch === 'sessions:list') return ok([meta('old11111', 'Older chat'), { ...meta('dsg', 'A design'), design: {} }])
+      if (msg.ch === 'sessions:create') return ok(meta('new22222', 'New chat'))
+      if (msg.ch === 'chat:setMode') return ok()
+      if (msg.ch === 'chat:send') {
+        ok()
+        const sent = msg.args[0] as { sessionId: string; text: string }
+        setTimeout(() => {
+          push({ type: 'text-delta', sessionId: sent.sessionId, messageId: 'm', partIndex: 0, text: 'Echo: ' + sent.text })
+          push({ type: 'permission', request: { requestId: 'r1', sessionId: sent.sessionId, toolName: 'Bash', input: { command: 'rm -r build' }, hasSuggestions: false } })
+        }, 20)
+        return
+      }
+      if (msg.ch === 'chat:respond') {
+        ok()
+        setTimeout(() => push({ type: 'turn-done', sessionId: msg.args[0] as string, stats: { costUsd: 0, inputTokens: 0, outputTokens: 0, durationMs: 1000, numTurns: 1 }, isError: false }), 20)
+        return
+      }
+      if (msg.ch === 'sessions:history') return ok([{ id: 'u', role: 'user', parts: [{ kind: 'text', text: 'earlier' }], ts: 1 }])
+      if (msg.ch === 'sessions:delete') return ok()
+      res.end(JSON.stringify({ ok: false, error: 'Only an admin can do that.' }))
+    })
+  })
+  await new Promise<void>((ok) => server.listen(0, '127.0.0.1', () => ok()))
+  const address = `http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}`
+  const cfgDir = mkdtempSync(join(tmpdir(), 'lc-cli-'))
+  const cfgFile = join(cfgDir, 'cli.json')
+  const io = (o: Partial<CliIo> & { stdin?: string; answers?: string[] } = {}): CliIo & { o: string; e: string; asked: string[] } => {
+    const answers = [...(o.answers ?? [])]
+    const me = {
+      o: '',
+      e: '',
+      asked: [] as string[],
+      out: (t: string) => void (me.o += t),
+      err: (t: string) => void (me.e += t),
+      env: { PHOTON_CONFIG: cfgFile },
+      cwd: '/home/sam/project',
+      interactive: false,
+      color: false,
+      readStdin: async () => o.stdin ?? '',
+      question: async (q: string) => {
+        me.asked.push(q)
+        return answers.shift() ?? ''
+      },
+      onInterrupt: () => () => {},
+      ...o
+    }
+    return me
+  }
+  // signing in checks the key first, and keeps it where only you can read it
+  const bad = io({ stdin: 'lca_' + 'z'.repeat(43) })
+  assert.equal(await runCli(['login', address], bad), 1)
+  assert.match(bad.e, /wrong or was revoked/)
+  assert.equal(existsSync(cfgFile), false, 'a wrong key is not kept')
+  assert.equal(await runCli(['login', address], io({ stdin: 'not a key' })), 1)
+  const login = io({ stdin: key + '\n' })
+  assert.equal(await runCli(['login', address], login), 0, login.e)
+  assert.match(login.o, /Signed in to http:\/\/127\.0\.0\.1:\d+ as Sam/)
+  assert.deepEqual(JSON.parse(readFileSync(cfgFile, 'utf8')), { server: address, key })
+  if (process.platform !== 'win32') assert.equal(statSync(cfgFile).mode & 0o777, 0o600)
+  const who = io()
+  assert.equal(await runCli(['whoami'], who), 0)
+  assert.match(who.o, /Sam \(sam, member\) on http:\/\/127\.0\.0\.1:\d+, Photon 9\.9\.9/)
+  // chats: yours, newest first, no designs
+  const list = io()
+  assert.equal(await runCli(['chats'], list), 0)
+  assert.match(list.o, /1 {2}Older chat/)
+  assert.ok(!list.o.includes('A design'))
+  const hist = io()
+  assert.equal(await runCli(['history', '1'], hist), 0)
+  assert.match(hist.o, /› earlier/)
+  // a question with nobody there: it streams the reply, says no to the permission question, and runs in this folder (the server is this computer)
+  calls.length = 0
+  const ask = io({ stdin: 'the log says it failed' })
+  assert.equal(await runCli(['-p', 'why did it fail?', '--mode', 'plan'], ask), 0, ask.e)
+  assert.equal(ask.o, 'Echo: why did it fail?\n\nthe log says it failed\n1.0s\n')
+  assert.match(ask.e, /Claude asked to Bash\(rm -r build\)\. Not allowed: nobody is here/)
+  assert.deepEqual(calls.find((c) => c.ch === 'sessions:create')?.args[0], '/home/sam/project')
+  assert.deepEqual(calls.find((c) => c.ch === 'chat:setMode')?.args, ['new22222', 'plan'])
+  assert.deepEqual(calls.find((c) => c.ch === 'chat:respond')?.args.slice(0, 3), ['new22222', 'r1', { behavior: 'deny', message: 'Not allowed: the command line was run with nobody there to answer.' }])
+  // at a terminal it asks, and "a" is always allow
+  calls.length = 0
+  const asked = io({ interactive: true, answers: ['a'] })
+  assert.equal(await runCli(['ask', 'clean up', '--chat', 'old1'], asked), 0, asked.e)
+  assert.match(asked.asked[0], /Allow Bash\(rm -r build\)\?/)
+  assert.deepEqual(calls.find((c) => c.ch === 'chat:respond')?.args[2], { behavior: 'allow', always: true })
+  assert.ok(!calls.some((c) => c.ch === 'sessions:create'), '--chat carries on that chat')
+  // deleting asks first, and won't go without a yes when nobody can answer
+  calls.length = 0
+  assert.equal(await runCli(['delete', '1'], io({ interactive: true, answers: ['n'] })), 0)
+  assert.equal(await runCli(['delete', '1'], io()), 1)
+  assert.ok(!calls.some((c) => c.ch === 'sessions:delete'))
+  assert.equal(await runCli(['delete', '1', '--yes'], io()), 0)
+  assert.deepEqual(calls.find((c) => c.ch === 'sessions:delete')?.args, ['old11111'])
+  // the server's refusals come through as they are
+  const models = io()
+  assert.equal(await runCli(['models'], models), 1)
+  assert.match(models.e, /Only an admin/)
+  // signing out forgets the key here
+  assert.equal(await runCli(['logout'], io()), 0)
+  assert.equal(existsSync(cfgFile), false)
+  const gone = io()
+  assert.equal(await runCli(['chats'], gone), 1)
+  assert.match(gone.e, /Not signed in/)
+  for (const s of streams) s.end()
+  server.closeAllConnections?.()
+  await new Promise<void>((ok) => server.close(() => ok()))
+  console.log('✓ photon command line: words and flags, chats by number, id or title; key kept private and checked first; replies streamed with tool lines; permission asked at a terminal and refused with nobody there; delete asks first')
 }

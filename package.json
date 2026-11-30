@@ -8,6 +8,7 @@
     "build": "electron-vite build",
     "start": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json",
+    "build:cli": "esbuild cli/src/photon.ts --bundle --platform=node --format=esm --target=node20 --outfile=cli/dist/photon.mjs --banner:js=\"#!/usr/bin/env node\" --log-level=warning",
     "dist:linux": "electron-vite build && electron-builder --linux",
     "dist:win": "electron-vite build && electron-builder --win",
     "dist:portable:linux": "electron-vite build && electron-builder --linux tar.gz AppImage",
