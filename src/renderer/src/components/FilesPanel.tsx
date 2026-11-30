@@ -79,7 +79,7 @@ function FileRow({ file, cwd }: { file: ChangedFile; cwd: string }) {
   )
 }
 
-export function FilesPanel(props: { files: ChangedFile[]; cwd: string; canUndo: boolean; onUndo: () => void; onClose: () => void }) {
+export function FilesPanel(props: { files: ChangedFile[]; cwd: string; canUndo: boolean; onUndo: () => void; onClose: () => void; onReview?: () => void }) {
   const added = props.files.reduce((n, f) => n + f.added, 0)
   const removed = props.files.reduce((n, f) => n + f.removed, 0)
   return (
@@ -104,6 +104,11 @@ export function FilesPanel(props: { files: ChangedFile[]; cwd: string; canUndo: 
       {props.files.length > 0 && (
         <div className="files-foot">
           <span className="muted small grow">Changes made by Claude’s edit tools. Commands it ran aren’t tracked here.</span>
+          {props.onReview && (
+            <button className="btn ghost" onClick={props.onReview} title="Claude reviews these changes for bugs, without editing">
+              Review
+            </button>
+          )}
           <button className="btn ghost" disabled={!props.canUndo} onClick={props.onUndo} title="Go back to before a message and undo the file changes made after it">
             Undo changes…
           </button>

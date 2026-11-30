@@ -157,6 +157,7 @@ const CHAT_SCOPED = new Set([
   'mcp:reconnect',
   'mcp:refresh',
   'git:worktree',
+  'git:removeAttempt',
   'obsidian:openChat'
 ])
 
@@ -164,7 +165,7 @@ const CHAT_SCOPED = new Set([
 const UNATTENDED_MODES = new Set(['bypassPermissions', 'auto'])
 
 /** Calls on a chat only the person who started it may make. */
-const OWNER_ONLY = new Set(['sessions:delete', 'sessions:update', 'chat:setDirs', 'chat:setMode', 'chat:rewind', 'chat:continueVersion', 'git:worktree', 'obsidian:openChat'])
+const OWNER_ONLY = new Set(['sessions:delete', 'sessions:update', 'chat:setDirs', 'chat:setMode', 'chat:rewind', 'chat:continueVersion', 'git:worktree', 'git:removeAttempt', 'obsidian:openChat'])
 
 /** Calls that only read a chat: fine for a chat shared to read. */
 const READ_ONLY = new Set([

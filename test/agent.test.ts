@@ -2,8 +2,8 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { AVATAR_MAX_LENGTH, isAvatarImage } from '../src/shared/avatar'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import { MAX_EARLIER, PROJECT_KNOWLEDGE_LIMIT, SessionManager, agentsMdPrompt, keepEarlier, systemAppend } from '../src/main/agent'
-import { CODEX_FEATURES, codexOn } from '../src/shared/codex'
+import { MAX_EARLIER, PROJECT_KNOWLEDGE_LIMIT, SessionManager, agentsMdPrompt, cleanAttempt, keepEarlier, systemAppend } from '../src/main/agent'
+import { CODEX_FEATURES, FIX_REVIEW_PROMPT, PULL_REQUEST_PROMPT, REVIEW_PROMPT, codexOn } from '../src/shared/codex'
 import { continueEarlier } from '../src/main/earlier'
 import { viewVersions } from '../src/shared/versions'
 import { removeTranscript } from '../src/main/transcripts'
@@ -21,7 +21,7 @@ import { backupDue, backupFileName, backupZip, createBackup, decryptBackup, encr
 import { buildChatsExport, buildFullExport, buildProjectExport, chatMarkdown, importBackup, importedContext, parseBackup, readBackup } from '../src/main/exporter'
 import { MEMORY_TOOLS, addMemory, createMemoryServer, editMemory, getMemory, removeMemory } from '../src/main/memory'
 import { createZip, readZip } from '../src/main/zip'
-import { branchName, createWorktree, gitStatus } from '../src/main/git'
+import { attemptBranch, branchName, createWorktree, gitStatus, removeAttemptWorktree } from '../src/main/git'
 import { testMcpServer } from '../src/main/mcpCheck'
 import { claudeCodeMcpServers, enabledPluginMcpServers, importSkill, installedPlugins, listSkills, saveSkill, skillOverrides, skillsForChat, skillsPreamble } from '../src/main/extensions'
 import { withMcpAuth } from '../src/main/mcpAuth'
@@ -322,7 +322,44 @@ async function codingAgentOptions() {
   assert.equal(codexOn({ codex: { sandbox: true } }, 'sandbox', { sandbox: false }), false)
   assert.equal(CODEX_FEATURES.every((f) => FEATURES.some((x) => x.key === f.key && x.group === 'agent')), true)
   rmSync(dir, { recursive: true, force: true })
-  console.log('✓ coding agent: sandbox and AGENTS.md follow Settings, admin off wins')
+  // several tries: what a try's info can be, and the worktree a try ran in goes once you keep another
+  assert.deepEqual(cleanAttempt({ group: 'ab12', index: 2, of: 3 }), { group: 'ab12', index: 2, of: 3 })
+  assert.equal(cleanAttempt({ group: 'ab12', index: 4, of: 3 }), undefined)
+  assert.equal(cleanAttempt({ group: '../x', index: 1, of: 2 }), undefined)
+  assert.equal(cleanAttempt({ group: 'ab', index: 1, of: 5 }), undefined)
+  const tryMeta = mgr.create(process.cwd())
+  assert.deepEqual(mgr.updateMeta(tryMeta.id, { attempt: { group: 'g1', index: 1, of: 2 } }).attempt, { group: 'g1', index: 1, of: 2 })
+  assert.equal(mgr.updateMeta(tryMeta.id, { attempt: { group: 'bad group', index: 1, of: 2 } }).attempt, undefined)
+  const repoDir = mkdtempSync(join(tmpdir(), 'lc-tries-'))
+  const repo = join(repoDir, 'app')
+  mkdirSync(repo)
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo })
+  execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'start'], { cwd: repo })
+  const wt = await createWorktree(repo, attemptBranch('g1', 2))
+  await assert.rejects(removeAttemptWorktree(repo), /isn’t a worktree Photon made/)
+  await removeAttemptWorktree(wt.path)
+  assert.equal(existsSync(wt.path), false)
+  assert.ok(execFileSync('git', ['branch', '--list', 'try-g1-2'], { cwd: repo, encoding: 'utf8' }).includes('try-g1-2'), 'the branch stays')
+  rmSync(repoDir, { recursive: true, force: true })
+  // the Review, Open pull request and Fix review comments prompts
+  assert.ok(REVIEW_PROMPT.includes("Don't edit any files") && REVIEW_PROMPT.includes('git diff'))
+  assert.ok(PULL_REQUEST_PROMPT.includes('gh pr create') && PULL_REQUEST_PROMPT.includes('default branch'))
+  assert.ok(FIX_REVIEW_PROMPT.includes('pulls/{number}/comments'))
+  // Claude's follow-up tool: only when switched on and Photon can schedule
+  const fuMgr = mgr as any
+  const prevDeps = { ...fuMgr.deps }
+  const scheduled: unknown[] = []
+  fuMgr.deps.followUps = { schedule: (chatId: string, f: unknown) => (scheduled.push([chatId, f]), { title: 'x', nextRun: 1 }), list: () => [] }
+  let fopts = fuMgr.get(mgr.create(dir).id).buildOptions()
+  assert.equal(fopts.mcpServers.followups?.type, 'sdk')
+  assert.ok(fopts.allowedTools.includes('mcp__followups__schedule_followup'))
+  store.getSettings = () => ({ ...st(), codex: { followUps: false } })
+  fopts = fuMgr.get(mgr.create(dir).id).buildOptions()
+  assert.equal(fopts.mcpServers.followups, undefined)
+  store.getSettings = st
+  Object.assign(fuMgr.deps, prevDeps)
+  delete fuMgr.deps.followUps
+  console.log('✓ coding agent: sandbox and AGENTS.md follow Settings, admin off wins; review and pull request prompts')
 }
 
 async function artifactTool() {
@@ -3372,7 +3409,20 @@ async function schedulesAndResearch(): Promise<void> {
   assert.throws(() => sch.remove(daily.id, 'u2'))
   sch.remove(daily.id, 'u1')
   assert.equal(sch.list().length, 1)
-  console.log('✓ scheduled tasks: next run by time zone (weekdays, weekly, hourly, once, DST), runs due tasks once, skips long-missed runs, respects admin switches and owners')
+  // a follow-up Claude schedules: a one-time task for that chat, never early, at most a few per chat
+  const fu = sch.followUp('chat-9', { prompt: 'check the build', at: clock + 90_000, title: 'Build' }, { owner: 'u1' })
+  assert.equal(fu.chatId, 'chat-9')
+  assert.equal(fu.repeat, 'once')
+  assert.ok(fu.nextRun! >= clock + 90_000 && fu.nextRun! < clock + 90_000 + 61_000)
+  assert.deepEqual(sch.followUps('chat-9').map((s) => s.title), ['Build'])
+  assert.throws(() => sch.followUp('chat-9', { prompt: 'x', at: clock + 1000 }), /at least a minute/)
+  assert.throws(() => sch.followUp('chat-9', { prompt: 'x', at: clock + 40 * 86_400_000 }), /30 days/)
+  for (let i = 0; i < 4; i++) sch.followUp('chat-9', { prompt: 'x' + i, at: clock + 120_000 + i * 60_000 })
+  assert.throws(() => sch.followUp('chat-9', { prompt: 'x', at: clock + 600_000 }), /already has 5/)
+  // editing a follow-up keeps its chat; "same chat" is kept too
+  assert.equal(sch.save({ ...fu, title: 'Build check' }, { owner: 'u1' }).chatId, 'chat-9')
+  assert.equal(sch.save({ title: 'Daily standup', prompt: 'x', repeat: 'daily', time: '09:00', tz: ist, enabled: true, sameChat: true }).sameChat, true)
+  console.log('✓ scheduled tasks: next run by time zone (weekdays, weekly, hourly, once, DST), runs due tasks once, skips long-missed runs, respects admin switches and owners; follow-ups and same-chat runs')
 
   // research mode
   const rp = researchPrompt('Best RTOS for a Cortex-M4?', true)

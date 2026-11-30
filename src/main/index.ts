@@ -58,7 +58,7 @@ import { normalizeAppearance } from '../shared/customize'
 import { createExampleMod, listMods, openModsFolder, serveModFile } from './mods'
 import { stopComputerHelper } from './computer'
 import { attachContextMenu } from './contextMenu'
-import { createWorktree, gitStatus } from './git'
+import { createWorktree, removeAttemptWorktree, gitStatus } from './git'
 import { testMcpServer } from './mcpCheck'
 import { IMAGE_EXT, sniffImageType, thumbnail } from './images'
 import { KnowledgeService } from './knowledge'
@@ -138,6 +138,13 @@ const scheduler = new Scheduler({
   save: (list) => store.setSchedules(list),
   blocked: (s) => (s.owner && web ? web.scheduleBlocked(s.owner, s.deviceId, !!s.research) : null),
   run: async (s) => {
+    // a follow-up, or a task that carries on in the same chat: send it there while that chat is still here
+    const same = s.chatId ?? (s.sameChat ? s.lastChatId : undefined)
+    if (same && store.getSession(same)) {
+      manager.send({ sessionId: same, text: s.prompt, attachments: [], research: s.research || undefined })
+      return same
+    }
+    if (s.chatId) throw new Error('The chat for this follow-up was deleted.')
     const meta = manager.create(s.cwd, s.projectId)
     manager.updateMeta(meta.id, { title: s.title })
     // the browser version: the chat is its owner's, with their settings
@@ -468,7 +475,7 @@ function registerIpc(): void {
     manager.delete(id)
     if (!temporary) chatSync?.deleted(id)
   })
-  handle('sessions:update', (id: string, patch: Partial<Pick<SessionMeta, 'title' | 'cwd' | 'pinned' | 'projectId'>>) => manager.updateMeta(id, patch))
+  handle('sessions:update', (id: string, patch: Partial<Pick<SessionMeta, 'title' | 'cwd' | 'pinned' | 'projectId' | 'attempt'>>) => manager.updateMeta(id, patch))
 
   // ---- artifacts
   handle('artifacts:list', (sessionId: string) => store.loadArtifacts(sessionId))
@@ -989,6 +996,11 @@ function registerIpc(): void {
     const { path } = await createWorktree(meta.cwd, name)
     return manager.updateMeta(sessionId, { cwd: path })
   })
+  handle('git:removeAttempt', async (sessionId: string) => {
+    const meta = store.getSession(sessionId)
+    if (!meta?.attempt) throw new Error('Not one of several tries.')
+    await removeAttemptWorktree(meta.cwd)
+  })
   handle('files:openInEditor', (path: string) => shell.openExternal('vscode://file/' + path.replace(/\\/g, '/')))
   handle('shell:openExternal', (url: string) => {
     if (/^https?:\/\//.test(url)) return shell.openExternal(url)
@@ -1204,6 +1216,11 @@ app.whenReady().then(() => {
     },
     {
       knowledge,
+      // the browser version: a follow-up belongs to whoever the chat belongs to
+      followUps: {
+        schedule: (chatId, f) => scheduler.followUp(chatId, f, web ? { owner: web.chatOwner(chatId) } : undefined),
+        list: (chatId) => scheduler.followUps(chatId)
+      },
       titleFor: (user, reply) => (store.getSettings().autoTitles ? generateTitle(user, reply) : Promise.resolve(null)),
       // the test stand-in for Claude Code doesn't write transcripts
       transcriptExists: process.env.LOCALCLAUDE_FAKE_AGENT ? () => true : undefined

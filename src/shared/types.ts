@@ -198,6 +198,16 @@ export interface SessionMeta {
   resumeAt?: string
   /** a temporary chat: kept out of the chat list, chat search and memory, and deleted when you leave it */
   temporary?: boolean
+  /** one of several tries at the same ask, each in its own git worktree (Settings → Coding agent) */
+  attempt?: AttemptInfo
+}
+
+export interface AttemptInfo {
+  /** the same for every try of one ask */
+  group: string
+  /** 1 to `of` */
+  index: number
+  of: number
 }
 
 /** Options for a new chat. */

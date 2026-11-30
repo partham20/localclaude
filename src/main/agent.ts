@@ -29,6 +29,7 @@ import type {
   RewindPreview,
   RewindRequest,
   ChatBranch,
+  AttemptInfo,
   SendPayload,
   SessionMeta,
   Engine,
@@ -58,6 +59,9 @@ import { OpenCodeSession } from './opencode'
 import { engineLabel } from '../shared/deepseek'
 import { continueEarlier, keepEarlier } from './earlier'
 import { codexOn } from '../shared/codex'
+import { FOLLOWUP_TOOLS, createFollowupServer } from './followups'
+import type { FollowUp } from './schedules'
+import type { Schedule } from '../shared/schedules'
 export { keepEarlier, MAX_EARLIER } from './earlier'
 import { checkToolUse, ruleLabel, type GuardContext, type GuardHit } from './guard'
 
@@ -135,6 +139,8 @@ export interface SessionDeps {
   knowledge?: KnowledgeService
   /** browser version: the person a chat belongs to (null: the shared, single-user setup) */
   personal?: (sessionId: string) => PersonalContext | null
+  /** follow-ups Claude schedules in a chat (Settings → Coding agent → Follow-ups) */
+  followUps?: { schedule: (chatId: string, f: FollowUp) => Schedule; list: (chatId: string) => Schedule[] }
 }
 
 class AgentSession {
@@ -287,8 +293,14 @@ class AgentSession {
       })
     if (s.chatSearch && this.deps.chatIndex)
       mcpServers['chats'] = createChatsServer({ index: this.deps.chatIndex, store: this.store, sessionId: this.meta.id, projectId: project?.id, canSee: personal?.canSee })
+    // Claude schedules its own follow-ups in this chat: a scheduled task you can see and cancel
+    const followUps = this.deps.followUps && codexOn(s, 'followUps') && !design && !this.meta.temporary
+    if (followUps) {
+      const f = this.deps.followUps!
+      mcpServers['followups'] = createFollowupServer({ schedule: (x) => f.schedule(this.meta.id, x), list: () => f.list(this.meta.id) })
+    }
     // These only read or write Photon's own storage, so they never need a prompt.
-    const autoAllowed = [...(artifacts ? ARTIFACT_TOOLS : []), ...(s.memory ? MEMORY_TOOLS : []), ...(s.chatSearch && this.deps.chatIndex ? CHAT_TOOLS : [])]
+    const autoAllowed = [...(artifacts ? ARTIFACT_TOOLS : []), ...(s.memory ? MEMORY_TOOLS : []), ...(s.chatSearch && this.deps.chatIndex ? CHAT_TOOLS : []), ...(followUps ? FOLLOWUP_TOOLS : [])]
     const kb = this.knowledgeSetup(project)
     if (kb) {
       mcpServers['knowledge'] = kb.server
@@ -1134,6 +1146,19 @@ export interface VaultPrompt {
 /** A temporary chat nobody has written in for this long is deleted (one left open in a closed browser). */
 export const TEMPORARY_IDLE_MS = 12 * 60 * 60_000
 
+/** Several tries at one ask: at most this many. */
+export const MAX_ATTEMPTS = 4
+
+/** An attempt's info as it can be stored, or undefined when it isn't one. */
+export function cleanAttempt(v: unknown): AttemptInfo | undefined {
+  const a = v as Partial<AttemptInfo> | null | undefined
+  if (!a || typeof a.group !== 'string' || !/^[a-z0-9]{1,16}$/.test(a.group)) return undefined
+  const of = Number(a.of)
+  const index = Number(a.index)
+  if (!Number.isInteger(of) || !Number.isInteger(index) || of < 2 || of > MAX_ATTEMPTS || index < 1 || index > of) return undefined
+  return { group: a.group, index, of }
+}
+
 /** The most of a folder's AGENTS.md that goes into the system prompt. */
 export const AGENTS_MD_LIMIT = 20_000
 
@@ -1517,12 +1542,14 @@ export class SessionManager {
   refreshMcp(id: string): void {
     this.sessions.get(id)?.refreshMcp()
   }
-  updateMeta(id: string, patch: Partial<Pick<SessionMeta, 'title' | 'cwd' | 'pinned' | 'projectId'>>): SessionMeta {
+  updateMeta(id: string, patch: Partial<Pick<SessionMeta, 'title' | 'cwd' | 'pinned' | 'projectId' | 'attempt'>>): SessionMeta {
     const s = this.get(id)
     // The working folder can only change before the first message (the transcript is tied to it).
     if (patch.cwd && s.meta.sdkSessionId) delete patch.cwd
     // a temporary chat stays out of projects
     if (s.meta.temporary) delete patch.projectId
+    // a try's place among several tries at one ask
+    if ('attempt' in patch) patch.attempt = cleanAttempt(patch.attempt)
     s.meta = { ...s.meta, ...patch, ...(patch.title ? { titleSource: 'user' as const } : {}) }
     this.store.upsertSession(s.meta)
     // Moving a chat in or out of a project changes its instructions: restart Claude Code when idle.

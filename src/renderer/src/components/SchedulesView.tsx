@@ -2,7 +2,8 @@
 // and you get the usual "Claude finished" notification when it's done.
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { DAY_NAMES, REPEATS, describeSchedule, nextRun, scheduleProblem, validZone, type Schedule, type ScheduleInput } from '../../../shared/schedules'
-import type { Project } from '../../../shared/types'
+import type { AppSettings, Project } from '../../../shared/types'
+import { codexOn } from '../../../shared/codex'
 import { api } from '../api'
 import { useFeatures } from '../web/useFeatures'
 import { Icon } from './Icon'
@@ -26,7 +27,7 @@ function when(t: number): string {
   return sameDay ? `today at ${time}` : `${d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })} at ${time}`
 }
 
-export function SchedulesView(props: { headerLeft: ReactNode; projects: Project[]; onOpenChat: (id: string) => void }) {
+export function SchedulesView(props: { headerLeft: ReactNode; projects: Project[]; settings?: AppSettings; onOpenChat: (id: string) => void }) {
   const can = useFeatures()
   const [items, setItems] = useState<Schedule[] | null>(null)
   const [editing, setEditing] = useState<ScheduleInput | null>(null)
@@ -63,7 +64,7 @@ export function SchedulesView(props: { headerLeft: ReactNode; projects: Project[
       (e: Error) => setError(e.message)
     )
   const edit = (s: Schedule): void =>
-    setEditing({ id: s.id, title: s.title, prompt: s.prompt, repeat: s.repeat, time: s.time, tz: s.tz, enabled: s.enabled, days: s.days ?? [1], date: s.date ?? today(), cwd: s.cwd, projectId: s.projectId, research: s.research })
+    setEditing({ id: s.id, title: s.title, prompt: s.prompt, repeat: s.repeat, time: s.time, tz: s.tz, enabled: s.enabled, days: s.days ?? [1], date: s.date ?? today(), cwd: s.cwd, projectId: s.projectId, research: s.research, sameChat: s.sameChat })
 
   const projectName = (id?: string): string | undefined => props.projects.find((p) => p.id === id)?.name
   const e = editing
@@ -193,6 +194,15 @@ export function SchedulesView(props: { headerLeft: ReactNode; projects: Project[
                   </span>
                 </label>
               )}
+              {(codexOn(props.settings, 'followUps', can) || e.sameChat) && (
+                <label className="toggle">
+                  <input type="checkbox" checked={!!e.sameChat} onChange={(x) => set({ sameChat: x.target.checked })} />
+                  <span>
+                    <b>Carry on in the same chat</b>
+                    <span className="muted small">Each run continues the chat the last run used, so Claude remembers the earlier runs. Off: a new chat each time.</span>
+                  </span>
+                </label>
+              )}
               <label className="toggle">
                 <input type="checkbox" checked={e.enabled} onChange={(x) => set({ enabled: x.target.checked })} />
                 <span>
@@ -225,6 +235,7 @@ export function SchedulesView(props: { headerLeft: ReactNode; projects: Project[
                     <Icon name="clock" size={15} />
                     <b>{s.title}</b>
                     {s.research && <span className="msg-tag">Research</span>}
+                    {s.chatId ? <span className="msg-tag">Follow-up</span> : s.sameChat && <span className="msg-tag">Same chat</span>}
                     {!s.enabled && <span className="muted small">off</span>}
                   </div>
                   <div className="muted small">

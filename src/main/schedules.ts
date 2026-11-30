@@ -1,17 +1,29 @@
 // Runs scheduled tasks: every half minute, any task that's due starts a new chat with its prompt.
 import { randomUUID } from 'node:crypto'
-import { nextRun, scheduleProblem, validZone, type Schedule, type ScheduleInput } from '../shared/schedules'
+import { nextRun, scheduleProblem, validZone, zoned, type Schedule, type ScheduleInput } from '../shared/schedules'
 import { log } from './log'
 
 /** A run missed by more than this (Photon wasn't running) is skipped rather than run late. */
 export const MISSED_GRACE_MS = 12 * 60 * 60_000
 /** How many scheduled tasks one person (or the desktop app) may have. */
 export const MAX_SCHEDULES = 50
+/** How many follow-ups one chat may have waiting. */
+export const MAX_FOLLOWUPS = 5
+/** The furthest ahead Claude may schedule a follow-up. */
+export const MAX_FOLLOWUP_MS = 30 * 24 * 60 * 60_000
+
+/** A follow-up Claude schedules for itself in a chat. */
+export interface FollowUp {
+  prompt: string
+  /** when it runs (ms since 1970) */
+  at: number
+  title?: string
+}
 
 export interface SchedulerDeps {
   load: () => Schedule[]
   save: (list: Schedule[]) => void
-  /** start the run: a new chat with the prompt sent. Returns the chat's id. */
+  /** start the run: the prompt sent in a new chat (or the task's own chat). Returns the chat's id. */
   run: (s: Schedule) => Promise<string> | string
   /** why this task may not run now (browser version: its owner lost access), or null */
   blocked?: (s: Schedule) => string | null
@@ -69,6 +81,8 @@ export class Scheduler {
       cwd: input.cwd?.trim() || undefined,
       projectId: input.projectId || undefined,
       research: input.research || undefined,
+      sameChat: input.sameChat || undefined,
+      chatId: old?.chatId,
       owner: old?.owner ?? who?.owner,
       deviceId: who?.deviceId ?? old?.deviceId,
       createdAt: old?.createdAt ?? now,
@@ -84,6 +98,37 @@ export class Scheduler {
     this.d.save(list)
     this.d.onChange?.(s)
     return s
+  }
+
+  /** A one-time task that carries on in chat `chatId` at `f.at` (Claude's schedule_followup tool). */
+  followUp(chatId: string, f: FollowUp, who?: { owner: string; deviceId?: string }): Schedule {
+    const now = this.now()
+    if (!Number.isFinite(f.at) || f.at < now + 30_000) throw new Error('Pick a time at least a minute from now.')
+    if (f.at > now + MAX_FOLLOWUP_MS) throw new Error('Pick a time within the next 30 days.')
+    const waiting = this.load().filter((s) => s.chatId === chatId && s.enabled)
+    if (waiting.length >= MAX_FOLLOWUPS) throw new Error(`This chat already has ${MAX_FOLLOWUPS} follow-ups waiting.`)
+    const tz = validZone(undefined)
+    // round up to the next whole minute, so it never runs early
+    const z = zoned(Math.ceil(f.at / 60_000) * 60_000, tz)
+    const pad = (n: number): string => String(n).padStart(2, '0')
+    const s = this.save(
+      {
+        title: (f.title?.trim() || 'Follow-up').slice(0, 100),
+        prompt: f.prompt,
+        repeat: 'once',
+        date: `${z.y}-${pad(z.mo)}-${pad(z.d)}`,
+        time: `${pad(z.h)}:${pad(z.mi)}`,
+        tz,
+        enabled: true
+      },
+      who
+    )
+    return this.update(s.id, { chatId }) ?? s
+  }
+
+  /** Follow-ups waiting in a chat. */
+  followUps(chatId: string): Schedule[] {
+    return this.load().filter((s) => s.chatId === chatId && s.enabled)
   }
 
   remove(id: string, owner?: string): void {
