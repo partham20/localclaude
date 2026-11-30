@@ -1,6 +1,11 @@
 A personal desktop app for Claude on Windows and Linux, powered by Claude Code and your own Claude Pro or Max subscription. See the [README](https://github.com/partham20/localclaude#readme) for everything it does.
 
-## What's new in 1.20.0
+## What's new in 1.20.1
+
+- **The Claude app's look, on your phone and your desktop.** Round top-bar buttons with the chat's name on a pill, a **Code** row with **Copy** above every code block, inline code in a bordered chip, a round reply box, and roomier sidebar rows. On a phone the top bar floats over the chat and messages scroll under it. Your reply font, theme colour and chat width settings stay as you set them.
+- **Two phone fixes.** The Copy button no longer covers the first line of code, and the top buttons on the empty home page sit at the top of the screen again.
+
+## In 1.20.0
 
 - **Gemini CLI and Codex as harnesses.** Any chat can now also run on Google's Gemini CLI (with a Gemini API key or Vertex AI) or on OpenAI's Codex (sign in with ChatGPT, or an OpenAI API key), switched from the model menu with the conversation carried over. Install each from **Settings → Gemini CLI** or **Settings → Codex**.
 - **Tested engine versions, with an update check.** Photon installs Gemini CLI and Codex at the versions it was tested with and never updates them by itself. When a newer version is out it tells you in Settings and once at startup, with one click to update and one to go back.
