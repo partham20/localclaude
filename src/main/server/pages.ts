@@ -259,6 +259,7 @@ export function accountPage(o: {
   activity?: AuditRow[]
   passkeys?: PasskeyRow[]
   backup?: { left: number; madeAt?: number; fresh?: string[] }
+  sync?: SyncSection
   notice?: string
   error?: string
   now?: number
@@ -276,6 +277,7 @@ ${u.role === 'admin' ? '<p><a href="/admin">Accounts and invite links</a></p>' :
 ${myDevices(o.devices, now)}
 ${o.passkeys ? myPasskeys(o.passkeys, now) : ''}
 ${o.backup ? myBackupCodes(o.backup, now) : ''}
+${o.sync ? mySyncKeys(o.sync, now) : ''}
 ${o.usage ? myUsage(o.usage) : ''}
 ${
   o.activity
@@ -329,6 +331,41 @@ ${fresh}${state}
 <label for="bc-code">Authenticator code</label>
 <input id="bc-code" class="code" name="code" type="text" inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7" autocomplete="one-time-code" required>
 <button type="submit" class="secondary">${b.left ? 'Make new backup codes' : 'Make backup codes'}</button>
+</form>`
+}
+
+// ---------------------------------------------------------------- desktop app sync
+export interface SyncSection {
+  keys: { id: string; name: string; createdAt: number; lastUsedAt?: number }[]
+  /** a key just made: shown this once */
+  fresh?: { key: string; name: string }
+  /** this server's address, to paste in the desktop app */
+  address?: string
+}
+
+function mySyncKeys(o: SyncSection, now: number): string {
+  const fresh = o.fresh
+    ? `<div class="ok" id="sync-key"><b>Sync key for ${esc(o.fresh.name)}.</b> In the desktop app, open Settings → Sync and paste it with this server's address${o.address ? ` (<code>${esc(o.address)}</code>)` : ''}. It won’t be shown again.
+<p><code class="secret">${esc(o.fresh.key)}</code></p></div>`
+    : ''
+  const list = o.keys.length
+    ? `<table class="passkeys">${o.keys
+        .map(
+          (k) => `<tr><td><b>${esc(k.name)}</b><br><small class="muted">Made ${relative(k.createdAt, now)} · ${k.lastUsedAt ? 'last synced ' + relative(k.lastUsedAt, now) : 'not used yet'}</small></td>
+<td><form method="post" action="/account/sync-key">${hidden('id', k.id)}${hidden('action', 'revoke')}<button type="submit" class="btn-danger btn-sm">Revoke</button></form></td></tr>`
+        )
+        .join('')}</table>`
+    : ''
+  return `<h2 id="sync">Desktop app sync</h2>
+<p>Keep your chats the same in the desktop app and here. Make a key, then paste it in the desktop app's Settings → Sync. It can only reach your own chats, and only for syncing them.</p>
+${fresh}${list}
+<form method="post" action="/account/sync-key" class="narrow" autocomplete="off">
+${hidden('action', 'create')}
+<label for="sk-name">Name</label>
+<input id="sk-name" name="name" type="text" class="plain" maxlength="60" placeholder="For example: Work laptop">
+<label for="sk-code">Authenticator code</label>
+<input id="sk-code" class="code" name="code" type="text" inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7" autocomplete="one-time-code" required>
+<button type="submit" class="secondary">Make a sync key</button>
 </form>`
 }
 

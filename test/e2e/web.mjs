@@ -823,6 +823,60 @@ try {
     await page.waitForSelector('td:has-text("Signed in with a backup code")')
   })
 
+  await step('desktop app sync: a key made with the code reaches only its owner’s chats, and changes name what they were made on', async () => {
+    const sy = await signUp(await invite('member'), 'sy')
+    await sy.p.goto(BASE + '/account')
+    await sy.p.fill('#sk-name', 'Test laptop')
+    await sy.p.fill('#sk-code', totp(sy.secret, 1))
+    await sy.p.click('form[action="/account/sync-key"] button')
+    await sy.p.waitForSelector('#sync-key code.secret')
+    const key = (await sy.p.textContent('#sync-key code.secret')).trim()
+    if (!/^lcs_/.test(key)) throw new Error('key: ' + key)
+    const call = (method, path, body, k = key) =>
+      fetch(BASE + path, { method, headers: { authorization: 'Bearer ' + k, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) })
+    if ((await call('GET', '/sync/v1/heads', undefined, 'lcs_' + 'x'.repeat(43))).status !== 401) throw new Error('a wrong key got in')
+    const hello = await (await call('GET', '/sync/v1/hello')).json()
+    if (hello.user !== 'sy') throw new Error('hello: ' + JSON.stringify(hello))
+    const id = '0a1b2c3d-sync-test-chat'
+    const now = Date.now()
+    const chat = {
+      meta: { id, title: 'From the laptop', cwd: '/etc', additionalDirs: ['/root'], permissionMode: 'bypassPermissions', createdAt: now, updatedAt: now, model: 'default' },
+      history: [{ id: 'u1', role: 'user', parts: [{ kind: 'text', text: 'hello from the desktop' }] }, { id: 'a1', role: 'assistant', parts: [{ kind: 'text', text: 'hi there' }] }],
+      artifacts: [],
+      images: {}
+    }
+    const put = await call('PUT', '/sync/v1/chats/' + id, { chat })
+    if (put.status !== 200) throw new Error('put: ' + put.status + ' ' + (await put.text()))
+    const head = (await put.json()).head
+    // it shows in their own list, never with the folder or mode the desktop sent
+    await sy.p.goto(BASE + '/')
+    await sy.p.waitForSelector('.sidebar >> text=From the laptop', { timeout: 20000 })
+    const metas = await sy.p.evaluate(async () => (await (await fetch('/api/invoke', { method: 'POST', headers: { 'x-localclaude': '1' }, body: '{"ch":"sessions:list","args":[]}' })).json()).value)
+    const m = metas.find((x) => x.id === id)
+    if (!m || m.cwd === '/etc' || m.permissionMode === 'bypassPermissions' || (m.additionalDirs ?? []).length) throw new Error('meta: ' + JSON.stringify(m))
+    const heads = await (await call('GET', '/sync/v1/heads')).json()
+    if (heads.heads.length !== 1 || heads.heads[0].fp !== head.fp) throw new Error('heads: ' + JSON.stringify(heads))
+    // a change made on an older version waits; one made on this version goes in
+    chat.meta.title = 'Renamed on the laptop'
+    if ((await call('PUT', '/sync/v1/chats/' + id, { chat, base: 'old' })).status !== 409) throw new Error('an old base went in')
+    if ((await call('PUT', '/sync/v1/chats/' + id, { chat, base: head.fp })).status !== 200) throw new Error('the right base was refused')
+    await sy.p.waitForSelector('.sidebar >> text=Renamed on the laptop')
+    const got = await (await call('GET', '/sync/v1/chats/' + id)).json()
+    if (got.chat.history.length !== 2 || got.chat.meta.title !== 'Renamed on the laptop') throw new Error('get: ' + JSON.stringify(got.chat.meta))
+    // someone else's chats are out of reach
+    if ((await call('GET', '/sync/v1/chats/' + adminChat)).status !== 403) throw new Error("reached someone else's chat")
+    // deleted here: the desktop hears it at its next sync
+    await sy.p.evaluate(async (cid) => fetch('/api/invoke', { method: 'POST', headers: { 'x-localclaude': '1' }, body: JSON.stringify({ ch: 'sessions:delete', args: [cid] }) }), id)
+    const after = await (await call('GET', '/sync/v1/heads')).json()
+    if (after.heads.length || !after.deleted.some((t) => t.id === id)) throw new Error('after delete: ' + JSON.stringify(after))
+    // revoked: the key stops working
+    await sy.p.goto(BASE + '/account')
+    await sy.p.click('form[action="/account/sync-key"] button:has-text("Revoke")')
+    await sy.p.waitForSelector('text=/can no longer sync/')
+    if ((await call('GET', '/sync/v1/heads')).status !== 401) throw new Error('a revoked key still works')
+    await sy.c.close()
+  })
+
   await step('the account page lists this session; sign out works', async () => {
     await page.goto(BASE + '/account')
     await page.waitForSelector('td:has-text("(this one)")')

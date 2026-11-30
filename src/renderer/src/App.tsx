@@ -310,6 +310,19 @@ export default function App() {
           })
           setLastArtifact({ sessionId: e.sessionId, id: e.artifact.id, at: Date.now() })
           return
+        case 'synced':
+          // a chat changed or was deleted on your other side (chat sync)
+          if (e.removed) {
+            loaded.current.delete(e.sessionId)
+            setSessions((list) => {
+              const next = list.filter((x) => x.id !== e.sessionId)
+              setActiveId((cur) => (cur === e.sessionId ? (next[0]?.id ?? null) : cur))
+              return next
+            })
+            setHistories(({ [e.sessionId]: _gone, ...rest }) => rest)
+            setPermissions((p) => p.filter((x) => x.sessionId !== e.sessionId))
+          } else setArtifacts((all) => (all[e.sessionId] ? { ...all, [e.sessionId]: e.artifacts } : all))
+          return
         case 'project':
           setProjects((list) => list.map((p) => (p.id === e.project.id ? e.project : p)))
           return

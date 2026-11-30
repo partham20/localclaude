@@ -33,6 +33,7 @@ Everything runs and is stored **on this machine only**. Chats, settings and MCP 
 | Memory | Claude remembers useful facts across chats, per project or globally, and you can view, edit or delete them (project page, Settings → Memory & data). Encrypted like everything else |
 | Pinning & sidebar | Drag the sidebar's edge to resize it. Chats are grouped by folder and project like Claude Code (with "+" to start a chat there), or by date; groups collapse. Pin chats and projects; chats with artifacts show a file icon. Select several chats (Ctrl/Shift+click) to pin, move, export or delete them, or drag chats onto a project |
 | Export & import | Export a chat as Markdown, or selected chats / a project / everything as a ZIP of Markdown chats, images, artifacts, knowledge files, instructions, memory and a context summary. Import an export back, here or on another computer (Ctrl+Shift+E to export) |
+| Sync with your server | The desktop app and your own Photon server (the browser version) keep the same chats: they copy both ways every few minutes and shortly after each reply, deletes follow, and a chat changed on both sides keeps both versions. See [Sync the desktop app with your server](#sync-the-desktop-app-with-your-server) |
 | Backups | Password-protected backups of everything, by hand or automatically every day or week to a folder you choose (keeping the latest few). They open on any computer with your password |
 | Computer use | Optional: Claude sees your screen and uses the mouse and keyboard, like computer use in the Claude app (see below) |
 | Remote Control | Keep working from your phone: the phone button in the top bar (or typing `/remote-control`) starts Claude Code's Remote Control for the chat's folder. Use it from the Code tab of the Claude mobile app or claude.ai/code; Photon shows the link and a QR code, and asks Claude Code's questions (turning it on, trusting the folder) in the app |
@@ -158,6 +159,23 @@ ports are opened. Setup takes about ten minutes: see **[docs/self-hosting.md](do
 cp .env.example .env   # add LOCALCLAUDE_SECRET and your tunnel token
 docker compose up -d --build
 ```
+
+### Sync the desktop app with your server
+
+The desktop app can keep the same chats as your server, so a chat you start at your desk carries on in the
+browser and the other way round.
+
+1. In the browser, open your **Account** page (`/account` on your server) → **Desktop app sync**, name the key (for example
+   *Work laptop*), type your authenticator code and **Make a sync key**. It's shown once.
+2. In the desktop app, open **Settings → Sync**, paste your server's address and the key, and **Connect and sync**.
+
+Only your own chats sync (not ones shared with you, not temporary ones), with their messages, artifacts and images.
+Each side keeps them encrypted as before; they travel between the two over HTTPS with the key, which only reaches
+your chats and only for syncing. A chat's folder, extra folders and permission mode stay as each side has them: a
+chat from the desktop runs in the server's default folder there, and asks before Claude acts unless your own default
+mode says otherwise. When a chat's messages came from the other side, Claude gets the earlier messages as context
+with your next one (as with imported chats); rewind starts again from there. Revoke a key on the Account page and
+**Disconnect** in Settings → Sync to stop.
 
 ## Build an installer
 
@@ -321,6 +339,8 @@ src/main/git.ts         branch, changes and worktrees
 src/main/mcpCheck.ts    testing MCP servers from Settings
 src/main/fakeAgent.ts   the scripted Claude used by the end-to-end tests (test/e2e/fake-dsh.mjs is the scripted dsh)
 src/main/server/        server mode: HTTP + server-sent events, sign-in with 2FA, desktop stand-ins
+src/main/chatSync.ts    chat sync: a chat as it travels, writing one from the other side, one sync pass (rules in src/shared/sync.ts)
+src/main/syncController.ts  the desktop's side of sync: the server over HTTPS, when to sync, Settings → Sync
 src/preload/            safe bridge (contextIsolation + sandbox)
 src/shared/api.ts       the renderer's API, over IPC (desktop) or HTTP (browser version)
 src/renderer/src/web/   the browser version's client: calls, events, folder/file pickers
