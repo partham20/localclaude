@@ -260,6 +260,7 @@ export function accountPage(o: {
   passkeys?: PasskeyRow[]
   backup?: { left: number; madeAt?: number; fresh?: string[] }
   sync?: SyncSection
+  apps?: SyncSection
   notice?: string
   error?: string
   now?: number
@@ -278,6 +279,7 @@ ${myDevices(o.devices, now)}
 ${o.passkeys ? myPasskeys(o.passkeys, now) : ''}
 ${o.backup ? myBackupCodes(o.backup, now) : ''}
 ${o.sync ? mySyncKeys(o.sync, now) : ''}
+${o.apps ? myAppKeys(o.apps, now) : ''}
 ${o.usage ? myUsage(o.usage) : ''}
 ${
   o.activity
@@ -366,6 +368,33 @@ ${hidden('action', 'create')}
 <label for="sk-code">Authenticator code</label>
 <input id="sk-code" class="code" name="code" type="text" inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7" autocomplete="one-time-code" required>
 <button type="submit" class="secondary">Make a sync key</button>
+</form>`
+}
+
+// ---------------------------------------------------------------- the VS Code extension and the command line
+function myAppKeys(o: SyncSection, now: number): string {
+  const fresh = o.fresh
+    ? `<div class="ok" id="app-key"><b>App key for ${esc(o.fresh.name)}.</b> Paste it with this server's address${o.address ? ` (<code>${esc(o.address)}</code>)` : ''} when Photon for VS Code (<i>Photon: Sign in</i>) or the command line (<code>photon login</code>) asks. It won’t be shown again.
+<p><code class="secret">${esc(o.fresh.key)}</code></p></div>`
+    : ''
+  const list = o.keys.length
+    ? `<table class="passkeys">${o.keys
+        .map(
+          (k) => `<tr><td><b>${esc(k.name)}</b><br><small class="muted">Made ${relative(k.createdAt, now)} · ${k.lastUsedAt ? 'last used ' + relative(k.lastUsedAt, now) : 'not used yet'}</small></td>
+<td><form method="post" action="/account/app-key">${hidden('id', k.id)}${hidden('action', 'revoke')}<button type="submit" class="btn-danger btn-sm">Revoke</button></form></td></tr>`
+        )
+        .join('')}</table>`
+    : ''
+  return `<h2 id="apps">Apps: VS Code and the command line</h2>
+<p>Use Photon from VS Code or a terminal. Make a key for each place you use it. An app key works like you signed in here: your chats, with the same limits, so keep it secret and revoke any you don't use.</p>
+${fresh}${list}
+<form method="post" action="/account/app-key" class="narrow" autocomplete="off">
+${hidden('action', 'create')}
+<label for="ak-name">Name</label>
+<input id="ak-name" name="name" type="text" class="plain" maxlength="60" placeholder="For example: VS Code on my laptop">
+<label for="ak-code">Authenticator code</label>
+<input id="ak-code" class="code" name="code" type="text" inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7" autocomplete="one-time-code" required>
+<button type="submit" class="secondary">Make an app key</button>
 </form>`
 }
 

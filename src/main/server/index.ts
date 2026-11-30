@@ -167,6 +167,8 @@ export class WebServer {
   readonly backups: ServerBackups
   /** keys the desktop app syncs chats with */
   readonly syncKeys: SyncKeys
+  /** keys for the VS Code extension and the command line (Account → Apps) */
+  readonly appKeys: SyncKeys
   /** chats deleted here, so synced desktops delete them too */
   readonly syncDeleted: SyncTombstones
   /** notifications on people's phones and computers (Web Push) */
@@ -210,6 +212,7 @@ export class WebServer {
     this.workspaces = new Workspaces(join(o.dataDir, 'web', 'shares.json'))
     this.features = new FeaturePolicy(join(o.dataDir, 'web', 'features.json'))
     this.syncKeys = new SyncKeys(join(o.dataDir, 'web', 'sync-keys.json'))
+    this.appKeys = new SyncKeys(join(o.dataDir, 'web', 'app-keys.json'), 'lca_', 'app')
     this.syncDeleted = new SyncTombstones(join(o.dataDir, 'web', 'sync-deleted.json'))
     this.backups = new ServerBackups(join(o.dataDir, 'web'), join(o.dataDir, 'backups', 'server'))
     this.push = new PushStore(join(o.dataDir, 'web', 'push.json'), () => {
@@ -349,10 +352,12 @@ export class WebServer {
     a: string,
     o: { req?: IncomingMessage; user?: { id: string; username: string }; byName?: string; deviceId?: string; target?: AuditTarget; detail?: string; dedupe?: string } = {}
   ): void {
-    const d = o.deviceId ? this.auth.getDevice(o.deviceId) : undefined
+    const d = o.deviceId && !o.deviceId.startsWith('key:') ? this.auth.getDevice(o.deviceId) : undefined
+    // a call from the VS Code extension or the command line names its app key
+    const app = o.deviceId?.startsWith('key:') ? this.appKeys.byId(o.deviceId.slice(4)) : undefined
     try {
       this.auditLog.add(
-        { t: Date.now(), a, by: o.user?.id, byName: o.user?.username ?? o.byName, target: o.target, ip: o.req ? this.ip(o.req) : undefined, deviceId: o.deviceId, device: d ? this.auth.deviceName(d) : undefined, detail: o.detail },
+        { t: Date.now(), a, by: o.user?.id, byName: o.user?.username ?? o.byName, target: o.target, ip: o.req ? this.ip(o.req) : undefined, deviceId: o.deviceId, device: d ? this.auth.deviceName(d) : app ? `${app.name} (app key)` : undefined, detail: o.detail },
         o.dedupe
       )
     } catch (e) {
@@ -995,6 +1000,8 @@ export class WebServer {
 
     // ---- chat sync with the desktop app (a sync key, not a session cookie)
     if (path.startsWith('/sync/')) return this.syncRoute(req, res, path, method, url)
+    // ---- the VS Code extension and the command line (an app key, not a session cookie)
+    if (path.startsWith('/client/v1/')) return this.clientRoute(req, res, path, method)
 
     const cookies = parseCookies(req.headers.cookie)
     const token = cookies[COOKIE]
@@ -1130,6 +1137,35 @@ export class WebServer {
       res.setHeader('Cache-Control', 'no-store')
       return html(res, 200, this.accountHtml(user, deviceId, undefined, undefined, undefined, { key: made.key, name: made.row.name }))
     }
+    if (path === '/account/app-key' && method === 'POST') {
+      if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
+      const f = await readForm(req)
+      if (f.action === 'revoke') {
+        const row = this.appKeys.revoke(user.id, f.id ?? '')
+        if (!row) return html(res, 404, this.accountHtml(user, deviceId, undefined, 'That app key no longer exists.'))
+        this.dropKeyClients(user.id, row.id)
+        this.record('app.key.revoked', { req, user, deviceId, detail: row.name })
+        return html(res, 200, this.accountHtml(user, deviceId, `${row.name} is signed out.`))
+      }
+      if (user.role === 'guest') return html(res, 403, this.accountHtml(user, deviceId, undefined, 'Guest accounts can’t use apps.'))
+      const ip = this.ip(req)
+      const wait = this.auth.lockedFor(ip)
+      if (wait) return html(res, 429, this.accountHtml(user, deviceId, undefined, `Too many tries. Wait ${Math.ceil(wait / 60)} minutes.`))
+      if (!this.auth.verifyCode(user.id, (f.code ?? '').replace(/\s/g, ''))) {
+        this.auth.recordFailure(ip)
+        this.record('password.wrong', { req, user, deviceId, detail: 'making an app key' })
+        return html(res, 400, this.accountHtml(user, deviceId, undefined, 'That authenticator code isn’t right. Try the current one.'))
+      }
+      let made: { key: string; row: { name: string } }
+      try {
+        made = this.appKeys.create(user.id, f.name ?? '')
+      } catch (e) {
+        return html(res, 400, this.accountHtml(user, deviceId, undefined, (e as Error).message))
+      }
+      this.record('app.key.created', { req, user, deviceId, detail: made.row.name })
+      res.setHeader('Cache-Control', 'no-store')
+      return html(res, 200, this.accountHtml(user, deviceId, undefined, undefined, undefined, undefined, { key: made.key, name: made.row.name }))
+    }
     if (path === '/account/device' && method === 'POST') {
       if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
       const f = await readForm(req)
@@ -1210,14 +1246,22 @@ export class WebServer {
     return this.static(req, res, path)
   }
 
-  private accountHtml(user: WebUser, currentDevice: string, notice?: string, error?: string, freshBackupCodes?: string[], freshSyncKey?: { key: string; name: string }): string {
+  private accountHtml(
+    user: WebUser,
+    currentDevice: string,
+    notice?: string,
+    error?: string,
+    freshBackupCodes?: string[],
+    freshSyncKey?: { key: string; name: string },
+    freshAppKey?: { key: string; name: string }
+  ): string {
     const now = Date.now()
     const usage = {
       today: this.usage.totals(this.usage.since(dayStart(now), user.id)),
       month: this.usage.totals(this.usage.since(monthStart(now), user.id)),
       bars: this.usage.progress(user.id, user.role, now)
     }
-    return accountPage({ user, devices: this.deviceRows(user.id, currentDevice), usage, activity: this.auditRows(this.auditLog.forUser(user.id)), passkeys: this.auth.listPasskeys(user.id), backup: { ...this.auth.backupCodesLeft(user.id), fresh: freshBackupCodes }, sync: this.o.sync && user.role !== 'guest' ? { keys: this.syncKeys.list(user.id), fresh: freshSyncKey, address: this.o.publicUrl || this.lastOrigin } : undefined, notice, error })
+    return accountPage({ user, devices: this.deviceRows(user.id, currentDevice), usage, activity: this.auditRows(this.auditLog.forUser(user.id)), passkeys: this.auth.listPasskeys(user.id), backup: { ...this.auth.backupCodesLeft(user.id), fresh: freshBackupCodes }, sync: this.o.sync && user.role !== 'guest' ? { keys: this.syncKeys.list(user.id), fresh: freshSyncKey, address: this.o.publicUrl || this.lastOrigin } : undefined, apps: user.role !== 'guest' ? { keys: this.appKeys.list(user.id), fresh: freshAppKey, address: this.o.publicUrl || this.lastOrigin } : undefined, notice, error })
   }
 
   private auditRows(entries: AuditEntry[]): AuditRow[] {
@@ -1713,6 +1757,8 @@ export class WebServer {
             this.push.forgetUser(target.id)
             this.features.forgetUser(target.id)
             this.syncKeys.forgetUser(target.id)
+            this.appKeys.forgetUser(target.id)
+            this.dropKeyClients(target.id)
             this.syncDeleted.forgetUser(target.id)
             void this.o.handlers.get('terminal:closeFor')?.(target.id)
           }
@@ -2081,6 +2127,54 @@ export class WebServer {
       // a pick this tab was answering won't be answered now
       for (const [pid, p] of this.picks) if (p.clientId === id) this.finishPick(pid, null)
     })
+  }
+
+  /**
+   * The VS Code extension and the command line. They sign in with an app key (Account → Apps) and then
+   * use the account as the browser does: the same calls, checks, features and limits, and the same
+   * events, as their own "device" (named by the key in the audit log). A guest can't have one.
+   */
+  private async clientRoute(req: IncomingMessage, res: ServerResponse, path: string, method: string): Promise<void> {
+    const given = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1] ?? ''
+    const key = given ? this.appKeys.find(given) : undefined
+    const user = key ? this.auth.getUser(key.userId) : undefined
+    if (!key || !user) {
+      const wait = this.limits.signIn.hit(this.ip(req))
+      this.record('app.refused', { req, detail: given ? 'a wrong or revoked app key' : 'no app key', dedupe: `app|${this.ip(req)}` })
+      if (wait) res.setHeader('Retry-After', String(wait))
+      return json(res, wait ? 429 : 401, { ok: false, error: 'This app key is wrong or was revoked. Make a new one on your Photon’s Account page.' })
+    }
+    if (user.disabled || (user.expiresAt && user.expiresAt < Date.now()) || user.role === 'guest') {
+      this.record('app.refused', { req, user, detail: 'account turned off, expired or a guest', dedupe: `app|${user.id}` })
+      return json(res, 403, { ok: false, error: 'This account can’t use apps.' })
+    }
+    const deviceId = `key:${key.id}`
+    if (path === '/client/v1/hello' && method === 'GET') {
+      this.lastOrigin = this.origin(req)
+      return json(res, 200, { ok: true, user: publicUser(user), version: this.o.version, features: this.accessFor(user, deviceId) })
+    }
+    if (path === '/client/v1/events' && method === 'GET') return this.events(req, res, user, deviceId, deviceId)
+    if (path === '/client/v1/invoke' && method === 'POST') {
+      const typing = req.headers['x-localclaude-call'] === 'terminal:write'
+      const wait = (typing ? this.limits.typing : this.limits.api).hit(user.id)
+      if (wait) {
+        this.record('rate.limited', { req, user, deviceId, detail: 'API calls', dedupe: `rate|client|${user.id}` })
+        res.setHeader('Retry-After', String(wait))
+        return json(res, 200, { ok: false, error: `Too many requests. Wait ${wait} seconds.` })
+      }
+      return this.invoke(req, res, user, deviceId)
+    }
+    return json(res, 404, { ok: false, error: 'Not found' })
+  }
+
+  /** An app key was revoked (or its account removed): its open event streams end now. */
+  private dropKeyClients(userId: string, keyId?: string): void {
+    for (const [id, c] of this.clients) {
+      if (c.userId !== userId || !c.deviceId?.startsWith('key:')) continue
+      if (keyId && c.deviceId !== `key:${keyId}`) continue
+      c.res.end()
+      this.clients.delete(id)
+    }
   }
 
   /**
