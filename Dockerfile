@@ -1,4 +1,4 @@
-# LocalClaude in server mode: the app without a window, served to a browser (see docs/self-hosting.md).
+# Photon in server mode: the app without a window, served to a browser (see docs/self-hosting.md).
 # It runs the same main process as the desktop app, under Electron with no display.
 
 # ---- build: compile the app

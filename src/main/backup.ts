@@ -1,5 +1,5 @@
 // Password-protected backups of everything: chats with their images, projects, memory and artifacts.
-// LocalClaude's own data only opens on this machine; a backup opens on any computer with your password.
+// Photon's own data only opens on this machine; a backup opens on any computer with your password.
 //
 // A .lcbackup file is "LCBK1\n" + salt + iv + GCM tag + AES-256-GCM(ZIP), with the key derived from
 // your password by scrypt. The ZIP holds the same localclaude-backup.json and images/ an export has,
@@ -36,7 +36,7 @@ export async function encryptBackup(data: Buffer, password: string): Promise<Buf
 }
 
 export async function decryptBackup(buf: Buffer, password: string): Promise<Buffer> {
-  if (!isEncryptedBackup(buf)) throw new Error('This is not a LocalClaude backup.')
+  if (!isEncryptedBackup(buf)) throw new Error('This is not a Photon backup.')
   let o = MAGIC.length
   const salt = buf.subarray(o, (o += 16))
   const iv = buf.subarray(o, (o += 12))
@@ -72,11 +72,11 @@ export async function createBackup(store: Store, password: string): Promise<Buff
 
 // ---------------------------------------------------------------- automatic backups
 const pad = (n: number): string => String(n).padStart(2, '0')
-/** "LocalClaude backup 2026-10-06 2130.lcbackup": sorts by date, and only these files get cleaned up. */
+/** "Photon backup 2026-10-06 2130.lcbackup": sorts by date, and only these files (and the older "LocalClaude backup …" ones) get cleaned up. */
 export function backupFileName(d = new Date()): string {
-  return `LocalClaude backup ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}${pad(d.getMinutes())}.${BACKUP_EXT}`
+  return `Photon backup ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}${pad(d.getMinutes())}.${BACKUP_EXT}`
 }
-const AUTO_NAME = /^LocalClaude backup (\d{4}-\d\d-\d\d \d{4})(?: \((\d+)\))?\.lcbackup$/
+const AUTO_NAME = /^(?:Photon|LocalClaude) backup (\d{4}-\d\d-\d\d \d{4})(?: \((\d+)\))?\.lcbackup$/
 /** date, then the (2), (3)… of backups made in the same minute */
 const autoKey = (f: string): string => {
   const m = AUTO_NAME.exec(f)!

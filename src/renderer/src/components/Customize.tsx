@@ -1,4 +1,4 @@
-// Settings → Appearance, Keyboard and Mods: change how LocalClaude looks and works.
+// Settings → Appearance, Keyboard and Mods: change how Photon looks and works.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ACCENT_SWATCHES,
@@ -398,7 +398,7 @@ export function AppearancePanel({ settings, onChange }: { settings: AppSettings;
             className="btn"
             onClick={async () => {
               await navigator.clipboard.writeText(JSON.stringify({ localclaudeAppearance: 1, theme: settings.theme, uiFont: settings.uiFont, replyFont: settings.replyFont, appearance: a }, null, 2))
-              setShareMsg('Copied. Paste it into LocalClaude on another computer, or send it to a friend.')
+              setShareMsg('Copied. Paste it into Photon on another computer, or send it to a friend.')
             }}
           >
             Copy my look
@@ -417,7 +417,7 @@ export function AppearancePanel({ settings, onChange }: { settings: AppSettings;
                 })
                 setShareMsg('Pasted.')
               } catch {
-                setShareMsg('The clipboard doesn’t have a look copied from LocalClaude.')
+                setShareMsg('The clipboard doesn’t have a look copied from Photon.')
               }
             }}
           >
@@ -588,7 +588,7 @@ export function ModsPanel({ settings, onChange, mods, onReload }: { settings: Ap
                       checked={on}
                       disabled={!!m.error}
                       onChange={(e) => {
-                        if (e.target.checked && m.main && !confirm(`“${m.name}” runs a script inside LocalClaude. Scripts can do anything the app can, including reading your chats. Only switch on mods you trust. Switch it on?`))
+                        if (e.target.checked && m.main && !confirm(`“${m.name}” runs a script inside Photon. Scripts can do anything the app can, including reading your chats. Only switch on mods you trust. Switch it on?`))
                           return
                         if (!e.target.checked) modHost.stop(m.id)
                         void onChange({ mods: { ...enabled, [m.id]: e.target.checked } })

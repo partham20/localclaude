@@ -1,5 +1,5 @@
 appId: com.parthasarathym.localclaude
-productName: LocalClaude
+productName: Photon
 copyright: Personal use only
 directories:
   output: release
@@ -43,7 +43,7 @@ win:
     - '!node_modules/onnxruntime-node/bin/napi-v*/{darwin,linux}/**'
   target:
     - nsis
-    # portable: unzip anywhere and run LocalClaude.exe, nothing installed
+    # portable: unzip anywhere and run Photon.exe, nothing installed
     - zip
   icon: build/icon.png
   # names the zip; the installer keeps its own name below

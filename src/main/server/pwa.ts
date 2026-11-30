@@ -7,7 +7,7 @@
  * Pages and API calls always go to the server, so nothing private is kept on the device.
  */
 export function serviceWorker(version: string): string {
-  return `// LocalClaude ${version}
+  return `// Photon ${version}
 const CACHE = 'lc-${version.replace(/[^\w.-]/g, '')}'
 const OFFLINE = '/offline.html'
 const KEEP = [OFFLINE, '/offline.js', '/icon-192.png', '/badge-96.png']
@@ -59,7 +59,7 @@ self.addEventListener('push', (e) => {
   e.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
       if (!apple && list.some((c) => c.focused && c.visibilityState === 'visible')) return
-      return self.registration.showNotification(m.title || 'LocalClaude', {
+      return self.registration.showNotification(m.title || 'Photon', {
         body: m.body || '',
         tag: m.tag || 'lc',
         renotify: true,
@@ -96,7 +96,7 @@ export const OFFLINE_HTML = `<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#262624" media="(prefers-color-scheme: dark)">
-<title>LocalClaude is offline</title>
+<title>Photon is offline</title>
 <style>
 :root{--bg:#faf9f5;--fg:#141413;--muted:#6b6a65;--accent:#c96442;--card:#fff;--line:#e8e6dc}
 @media (prefers-color-scheme:dark){:root{--bg:#262624;--fg:#f5f4ee;--muted:#a6a39a;--card:#30302e;--line:#3d3d3a}}
@@ -113,7 +113,7 @@ small{display:block;margin-top:16px;color:var(--muted);font-size:13px}
 <body>
 <main>
 <img src="/icon-192.png" alt="">
-<h1>Can’t reach LocalClaude</h1>
+<h1>Can’t reach Photon</h1>
 <p>Your chats are kept on the server, and it can’t be reached right now. Check your connection, or that the server is running.</p>
 <button type="button" id="retry">Try again</button>
 <small id="note">It opens by itself once the server is back.</small>

@@ -585,7 +585,7 @@ try {
   await step('the activity log records sign-ins, admin actions and refused calls; wrong sign-ins are told to the owner', async () => {
     await page.goto(BASE + '/admin/activity?days=1')
     await page.waitForSelector('text=/all as they were written/')
-    for (const what of ['Set up LocalClaude', 'Made an invite link', 'Joined with an invite link', 'Turned off an account', 'Removed an account', 'Blocked a device', 'Changed the sign-in rules', 'Signed out everyone else', 'Changed usage limits', 'Message refused: usage limit reached'])
+    for (const what of ['Set up Photon', 'Made an invite link', 'Joined with an invite link', 'Turned off an account', 'Removed an account', 'Blocked a device', 'Changed the sign-in rules', 'Signed out everyone else', 'Changed usage limits', 'Message refused: usage limit reached'])
       await page.waitForSelector(`table.activity td:has-text("${what}")`)
     // sam's refused settings change, marked as worth a look, with no setting values
     await page.waitForSelector('tr.bad:has-text("sam"):has-text("Refused: not allowed for their role"):has-text("settings:set")')
@@ -633,7 +633,7 @@ try {
     await page.goto(BASE + '/admin/server')
     await page.waitForSelector('h2:has-text("Health")')
     await page.waitForSelector('tr[data-row="update"]:has-text("99.0.0 is out")')
-    await page.waitForSelector('.warn:has-text("LocalClaude 99.0.0 is available")')
+    await page.waitForSelector('.warn:has-text("Photon 99.0.0 is available")')
     await page.waitForSelector('tr[data-row="online"]:has-text("on ")')
     // the daily backup ran at start; one more by hand
     const before = (await page.$$('tr[data-backup]')).length
@@ -648,7 +648,7 @@ try {
     // another admin downloads it with their code
     const adm = await signUp(await invite('admin'), 'olu')
     // admins are told about the release in the app (once, when they open it)
-    await adm.p.waitForSelector('text=/LocalClaude 99.0.0 is available/')
+    await adm.p.waitForSelector('text=/Photon 99.0.0 is available/')
     await adm.p.goto(BASE + '/admin/server')
     await adm.p.fill(`tr[data-backup="${name}"] input[name=code]`, totp(adm.secret, 1))
     const dl = adm.p.waitForEvent('download')
@@ -725,7 +725,7 @@ try {
     const sw = await fetch(BASE + '/sw.js')
     if (sw.status !== 200 || !/javascript/.test(sw.headers.get('content-type')) || !(await sw.text()).includes('showNotification')) throw new Error('sw.js')
     const off = await fetch(BASE + '/offline.html')
-    if (off.status !== 200 || !(await off.text()).includes('Can’t reach LocalClaude')) throw new Error('offline.html')
+    if (off.status !== 200 || !(await off.text()).includes('Can’t reach Photon')) throw new Error('offline.html')
     // the service worker takes over the app
     await page.goto(BASE + '/')
     await page.waitForSelector('.side-new')
@@ -734,7 +734,7 @@ try {
     // with the server out of reach, opening the app shows the offline screen (not the browser's error)
     await context.setOffline(true)
     await page.goto(BASE + '/').catch(() => {})
-    await page.waitForSelector('h1:has-text("Can’t reach LocalClaude")')
+    await page.waitForSelector('h1:has-text("Can’t reach Photon")')
     if (!(await page.$('#retry'))) throw new Error('no Try again button')
     // back online, the screen opens the app by itself
     await context.setOffline(false)

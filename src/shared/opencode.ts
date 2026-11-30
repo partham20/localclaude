@@ -1,5 +1,5 @@
 // OpenCode (https://github.com/anomalyco/opencode, MIT): the third engine a chat can run on.
-// Shared by the main process and the window. LocalClaude isn't made by, or affiliated with, the OpenCode team.
+// Shared by the main process and the window. Photon isn't made by, or affiliated with, the OpenCode team.
 
 /** The npm packages OpenCode's prebuilt binaries ship in: @opencode/cli-<os>-<arch>[-musl] */
 export const OPENCODE_NPM_SCOPE = '@opencode/cli'
@@ -46,21 +46,21 @@ export const OPENCODE_PROVIDERS: { id: string; name: string; env: string; url: s
   { id: 'opencode', name: 'OpenCode Zen', env: 'OPENCODE_API_KEY', url: 'https://opencode.ai/zen' }
 ]
 
-/** An environment variable name LocalClaude will pass on: letters, digits and underscores. */
+/** An environment variable name Photon will pass on: letters, digits and underscores. */
 export const isEnvName = (name: string): boolean => /^[A-Za-z_][A-Za-z0-9_]{1,63}$/.test(name)
 
 /** Whether OpenCode can run here, and how it would be started. Never contains a key. */
 export interface OpenCodeStatus {
   found: boolean
-  /** downloaded by LocalClaude, OpenCode's own installer (~/.opencode/bin), opencode on PATH, your own path, or LOCALCLAUDE_OPENCODE */
+  /** downloaded by Photon, OpenCode's own installer (~/.opencode/bin), opencode on PATH, your own path, or LOCALCLAUDE_OPENCODE */
   via?: 'app' | 'home' | 'path' | 'custom' | 'env'
   location?: string
   version?: string
-  /** the build LocalClaude would download for this computer, e.g. cli-windows-x64 */
+  /** the build Photon would download for this computer, e.g. cli-windows-x64 */
   platform?: string
   /** a download is running now */
   downloading: boolean
-  /** the names of the provider keys saved in LocalClaude (never the keys) */
+  /** the names of the provider keys saved in Photon (never the keys) */
   keys: string[]
 }
 

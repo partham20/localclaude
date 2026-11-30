@@ -1,4 +1,4 @@
-// Copy frames from a LocalClaude design so they paste into a claude.ai Design canvas.
+// Copy frames from a Photon design so they paste into a claude.ai Design canvas.
 // claude.ai's canvas reads the clipboard's HTML for <span data-appifact-object="BASE64(JSON)">, where the JSON is
 // { appifact: 1, kind: 'design-artboards', data: { v: 1, stamp, artboards: [{ src, stem, dx, dy, w, h, title }], files, assets } }
 // and `src` is one artboard's .dc.html source. Frames here are ordinary HTML pages, so each is rewritten as a .dc.html:

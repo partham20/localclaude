@@ -1,8 +1,8 @@
-// The command guard: a check LocalClaude runs before every tool call in Claude Code chats, whatever
+// The command guard: a check Photon runs before every tool call in Claude Code chats, whatever
 // the chat's permission mode, so risky commands still stop for you in "Full access" too.
 // Settings → Safety picks what it does ("Ask me", "Block", or "Off: full control") and which checks run.
 
-/** ask = LocalClaude asks you first, block = Claude is told no, off = nothing is checked (full control) */
+/** ask = Photon asks you first, block = Claude is told no, off = nothing is checked (full control) */
 export type GuardMode = 'ask' | 'block' | 'off'
 
 export interface GuardRuleInfo {

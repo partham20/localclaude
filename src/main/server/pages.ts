@@ -15,7 +15,7 @@ function page(title: string, body: string, wide = false): string {
 <link rel="apple-touch-icon" href="/icon.png">
 <link rel="manifest" href="/manifest.webmanifest">
 <meta name="robots" content="noindex, nofollow">
-<title>${esc(title)} · LocalClaude</title>
+<title>${esc(title)} · Photon</title>
 <style>
 :root{--bg:#faf9f5;--card:#fff;--text:#2b2a27;--muted:#76746d;--accent:#c2603e;--border:rgba(0,0,0,.12);--err:#b3261e}
 @media (prefers-color-scheme:dark){:root{--bg:#151515;--card:#1d1d1d;--text:#e8e6df;--muted:#a19f97;--accent:#d97757;--border:rgba(255,255,255,.14);--err:#f28b82}}
@@ -111,7 +111,7 @@ th{text-align:left;font-size:12px;color:var(--muted);font-weight:600;padding:6px
 @media (max-width:520px){body{align-items:flex-start;padding:max(24px,env(safe-area-inset-top)) max(20px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(20px,env(safe-area-inset-left))}main{background:transparent;border:0;padding:12px 0}h1{font-size:26px}input[type=password],input[type=text]{padding:13px 14px;border-radius:12px}button{padding:14px;border-radius:12px;font-size:16px}td{display:block;border-top:0;padding:2px 0}tr{display:block;border-top:1px solid var(--border);padding:8px 0}}
 </style>
 </head>
-<body><main${wide ? ' class="wide"' : ''}><div class="mark">LocalClaude</div>${body}</main></body>
+<body><main${wide ? ' class="wide"' : ''}><div class="mark">Photon</div>${body}</main></body>
 </html>`
 }
 
@@ -162,7 +162,7 @@ ${err(error)}
 </form>
 <div id="passkey" hidden><div class="or">or</div><button type="button" class="secondary" id="pk-signin">Sign in with a passkey</button><div class="err" id="pk-err" role="alert"></div></div>
 <script src="/auth.js" defer></script>
-<p style="margin-top:18px;font-size:13px">Set up LocalClaude before it had usernames? Yours is <b>admin</b>.</p>`
+<p style="margin-top:18px;font-size:13px">Set up Photon before it had usernames? Yours is <b>admin</b>.</p>`
   )
 }
 
@@ -183,7 +183,7 @@ export function setupPage(error?: string, v: { username?: string; name?: string 
   return page(
     'Set up',
     `<h1>Set up your account</h1>
-<p>This LocalClaude has no account yet. Enter the setup code from the server's log, then choose your sign-in. You'll be its admin and can invite others afterwards.</p>
+<p>This Photon has no account yet. Enter the setup code from the server's log, then choose your sign-in. You'll be its admin and can invite others afterwards.</p>
 <form method="post" action="/setup" autocomplete="off">
 <label for="sc">Setup code</label>
 <input id="sc" name="setupCode" type="text" required autofocus>
@@ -233,7 +233,7 @@ ${err(o.error)}
   return page(
     'Create your account',
     `<h1>You're invited</h1>
-<p>${o.inviter ? esc(o.inviter) + ' invited you' : "You've been invited"} to this LocalClaude with ${what}.${o.accessDays ? ` The account works for ${o.accessDays} day${o.accessDays === 1 ? '' : 's'}.` : ''}</p>
+<p>${o.inviter ? esc(o.inviter) + ' invited you' : "You've been invited"} to this Photon with ${what}.${o.accessDays ? ` The account works for ${o.accessDays} day${o.accessDays === 1 ? '' : 's'}.` : ''}</p>
 <p>You'll need an authenticator app on your phone for the next step.</p>
 <form method="post" action="${esc(o.action)}" autocomplete="off">
 ${newAccountFields(o.username, o.name)}
@@ -304,7 +304,7 @@ ${err(o.error)}
 <button type="submit">Change password</button>
 </form>
 </div>
-<p style="margin-top:20px"><a href="/">Back to LocalClaude</a></p>`,
+<p style="margin-top:20px"><a href="/">Back to Photon</a></p>`,
     true
   )
 }
@@ -458,7 +458,7 @@ ${u.isYou || u.owner ? '' : `<a class="btn-sm" href="/admin/remove?id=${encodeUR
     'Accounts',
     `<h1>Accounts</h1>
 ${adminNav('people', o.pendingDevices ?? 0)}
-<p>Everyone who can sign in to this LocalClaude. Each person gets their own username, password and authenticator.</p>
+<p>Everyone who can sign in to this Photon. Each person gets their own username, password and authenticator.</p>
 <p class="muted small">Chats are private to whoever started them. A <b>super admin</b> can turn on <i>Show everyone’s chats</i> in their account menu. While it’s on, like sudo, they can open and do everything in every chat and project, and each time they use someone else’s chat it’s kept in Activity. With it off they’re an admin like any other. The first admin is the server’s owner and always a super admin; only super admins can make or change other super admins.</p>
 ${notice(o.notice)}${err(o.error)}
 ${
@@ -485,7 +485,7 @@ ${radio('member', true)}${radio('guest', false)}${radio('admin', false)}
 
 <h2>Open links</h2>
 ${invites}
-<p style="margin-top:24px"><a href="/account">Your account</a> · <a href="/">Back to LocalClaude</a></p>`,
+<p style="margin-top:24px"><a href="/account">Your account</a> · <a href="/">Back to Photon</a></p>`,
     true
   )
 }
@@ -546,8 +546,8 @@ export function pendingPage(o: { device: string; username: string }): string {
     'Waiting for approval',
     `<meta http-equiv="refresh" content="10">
 <h1>Waiting for approval</h1>
-<p>This LocalClaude lets new devices in only after an admin approves them. An admin can see <b>${esc(o.device)}</b> (signed in as <b>${esc(o.username)}</b>) under Accounts, Devices.</p>
-<p>This page checks again every 10 seconds and opens LocalClaude once you're approved.</p>
+<p>This Photon lets new devices in only after an admin approves them. An admin can see <b>${esc(o.device)}</b> (signed in as <b>${esc(o.username)}</b>) under Accounts, Devices.</p>
+<p>This page checks again every 10 seconds and opens Photon once you're approved.</p>
 <form method="post" action="/logout"><button type="submit" class="secondary">Cancel and sign out</button></form>`
   )
 }
@@ -593,7 +593,7 @@ ${adminNav('devices', pending.length)}
 ${notice(o.notice)}${err(o.error)}
 ${
   pending.length
-    ? `<h2>Waiting for approval</h2><p>These devices signed in with the right password and code, and wait for you before they can use LocalClaude.</p><table class="pending">${pending.map(row).join('')}</table>`
+    ? `<h2>Waiting for approval</h2><p>These devices signed in with the right password and code, and wait for you before they can use Photon.</p><table class="pending">${pending.map(row).join('')}</table>`
     : ''
 }
 <h2>All devices</h2>
@@ -611,7 +611,7 @@ ${
 </div>
 <button type="submit">Save rules</button>
 </form>
-<p style="margin-top:24px"><a href="/account">Your account</a> · <a href="/">Back to LocalClaude</a></p>`,
+<p style="margin-top:24px"><a href="/account">Your account</a> · <a href="/">Back to Photon</a></p>`,
     true
   )
 }
@@ -758,7 +758,7 @@ ${o.rates
   )
   .join('')}
 </div><button type="submit" class="secondary">Save rates</button></form>
-<p style="margin-top:24px"><a href="/account">Your account</a> · <a href="/">Back to LocalClaude</a></p>`,
+<p style="margin-top:24px"><a href="/account">Your account</a> · <a href="/">Back to Photon</a></p>`,
     true
   )
 }
@@ -826,7 +826,7 @@ ${chain}
 <p class="muted small">${o.total} entr${o.total === 1 ? 'y' : 'ies'}. Times are in UTC. Entries marked in red are worth a look: wrong passwords, refused sign-ins and calls, and limits reached.</p>
 ${activityTable(o.rows, true, now)}
 ${o.pages > 1 ? `<div class="pager">${o.page > 1 ? `<a href="${esc(qs(o.page - 1))}">Newer</a>` : '<span></span>'}<span class="muted">Page ${o.page} of ${o.pages}</span>${o.page < o.pages ? `<a href="${esc(qs(o.page + 1))}">Older</a>` : '<span></span>'}</div>` : ''}
-<p style="margin-top:24px"><a href="/account">Your account</a> · <a href="/">Back to LocalClaude</a></p>`,
+<p style="margin-top:24px"><a href="/account">Your account</a> · <a href="/">Back to Photon</a></p>`,
     true
   )
 }
@@ -902,7 +902,7 @@ ${
 <p>Anyone with the link can read the chat, without signing in. They don't see attached files, images or artifacts, and they can't send anything.</p>
 ${links}
 <form method="post" action="${action}" class="row" style="margin-top:12px">${hidden('action', 'link')}<select name="days" aria-label="How long the link works"><option value="1">Works for 1 day</option><option value="7" selected>Works for 7 days</option><option value="30">Works for 30 days</option><option value="0">Works until revoked</option></select><button type="submit" class="secondary btn-sm">Make a link</button></form>
-<p style="margin-top:24px"><a href="/">Back to LocalClaude</a></p>`,
+<p style="margin-top:24px"><a href="/">Back to Photon</a></p>`,
     true
   )
 }
@@ -1054,7 +1054,7 @@ export function adminServerPage(o: { info: HealthInfo; pendingDevices: number; n
     `<h1>Accounts</h1>
 ${adminNavFull('server', o.pendingDevices)}
 ${notice(o.notice)}${err(o.error)}
-${up.available ? `<div class="warn" role="status"><b>LocalClaude ${esc(up.latest!)} is available.</b> This server runs ${esc(i.version)}. To update with Docker: <code>git pull</code>, then <code>docker compose up -d --build</code>. Back up first (below).</div>` : ''}
+${up.available ? `<div class="warn" role="status"><b>Photon ${esc(up.latest!)} is available.</b> This server runs ${esc(i.version)}. To update with Docker: <code>git pull</code>, then <code>docker compose up -d --build</code>. Back up first (below).</div>` : ''}
 ${lowDisk ? `<div class="warn" role="alert"><b>The disk is nearly full:</b> ${fmtBytes(i.disk!.free)} left. Chats and backups stop being saved when it runs out.</div>` : ''}
 ${i.chain.ok ? '' : '<div class="warn" role="alert"><b>The activity log was changed.</b> See <a href="/admin/activity">Activity</a>.</div>'}
 <h2>Health</h2>
@@ -1076,14 +1076,14 @@ ${row('Activity log', i.chain.ok ? `${i.chain.count} entries, unchanged` : '<b>c
 ${i.backupError ? `<div class="err" role="alert">The last backup failed: ${esc(i.backupError)}</div>` : ''}
 <form method="post" action="/admin/server">${hidden('action', 'backup')}<button type="submit" class="secondary btn-sm">Back up now</button></form>
 ${backups}
-<p class="muted small">To restore: stop LocalClaude, unzip the backup into the data folder (it fills <code>web/</code>), and start it again.</p>
+<p class="muted small">To restore: stop Photon, unzip the backup into the data folder (it fills <code>web/</code>), and start it again.</p>
 <h2>Chats, projects and memory</h2>
 <p>${
       i.chatBackups?.hasPassword
         ? `Password-protected backups are on${i.chatBackups.lastAt ? `; the last one was ${relative(i.chatBackups.lastAt, now)}` : ''}.${i.chatBackups.lastError ? ` <b>The last one failed: ${esc(i.chatBackups.lastError)}</b>` : ''}`
         : '<b>Not backed up.</b> Set a backup password in the app under Settings → Backups, and they are copied every day.'
     }</p>
-<p style="margin-top:24px"><a href="/account">Your account</a> · <a href="/">Back to LocalClaude</a></p>`,
+<p style="margin-top:24px"><a href="/account">Your account</a> · <a href="/">Back to Photon</a></p>`,
     true
   )
 }
@@ -1169,7 +1169,7 @@ ${notice(o.notice)}${err(o.error)}
 <div class="feature-form">${form}</div>
 </div>
 <style>.feature-layout{display:grid;grid-template-columns:minmax(200px,260px) 1fr;gap:24px;align-items:start}ul.targets{list-style:none;padding:0;margin:4px 0;font-size:14px}ul.targets ul{list-style:none;padding-left:16px;margin:2px 0}ul.targets li{margin:4px 0}ul.targets a[aria-current]{font-weight:700;color:var(--text)}table.features select{font-size:13px;padding:6px 8px}@media (max-width:720px){.feature-layout{grid-template-columns:1fr}}</style>
-<p style="margin-top:24px"><a href="/account">Your account</a> · <a href="/">Back to LocalClaude</a></p>`,
+<p style="margin-top:24px"><a href="/account">Your account</a> · <a href="/">Back to Photon</a></p>`,
     true
   )
 }

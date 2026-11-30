@@ -268,7 +268,7 @@ async function handleWebEvent(ch: string, payload: unknown): Promise<void> {
   if (ch === 'web:open') {
     const { url } = payload as { url: string }
     const w = window.open(url, '_blank', 'noopener,noreferrer')
-    if (!w) toast('LocalClaude wants to open a page.', { href: url, label: 'Open' })
+    if (!w) toast('Photon wants to open a page.', { href: url, label: 'Open' })
   } else if (ch === 'web:download') {
     const { url, name } = payload as { url: string; name: string }
     const a = document.createElement('a')

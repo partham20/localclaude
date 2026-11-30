@@ -261,7 +261,7 @@ export class KnowledgeService {
 export interface NoteTarget {
   /** the vault folder */
   root: string
-  /** LocalClaude's folder inside it */
+  /** Photon's folder inside it */
   folder: string
 }
 
@@ -351,7 +351,7 @@ export function createKnowledgeServer(ctx: {
           const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ')
           const body = exists
             ? readFileSync(file, 'utf8').replace(/\s*$/, '') + `\n\n---\n_Added by Claude, ${stamp}_\n\n${args.content.trim()}\n`
-            : `---\ncreated: ${stamp}\nsource: LocalClaude\n---\n\n${args.content.trim()}\n`
+            : `---\ncreated: ${stamp}\nsource: Photon\n---\n\n${args.content.trim()}\n`
           writeFileSync(file, body)
           ctx.onNoteSaved?.(file)
           return ok(`${exists ? 'Added to' : 'Saved'} ${relative(notes.root, file).split(sep).join('/')} in the vault.`)

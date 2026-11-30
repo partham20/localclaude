@@ -21,7 +21,7 @@ export function SafetyPanel({ settings: s, onChange }: { settings: AppSettings; 
     <>
       <h2>Safety</h2>
       <p className="muted small">
-        LocalClaude’s command guard looks at every command and file change Claude Code is about to make, in every permission mode, and stops the risky ones.
+        Photon’s command guard looks at every command and file change Claude Code is about to make, in every permission mode, and stops the risky ones.
         It works in Claude Code chats; DeepSeek and OpenCode chats use their own sandbox.
       </p>
       <div className="field">

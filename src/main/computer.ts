@@ -307,7 +307,7 @@ function toPhysical(c: [number, number]): { x: number; y: number } {
 }
 
 // ---------------------------------------------------------------- self-protection
-// Claude must never operate LocalClaude itself: a click there could approve its
+// Claude must never operate Photon itself: a click there could approve its
 // own permission prompts.
 function appWindow(): BrowserWindow | undefined {
   return BrowserWindow.getAllWindows().find((w) => !w.isDestroyed())
@@ -321,7 +321,7 @@ function assertNotOnApp(p: { x: number; y: number }): void {
   const b = w.getBounds()
   if (dip.x >= b.x && dip.x < b.x + b.width && dip.y >= b.y && dip.y < b.y + b.height) {
     throw new Error(
-      'That point is on the LocalClaude window. Claude is not allowed to control LocalClaude itself. Ask the user to minimize LocalClaude or move it to another monitor, then take a new screenshot.'
+      'That point is on the Photon window. Claude is not allowed to control Photon itself. Ask the user to minimize Photon or move it to another monitor, then take a new screenshot.'
     )
   }
 }
@@ -330,7 +330,7 @@ function assertAppNotFocused(): void {
   const w = appWindow()
   if (w && w.isFocused() && !w.isMinimized()) {
     throw new Error(
-      'LocalClaude is the focused window, so keystrokes would go into LocalClaude itself, which is not allowed. Click on the target window first (or ask the user to minimize LocalClaude).'
+      'Photon is the focused window, so keystrokes would go into Photon itself, which is not allowed. Click on the target window first (or ask the user to minimize Photon).'
     )
   }
 }
@@ -378,7 +378,7 @@ export function createComputerServer() {
     name: 'computer-use',
     version: '1.0.0',
     instructions:
-      'Use the computer tool to see and operate this computer (the primary display). Start with a screenshot, act using pixel coordinates from the latest screenshot, and check the screenshot returned after each action. Prefer keyboard shortcuts when reliable. Never operate the LocalClaude window itself.',
+      'Use the computer tool to see and operate this computer (the primary display). Start with a screenshot, act using pixel coordinates from the latest screenshot, and check the screenshot returned after each action. Prefer keyboard shortcuts when reliable. Never operate the Photon window itself.',
     tools: [
       tool(
         'computer',

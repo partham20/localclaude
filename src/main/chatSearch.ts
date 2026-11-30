@@ -110,7 +110,7 @@ export class ChatIndex {
   }
 }
 
-const GUIDE = `You can search the user's earlier LocalClaude chats and read one. Use this when the user refers to a past conversation ("like we discussed", "the script from last week") or when earlier context would clearly help. Search with a few distinctive words; then read the most relevant chat. Mention briefly which chat you're drawing on.`
+const GUIDE = `You can search the user's earlier Photon chats and read one. Use this when the user refers to a past conversation ("like we discussed", "the script from last week") or when earlier context would clearly help. Search with a few distinctive words; then read the most relevant chat. Mention briefly which chat you're drawing on.`
 
 export function createChatsServer(ctx: { index: ChatIndex; store: Store; sessionId: string; projectId?: string; /** browser version: only chats this chat's owner may see */ canSee?: (chatId: string) => boolean }) {
   const ok = (text: string) => ({ content: [{ type: 'text' as const, text }] })

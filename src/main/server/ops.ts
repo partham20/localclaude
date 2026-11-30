@@ -110,7 +110,7 @@ export class UpdateCheck {
 
   async check(now = Date.now()): Promise<UpdateState> {
     try {
-      const r = await this.fetchFn(this.url, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'LocalClaude-server' }, signal: AbortSignal.timeout(15_000) })
+      const r = await this.fetchFn(this.url, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'Photon-server' }, signal: AbortSignal.timeout(15_000) })
       if (!r.ok) throw new Error(`GitHub answered ${r.status}`)
       const j = (await r.json()) as { tag_name?: unknown; html_url?: unknown }
       if (typeof j.tag_name !== 'string') throw new Error('No release found')

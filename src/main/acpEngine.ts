@@ -310,7 +310,7 @@ export class AcpSession {
     )
     this.conn = conn
     this.startedKey = key
-    await conn.request<acp.InitializeResponse>('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'LocalClaude', version: app.getVersion() } })
+    await conn.request<acp.InitializeResponse>('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'Photon', version: app.getVersion() } })
     const params = { cwd: this.meta.cwd, mcpServers: this.mcpServers() }
     let sessionId: string | undefined
     if (this.meta.sdkSessionId) {
@@ -617,7 +617,7 @@ export class AcpSession {
 
   // ---------------------------------------------------------------- permissions
   private async onRequest(method: string, params: unknown): Promise<unknown> {
-    if (method !== 'session/request_permission') throw new Error(`LocalClaude doesn’t handle ${method}`)
+    if (method !== 'session/request_permission') throw new Error(`Photon doesn’t handle ${method}`)
     const p = params as acp.RequestPermissionRequest
     const known = this.toolMsg.get(p.toolCall.toolCallId)?.parts.find((x) => x.kind === 'tool' && x.toolUseId === p.toolCall.toolCallId) as
       | Extract<ContentPart, { kind: 'tool' }>

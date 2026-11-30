@@ -1,8 +1,8 @@
-// Launches a packaged LocalClaude (the unpacked folder electron-builder makes, which is what the
+// Launches a packaged Photon (the unpacked folder electron-builder makes, which is what the
 // portable zip and tar.gz hold) and checks its window really comes up: the setup screen when
 // nobody is signed in, or the app itself. Uses a throwaway profile, so it never touches yours.
 //
-//   node test/packaged-smoke.mjs release/win-unpacked/LocalClaude.exe
+//   node test/packaged-smoke.mjs release/win-unpacked/Photon.exe
 //   node test/packaged-smoke.mjs release/linux-unpacked/localclaude
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'

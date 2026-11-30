@@ -338,7 +338,7 @@ export function ChatView(props: {
 
   const send = async (): Promise<void> => {
     const t = text.trim()
-    // Claude Code can't run /remote-control here; LocalClaude runs it for you instead
+    // Claude Code can't run /remote-control here; Photon runs it for you instead
     if (/^\/remote-control\b/i.test(t)) {
       setText('')
       setRemoteOpen(true)
@@ -494,7 +494,7 @@ export function ChatView(props: {
     { key: 'all', label: 'All designs', onSelect: props.onOpenDesigns },
     ...(design?.matchStyle ? [{ key: 'open', label: `Matching ${baseName(meta.cwd)}`, title: meta.cwd, hint: 'Open folder', onSelect: () => void api.openPath(meta.cwd) }] : []),
     'divider',
-    { key: 'delete', label: 'Delete design', danger: true, onSelect: () => confirm(`Delete "${meta.title}"? This removes the design and its chat from LocalClaude.`) && props.onDelete() }
+    { key: 'delete', label: 'Delete design', danger: true, onSelect: () => confirm(`Delete "${meta.title}"? This removes the design and its chat from Photon.`) && props.onDelete() }
   ]
   const phone = useMedia(PHONE)
   const titleMenu: MenuEntry[] = [
@@ -546,7 +546,7 @@ export function ChatView(props: {
         ] as MenuEntry[])
       : []),
     'divider',
-    { key: 'delete', label: 'Delete chat', danger: true, onSelect: () => confirm(`Delete "${meta.title}"? This removes it from LocalClaude.`) && props.onDelete() }
+    { key: 'delete', label: 'Delete chat', danger: true, onSelect: () => confirm(`Delete "${meta.title}"? This removes it from Photon.`) && props.onDelete() }
   ]
 
   // the harness this chat runs on: switchable any time it isn't busy (earlier messages go along as context)

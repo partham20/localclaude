@@ -1,4 +1,4 @@
-/* LocalClaude’s styles, in cascade order (later files can refine earlier ones). */
+/* Photon’s styles, in cascade order (later files can refine earlier ones). */
 @import './styles/base.css';
 @import './styles/layout.css';
 @import './styles/chat.css';

@@ -16,7 +16,7 @@ function contents(p: InstalledPlugin): string {
     p.mcpServers.length ? plural(p.mcpServers.length, 'MCP server') : '',
     p.hooks ? 'hooks' : ''
   ].filter(Boolean)
-  return parts.join(' · ') || 'nothing LocalClaude can see'
+  return parts.join(' · ') || 'nothing Photon can see'
 }
 
 export function PluginsPanel({ settings }: { settings: AppSettings }) {

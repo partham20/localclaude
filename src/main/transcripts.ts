@@ -1,6 +1,6 @@
 // Where Claude Code keeps chat transcripts, and whether one still exists.
 // Claude Code deletes transcripts it hasn't touched for `cleanupPeriodDays` (30 by default),
-// even ones LocalClaude still shows, so chats check before resuming.
+// even ones Photon still shows, so chats check before resuming.
 import { existsSync, readdirSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'

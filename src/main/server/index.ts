@@ -511,7 +511,7 @@ export class WebServer {
         if (mine.userName) this.auth.setName(user.id, mine.userName)
       }
       if (Object.keys(patch).length && user.role !== 'admin') {
-        if (!Object.keys(mine).length) return { error: 'Only an admin can change this. Ask the admin of this LocalClaude.' }
+        if (!Object.keys(mine).length) return { error: 'Only an admin can change this. Ask the admin of this Photon.' }
         // the person's own part still saves
       }
       if (Object.keys(mine).length) p.setUserSettings(user.id, mine)
@@ -562,7 +562,7 @@ export class WebServer {
       return b
     } catch (e) {
       log('error', 'web: server backup failed:', e)
-      this.record('backup.failed', { req, user: by, byName: by ? undefined : 'LocalClaude', deviceId, detail: (e as Error).message, dedupe: 'backup.failed' })
+      this.record('backup.failed', { req, user: by, byName: by ? undefined : 'Photon', deviceId, detail: (e as Error).message, dedupe: 'backup.failed' })
       return null
     }
   }
@@ -572,12 +572,12 @@ export class WebServer {
     const st = await this.updates.check()
     if (st.error) log('warn', `web: couldn't check for a newer release: ${st.error}`)
     else if (this.updates.available && st.latest !== before) {
-      log('info', `web: LocalClaude ${st.latest} is available (this server runs ${this.o.version})`)
+      log('info', `web: Photon ${st.latest} is available (this server runs ${this.o.version})`)
       this.updateTold.clear()
       for (const c of this.clients.values())
         if (c.role === 'admin') {
           this.updateTold.add(c.userId)
-          c.res.write(`data: ${encodeWire({ ch: 'web:notice', payload: { text: `LocalClaude ${st.latest} is available. This server runs ${this.o.version}.`, link: { href: '/admin/server', label: 'How to update' } } })}\n\n`)
+          c.res.write(`data: ${encodeWire({ ch: 'web:notice', payload: { text: `Photon ${st.latest} is available. This server runs ${this.o.version}.`, link: { href: '/admin/server', label: 'How to update' } } })}\n\n`)
         }
     }
   }
@@ -876,7 +876,7 @@ export class WebServer {
         log('info', `web: listening on http://${this.o.host}:${this.o.port}`)
         if (!this.auth.hasAccount) {
           // one line, so `grep "setup code"` finds the code itself
-          const banner = `LocalClaude has no account yet. Open it in a browser and use this setup code: ${this.setupCode}`
+          const banner = `Photon has no account yet. Open it in a browser and use this setup code: ${this.setupCode}`
           console.log(banner)
           log('info', 'web: waiting for first-time setup (setup code printed to the console)')
         }
@@ -1226,7 +1226,7 @@ export class WebServer {
         if (typeof a === 'string') this.push.unsubscribe(user.id, a)
         return false
       case 'test':
-        return this.push.notify([user.id], { title: 'LocalClaude', body: 'Notifications are on for this device.', url: '/', tag: 'test' })
+        return this.push.notify([user.id], { title: 'Photon', body: 'Notifications are on for this device.', url: '/', tag: 'test' })
       default:
         throw new Error('Unknown notification call')
     }
@@ -1240,7 +1240,7 @@ export class WebServer {
     if (e.type !== 'turn-done' && e.type !== 'permission') return
     const chatId = e.type === 'permission' ? e.request.sessionId : e.sessionId
     const who = new Set([this.chatOwner(chatId), ...this.workspaces.people(chatId).filter((p) => p.level === 'chat').map((p) => p.userId)])
-    const title = chatTitle || 'LocalClaude'
+    const title = chatTitle || 'Photon'
     let body: string
     if (e.type === 'turn-done') body = e.isError ? 'Claude stopped with an error.' : 'Claude finished.'
     else {
@@ -1676,7 +1676,7 @@ export class WebServer {
     const secret = newTotpSecret()
     this.pendingSetup.set(t, { password: f.password!, username, name: f.name ?? '', secret, expires: Date.now() + 15 * 60_000, invite })
     res.setHeader('Set-Cookie', this.cookie(SETUP_COOKIE, t, 15 * 60))
-    return html(res, 200, setupTotpPage(qrSvg(secret, req.headers.host ?? 'LocalClaude', username), secret, undefined, totpAction))
+    return html(res, 200, setupTotpPage(qrSvg(secret, req.headers.host ?? 'Photon', username), secret, undefined, totpAction))
   }
 
   private async setupPost(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -1688,7 +1688,7 @@ export class WebServer {
     const again = (e: string): string => setupPage(e, { username: f.username, name: f.name })
     if (!safeEqual(f.setupCode ?? '', this.setupCode)) {
       this.auth.recordFailure(ip)
-      return html(res, 400, again('That setup code is wrong. It is printed in the server log when LocalClaude starts.'))
+      return html(res, 400, again('That setup code is wrong. It is printed in the server log when Photon starts.'))
     }
     return this.beginSignup(req, res, f, undefined, undefined, again, '/setup/totp')
   }
@@ -1729,7 +1729,7 @@ export class WebServer {
       return html(res, 400, pending?.invite || action.startsWith('/invite/') ? linkGonePage() : setupPage('Setup timed out. Start again.'))
     const f = await readForm(req)
     const step = verifyTotp(pending.secret, f.code ?? '')
-    const qr = (): string => qrSvg(pending.secret, req.headers.host ?? 'LocalClaude', pending.username)
+    const qr = (): string => qrSvg(pending.secret, req.headers.host ?? 'Photon', pending.username)
     if (step === null) return html(res, 400, setupTotpPage(qr(), pending.secret, 'That code is wrong. Check the time on your phone and try the newest code.', action))
     let user: WebUser
     const isReset = !!(pending.invite && this.auth.findInvite(pending.invite)?.resetUserId)
@@ -1877,7 +1877,7 @@ export class WebServer {
     }
     if (!key || !owner) {
       fail('not a passkey of any account')
-      return json(res, 401, { error: 'That passkey isn’t for an account on this LocalClaude. It may have been removed.' })
+      return json(res, 401, { error: 'That passkey isn’t for an account on this Photon. It may have been removed.' })
     }
     let count: number
     try {
@@ -1909,7 +1909,7 @@ export class WebServer {
     const { challenge, rpId } = this.newChallenge(req, 'add:' + session, user.id)
     return json(res, 200, {
       challenge,
-      rp: { name: 'LocalClaude', id: rpId },
+      rp: { name: 'Photon', id: rpId },
       user: { id: Buffer.from(user.id).toString('base64url'), name: user.username, displayName: user.name },
       algs: PASSKEY_ALGS,
       timeout: 300_000,
@@ -1953,12 +1953,12 @@ export class WebServer {
       const name = readFileSync(f, 'utf8').trim()
       unlinkSync(f)
       const u = name ? this.auth.findByUsername(name) : this.auth.getUser(this.auth.primaryId)
-      if (!u) return void console.log(`LocalClaude backup codes: there is no account "${name}".`)
+      if (!u) return void console.log(`Photon backup codes: there is no account "${name}".`)
       const codes = this.auth.newBackupCodes(u.id)
       this.record('backup.made', { target: this.userTarget(u), detail: 'from the backup-codes file on the server' })
-      console.log(`LocalClaude backup codes for ${u.username} (each works once, in place of the authenticator code): ${codes.join(', ')}`)
+      console.log(`Photon backup codes for ${u.username} (each works once, in place of the authenticator code): ${codes.join(', ')}`)
     } catch (e) {
-      console.error('LocalClaude backup codes failed:', e)
+      console.error('Photon backup codes failed:', e)
     }
   }
 
@@ -1969,16 +1969,16 @@ export class WebServer {
       const name = readFileSync(f, 'utf8').trim()
       unlinkSync(f)
       const u = name ? this.auth.findByUsername(name) : this.auth.listUsers().find((x) => x.role === 'admin')
-      if (!u) return void console.log(`LocalClaude recovery: there is no account "${name}".`)
+      if (!u) return void console.log(`Photon recovery: there is no account "${name}".`)
       // made as a super admin when there is one (only a super admin may reset a super admin's account)
       const admins = this.auth.listUsers().filter((x) => x.role === 'admin')
       const firstAdmin = admins.find((x) => this.auth.isSuper(x.id)) ?? admins.find((x) => x.id === u.id) ?? admins[0]
       const { token } = this.auth.createResetLink(firstAdmin.id, u.id)
       if (u.disabled) this.auth.updateUser(firstAdmin.id, u.id, { disabled: false })
       this.record('recover', { target: this.userTarget(u), detail: 'from the recover file' })
-      console.log(`LocalClaude recovery: reset link for ${u.username} (works once, for 24 hours): /invite/${token}  (open it on your LocalClaude address)`)
+      console.log(`Photon recovery: reset link for ${u.username} (works once, for 24 hours): /invite/${token}  (open it on your Photon address)`)
     } catch (e) {
-      console.error('LocalClaude recovery failed:', e)
+      console.error('Photon recovery failed:', e)
     }
   }
 
@@ -2006,7 +2006,7 @@ export class WebServer {
     }
     if (user.role === 'admin' && this.updates.available && !this.updateTold.has(user.id)) {
       this.updateTold.add(user.id)
-      res.write(`data: ${encodeWire({ ch: 'web:notice', payload: { text: `LocalClaude ${this.updates.state.latest} is available. This server runs ${this.o.version}.`, link: { href: '/admin/server', label: 'How to update' } } })}\n\n`)
+      res.write(`data: ${encodeWire({ ch: 'web:notice', payload: { text: `Photon ${this.updates.state.latest} is available. This server runs ${this.o.version}.`, link: { href: '/admin/server', label: 'How to update' } } })}\n\n`)
     }
     req.on('close', () => {
       this.clients.delete(id)
@@ -2293,7 +2293,7 @@ function listDir(p: string): { path: string; parent: string | null; dirs: string
 
 function qrSvg(secret: string, host: string, username: string): string {
   const q = qrcode(0, 'M')
-  q.addData(otpauthUrl(secret, `${username}@${host.replace(/:\d+$/, '')}`, 'LocalClaude'))
+  q.addData(otpauthUrl(secret, `${username}@${host.replace(/:\d+$/, '')}`, 'Photon'))
   q.make()
   return q.createSvgTag({ cellSize: 4, margin: 2, scalable: true })
 }

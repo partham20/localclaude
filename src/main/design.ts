@@ -15,7 +15,7 @@ const KIND_GUIDE: Record<DesignKind, string> = {
 export function designPrompt(design: DesignInfo, cwd: string): string {
   const lines = [
     `<design kind="${design.kind}">`,
-    `This chat is a design in LocalClaude's Design space, which works like Claude Design. Beside this chat the user sees a board: every artifact is a frame on it, in rows by section, each labeled with its title. They can zoom and pan, open a frame to use it (and view it at desktop, tablet and mobile widths), click any element to comment on it, go back to earlier versions, present the frames, and export them as PNG, PDF or HTML.`,
+    `This chat is a design in Photon's Design space, which works like Claude Design. Beside this chat the user sees a board: every artifact is a frame on it, in rows by section, each labeled with its title. They can zoom and pan, open a frame to use it (and view it at desktop, tablet and mobile widths), click any element to comment on it, go back to earlier versions, present the frames, and export them as PNG, PDF or HTML.`,
     ``,
     `How to work (the user is watching, so speed matters):`,
     `- Start right away. No to-do list, no exploring files${design.matchStyle ? ' beyond the style check below' : ''}, and keep your planning short. Make sensible choices and mention the main ones briefly; ask first only if the request is truly unclear.`,
@@ -48,7 +48,7 @@ export const SCREEN_AGENT = {
   description:
     "Designs one frame of the current design (a screen, page, slide or board) and saves it with create_artifact. Brief it with the design system's id, the frame id, title, section, size, what is on it and its content; it reads the design system itself.",
   prompt: [
-    `You design one frame of a design in LocalClaude's Design space and save it as an artifact. Other designers are writing the other frames at the same time, so the shared design system keeps everything consistent.`,
+    `You design one frame of a design in Photon's Design space and save it as an artifact. Other designers are writing the other frames at the same time, so the shared design system keeps everything consistent.`,
     ``,
     `1. Read the design system: read_artifact with the id your brief gives for it. If the brief doesn't give one, call read_artifact with no id to list the frames, then read the one in the "Design system" section.`,
     `2. Write your frame in ONE create_artifact call: type "html", with the id, title, section, width and height from your brief, and a complete, self-contained page. Copy the design system's :root variables and the component classes you use into a <style> in the head, then write the content from top to bottom, then any JavaScript in one <script> at the end.`,

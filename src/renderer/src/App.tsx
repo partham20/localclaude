@@ -405,7 +405,7 @@ export default function App() {
         await api.send({
           sessionId: meta.id,
           text:
-            `Build this design in this project: ${file} (a single HTML file I made in LocalClaude's Design space).\n\n` +
+            `Build this design in this project: ${file} (a single HTML file I made in Photon's Design space).\n\n` +
             `Match its layout, colors, typography, spacing and content closely, but write it the way this project does things, with its framework, components and conventions, instead of pasting the HTML in. Look at how the project is organized first.`,
           attachments: []
         })
@@ -687,7 +687,7 @@ export default function App() {
       run: actions[a.id],
       shortcut: bindings[a.id] || undefined,
       icon: icons[a.id],
-      group: 'LocalClaude'
+      group: 'Photon'
     }))
     const tabs: [string, string, string][] = [
       ['appearance', 'Appearance', 'palette'],

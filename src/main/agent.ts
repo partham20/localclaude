@@ -236,7 +236,7 @@ class AgentSession {
     if (s.loadUserSettings) sources.push('user')
     if (s.loadProjectSettings) sources.push('project', 'local')
 
-    // A design only needs LocalClaude's own tools: your MCP servers, Chrome and computer use stay out,
+    // A design only needs Photon's own tools: your MCP servers, Chrome and computer use stay out,
     // so it starts quickly and Claude goes straight to the design.
     const design = !!this.meta.design
     const mcpServers: Options['mcpServers'] = {}
@@ -282,7 +282,7 @@ class AgentSession {
       })
     if (s.chatSearch && this.deps.chatIndex)
       mcpServers['chats'] = createChatsServer({ index: this.deps.chatIndex, store: this.store, sessionId: this.meta.id, projectId: project?.id, canSee: personal?.canSee })
-    // These only read or write LocalClaude's own storage, so they never need a prompt.
+    // These only read or write Photon's own storage, so they never need a prompt.
     const autoAllowed = [...(artifacts ? ARTIFACT_TOOLS : []), ...(s.memory ? MEMORY_TOOLS : []), ...(s.chatSearch && this.deps.chatIndex ? CHAT_TOOLS : [])]
     const kb = this.knowledgeSetup(project)
     if (kb) {
@@ -334,7 +334,7 @@ class AgentSession {
         )
       },
       allowedTools: autoAllowed.length ? autoAllowed : undefined,
-      // LocalClaude keeps memory and artifacts itself, encrypted on this machine. Claude Code's own
+      // Photon keeps memory and artifacts itself, encrypted on this machine. Claude Code's own
       // auto-memory files and its Artifact tool (which publishes pages to claude.ai) stay off here.
       settings: { autoMemoryEnabled: false, enableArtifact: false, ...(skillOverrides(s) && !design ? { skillOverrides: skillOverrides(s) } : {}) },
       mcpServers,
@@ -726,7 +726,7 @@ class AgentSession {
       if (!hit || this.guardAllowedRules.has(hit.rule)) return {}
       log('info', `[guard] ${s.commandGuard === 'block' ? 'blocked' : 'asking about'} ${input.tool_name} (${hit.rule})`)
       if (s.commandGuard === 'block')
-        return deny(`LocalClaude's command guard blocked this: ${hit.reason} The user can allow it in Settings → Safety. Don't try to get around the block another way; tell the user what you wanted to do.`)
+        return deny(`Photon's command guard blocked this: ${hit.reason} The user can allow it in Settings → Safety. Don't try to get around the block another way; tell the user what you wanted to do.`)
       const answer = await this.askGuard(input.tool_name, toolInput, hit, signal)
       if (answer.behavior === 'allow') {
         // Claude Code still applies the chat's own mode (plan mode, deny rules); it just won't ask you twice
@@ -734,10 +734,10 @@ class AgentSession {
         if (answer.always) this.guardAllowedRules.add(hit.rule)
         return {}
       }
-      return deny(answer.message?.trim() || `The user said no (LocalClaude's command guard: ${hit.reason}).`)
+      return deny(answer.message?.trim() || `The user said no (Photon's command guard: ${hit.reason}).`)
     } catch (e) {
       log('warn', `[guard] ${e instanceof Error ? e.message : String(e)}`)
-      return deny('LocalClaude’s command guard couldn’t check this tool call, so it was stopped.')
+      return deny('Photon’s command guard couldn’t check this tool call, so it was stopped.')
     }
   }
 
@@ -750,7 +750,7 @@ class AgentSession {
         if (this.pending.delete(requestId)) this.emitRaw({ type: 'permission-cancel', requestId })
         resolve(d)
       }
-      const timer = setTimeout(() => finish({ behavior: 'deny', message: 'The user didn’t answer LocalClaude’s command guard in time, so this was stopped.' }), GUARD_ANSWER_MS)
+      const timer = setTimeout(() => finish({ behavior: 'deny', message: 'The user didn’t answer Photon’s command guard in time, so this was stopped.' }), GUARD_ANSWER_MS)
       signal.addEventListener('abort', () => finish({ behavior: 'deny', message: 'Cancelled' }))
       this.pending.set(requestId, {
         toolName,
@@ -1146,7 +1146,7 @@ export function systemAppend(
   }
   if (memory) parts.push(memoryPrompt(memory.global, project ? { name: project.name, items: project.memory ?? [] } : undefined))
   if (vault) {
-    const v = [`The user's Obsidian vault "${vault.name}" is linked to LocalClaude.`]
+    const v = [`The user's Obsidian vault "${vault.name}" is linked to Photon.`]
     if (vault.search) v.push('When their notes might help, search them with search_knowledge and read a note with read_knowledge; say which note you used.')
     if (vault.notesFolder) v.push(`When they ask you to write something down or keep it for later, save it as a note with save_note (it goes in ${vault.notesFolder}). Use [[wikilinks]] to connect notes.`)
     parts.push(`<obsidian>\n${v.join(' ')}\n</obsidian>`)

@@ -67,7 +67,7 @@ export interface AppSettings {
   loadUserSettings: boolean
   loadProjectSettings: boolean
   mcpServers: Record<string, McpServerEntry>
-  /** skills switched off in LocalClaude (Settings → Skills), by the name Claude Code knows them by */
+  /** skills switched off in Photon (Settings → Skills), by the name Claude Code knows them by */
   disabledSkills: string[]
   theme: 'system' | 'light' | 'dark'
   /** font for Claude's replies */
@@ -88,13 +88,13 @@ export interface AppSettings {
   deepseekModel: string
   /** DeepSeek Harness reasoning effort ('' = its default) */
   deepseekEffort: '' | 'off' | 'low' | 'high' | 'max'
-  /** how to start dsh: '' finds it (installed by LocalClaude, npm global, or dsh on PATH); else a command or a path to its lib/bin.js */
+  /** how to start dsh: '' finds it (installed by Photon, npm global, or dsh on PATH); else a command or a path to its lib/bin.js */
   deepseekCommand: string
   /** OpenCode: model for new chats ('' = its default), as OpenCode names it: provider/model, e.g. openai/gpt-5.5 */
   opencodeModel: string
-  /** how to start OpenCode: '' finds it (downloaded by LocalClaude, ~/.opencode/bin, or opencode on PATH); else the path to an opencode binary */
+  /** how to start OpenCode: '' finds it (downloaded by Photon, ~/.opencode/bin, or opencode on PATH); else the path to an opencode binary */
   opencodeCommand: string
-  /** desktop notification when Claude finishes or needs you while LocalClaude isn't focused */
+  /** desktop notification when Claude finishes or needs you while Photon isn't focused */
   notifications: boolean
   /** name new chats with a short AI-written title after the first reply (one small Haiku request) */
   autoTitles: boolean
@@ -107,7 +107,7 @@ export interface AppSettings {
   defaultStyle: string
   /** your own response styles, alongside the built-in ones */
   customStyles: ResponseStyle[]
-  /** global shortcut that brings LocalClaude forward with a new chat ('' = off) */
+  /** global shortcut that brings Photon forward with a new chat ('' = off) */
   quickShortcut: string
   /** write a password-protected backup to backupDir on a schedule (the password is kept apart, in the vault) */
   autoBackup: boolean
@@ -129,7 +129,7 @@ export interface AppSettings {
   obsidianSyncChats: boolean
   /** keep what Claude remembers as a note (obsidianFolder/Memory.md) */
   obsidianSyncMemory: boolean
-  /** LocalClaude's folder inside the vault */
+  /** Photon's folder inside the vault */
   obsidianFolder: string
   /** what Claude calls you (shown in the sidebar too); '' = the name from your email */
   userName: string
@@ -341,7 +341,7 @@ export interface PermissionRequest {
   decisionReason?: string
   blockedPath?: string
   hasSuggestions: boolean
-  /** asked by LocalClaude's command guard (Settings → Safety), not by Claude Code */
+  /** asked by Photon's command guard (Settings → Safety), not by Claude Code */
   guard?: { rule: string; label: string }
 }
 
@@ -391,11 +391,11 @@ export interface AuthStatus {
   consoleKeySaved?: boolean
   /** CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`) is set, so that token signs in. Never the token itself. */
   usingOAuthTokenEnv?: boolean
-  /** a subscription token is saved in LocalClaude (used unless CLAUDE_CODE_OAUTH_TOKEN is set). Never the token itself. */
+  /** a subscription token is saved in Photon (used unless CLAUDE_CODE_OAUTH_TOKEN is set). Never the token itself. */
   oauthTokenSaved?: boolean
   /** signed in with a Console API key only (no Claude subscription): everything bills the key */
   apiKeyOnly?: boolean
-  /** a DeepSeek API key is saved in LocalClaude, or DEEPSEEK_API_KEY is set. Never the key itself. */
+  /** a DeepSeek API key is saved in Photon, or DEEPSEEK_API_KEY is set. Never the key itself. */
   deepseekKey?: 'saved' | 'env'
   /** OpenCode is set up as the way in (the setup screen's OpenCode choice): it can be used without a Claude sign-in */
   opencodeReady?: boolean
@@ -610,7 +610,7 @@ export interface ExportOptions {
   artifacts: 'latest' | 'all' | 'none'
   /** project instructions, knowledge files and memory */
   knowledge: boolean
-  /** add localclaude-backup.json so the export can be imported back into LocalClaude */
+  /** add localclaude-backup.json so the export can be imported back into Photon */
   backup: boolean
 }
 
@@ -765,7 +765,7 @@ export interface ChatSearchHit {
   matches: number
 }
 
-/** Browser version: the signed-in LocalClaude account (not the Claude account). */
+/** Browser version: the signed-in Photon account (not the Claude account). */
 export interface WebUserInfo {
   id: string
   username: string

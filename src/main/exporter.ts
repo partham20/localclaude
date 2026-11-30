@@ -1,6 +1,6 @@
 // Export chats, projects and everything else to Markdown (single chat) or a ZIP of
 // Markdown files plus artifacts, images, knowledge files and memory. A backup JSON inside
-// the ZIP lets you import it back into LocalClaude, on this machine or another one.
+// the ZIP lets you import it back into Photon, on this machine or another one.
 import { ARTIFACT_LABEL, artifactExt, artifactLang, estimateTokens, fenced, safeFileName } from '../shared/format'
 import { editDiff, isArtifactTool, parsedInput, plural, short, stepText, summarize, type Step, type ToolPart } from '../shared/steps'
 import { engineLabel } from '../shared/deepseek'
@@ -165,7 +165,7 @@ export function chatMarkdown(meta: SessionMeta, history: ChatMessage[], opts: Ex
     `**Your messages:** ${top.filter((m) => m.role === 'user').length}`,
     meta.model ? `**Model:** ${meta.model}` : ''
   ].filter(Boolean)
-  out.push(facts.join('  \n'), '', `_Exported from LocalClaude on ${fmtTime(Date.now())}._`, '', '---', '')
+  out.push(facts.join('  \n'), '', `_Exported from Photon on ${fmtTime(Date.now())}._`, '', '---', '')
 
   let inClaude = false
   let pending: Step[] = []
@@ -239,7 +239,7 @@ export function importedContext(meta: SessionMeta, history: ChatMessage[], engin
   if (md.length > LIMIT) md = '… (earlier messages omitted)\n\n' + md.slice(-LIMIT)
   const why = meta.switchedFrom
     ? `This chat was switched to you from ${engineLabel(meta.switchedFrom)}`
-    : 'This chat was restored from a LocalClaude export'
+    : 'This chat was restored from a Photon export'
   return (
     `${why}, so its earlier messages aren't in your context. Here they are for reference; continue the conversation from there.` +
     (engine !== 'claude' && meta.switchedFrom ? ' Tool calls in it were made by the other harness.' : '') +
@@ -360,7 +360,7 @@ function addProject(bundle: Bundle, store: Store, project: Project, base: string
   const ctx = projectContext(project, files)
   const out = [`# ${project.name}`, '']
   if (project.description.trim()) out.push(project.description.trim(), '')
-  out.push(`_Exported from LocalClaude on ${fmtTime(Date.now())}._`, '')
+  out.push(`_Exported from Photon on ${fmtTime(Date.now())}._`, '')
   out.push(
     '## Context',
     '',
@@ -403,7 +403,7 @@ export function buildProjectExport(store: Store, project: Project, opts: ExportO
 
 export function buildFullExport(store: Store, opts: ExportOptions): Built {
   const bundle = new Bundle()
-  const name = `LocalClaude export ${day(Date.now())}`
+  const name = `Photon export ${day(Date.now())}`
   const root = `${name}/`
   const projects = store.listProjects()
   const loose = store.listSessions().filter((s) => !s.temporary).filter((s) => !s.projectId || !projects.some((p) => p.id === s.projectId))
@@ -416,7 +416,7 @@ export function buildFullExport(store: Store, opts: ExportOptions): Built {
   const memory = store.getGlobalMemory()
   bundle.add(`${root}memory.md`, memoryMarkdown(memory, 'Memory'))
 
-  const out = [`# ${name}`, '', `_Everything in LocalClaude on ${fmtTime(Date.now())}: ${plural(bundle.stats.chats, 'chat')}, ${plural(projects.length, 'project')}, ${plural(bundle.stats.artifacts, 'artifact')}._`, '']
+  const out = [`# ${name}`, '', `_Everything in Photon on ${fmtTime(Date.now())}: ${plural(bundle.stats.chats, 'chat')}, ${plural(projects.length, 'project')}, ${plural(bundle.stats.artifacts, 'artifact')}._`, '']
   out.push('## Memory', '', `${plural(memory.length, 'item')}: see ${link('memory.md', 'memory.md')}.`, '')
   out.push('## Projects', '')
   if (!projects.length) out.push('_None._')
@@ -424,7 +424,7 @@ export function buildFullExport(store: Store, opts: ExportOptions): Built {
   out.push('', '## Chats (not in a project)', '')
   if (!chats.length) out.push('_None._')
   for (const c of chats) out.push(`- ${link(c.meta.title, rel(root, c.path))} · last active ${day(c.meta.updatedAt)}`)
-  if (opts.backup) out.push('', '---', '', '`localclaude-backup.json` holds everything in this export so you can import it back into LocalClaude (Settings → Memory & data → Import).')
+  if (opts.backup) out.push('', '---', '', '`localclaude-backup.json` holds everything in this export so you can import it back into Photon (Settings → Memory & data → Import).')
   bundle.add(`${root}README.md`, out.join('\n') + '\n')
   if (opts.backup) bundle.add(`${root}localclaude-backup.json`, JSON.stringify(buildBackup(store, {})))
   return { name, entries: bundle.entries, stats: bundle.stats }
@@ -433,11 +433,11 @@ export function buildFullExport(store: Store, opts: ExportOptions): Built {
 /** Chats you selected, as a ZIP (with a backup of just those chats). */
 export function buildChatsExport(store: Store, ids: string[], opts: ExportOptions): Built {
   const bundle = new Bundle()
-  const name = `LocalClaude chats ${day(Date.now())}`
+  const name = `Photon chats ${day(Date.now())}`
   const root = `${name}/`
   const metas = ids.map((id) => store.getSession(id)).filter((m): m is SessionMeta => !!m)
   const chats = metas.map((m) => addChat(bundle, store, m, root, opts, m.projectId ? store.getProject(m.projectId) : undefined))
-  const out = [`# ${name}`, '', `_${plural(chats.length, 'chat')} exported from LocalClaude on ${fmtTime(Date.now())}._`, '']
+  const out = [`# ${name}`, '', `_${plural(chats.length, 'chat')} exported from Photon on ${fmtTime(Date.now())}._`, '']
   for (const c of chats) out.push(`- ${link(c.meta.title, rel(root, c.path))} · last active ${day(c.meta.updatedAt)}`)
   bundle.add(`${root}README.md`, out.join('\n') + '\n')
   if (opts.backup) bundle.add(`${root}localclaude-backup.json`, JSON.stringify(buildBackup(store, { sessionIds: metas.map((m) => m.id) })))
@@ -483,7 +483,7 @@ export function readBackup(buf: Buffer): { backup: Backup; images: Map<string, B
     }
   } else json = buf.toString('utf8')
   const b = JSON.parse(json) as Backup
-  if (b?.format !== 'localclaude-backup' || !Array.isArray(b.sessions)) throw new Error('This file is not a LocalClaude export.')
+  if (b?.format !== 'localclaude-backup' || !Array.isArray(b.sessions)) throw new Error('This file is not a Photon export.')
   return { backup: b, images }
 }
 

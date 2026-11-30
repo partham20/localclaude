@@ -235,7 +235,7 @@ export function featureArgs(ch: string, args: unknown[], access: FeatureAccess):
 
 /** The message when a call needs a feature that's off. */
 export function featureOffText(key: FeatureKey, byDevice: boolean): string {
-  return `${featureLabel(key)} is turned off ${byDevice ? 'on this device' : 'for your account'}. Ask the admin of this LocalClaude to turn it on.`
+  return `${featureLabel(key)} is turned off ${byDevice ? 'on this device' : 'for your account'}. Ask the admin of this Photon to turn it on.`
 }
 
 /** Results for calls that only read, when their feature is off: empty instead of an error. */

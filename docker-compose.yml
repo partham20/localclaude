@@ -1,4 +1,4 @@
-# LocalClaude, self-hosted: the app plus a Cloudflare Tunnel that publishes it at your domain.
+# Photon, self-hosted: the app plus a Cloudflare Tunnel that publishes it at your domain.
 # No ports are opened on this machine; only the tunnel can reach the app. See docs/self-hosting.md.
 services:
   localclaude:

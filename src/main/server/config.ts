@@ -31,7 +31,7 @@ export function publicUrl(v: string | undefined): string | undefined {
     const u = new URL(/^https?:\/\//i.test(t) ? t : 'https://' + t)
     return u.origin
   } catch {
-    console.warn(`LocalClaude: LOCALCLAUDE_PUBLIC_URL "${t}" isn't an address, so it's ignored.`)
+    console.warn(`Photon: LOCALCLAUDE_PUBLIC_URL "${t}" isn't an address, so it's ignored.`)
     return undefined
   }
 }
@@ -52,7 +52,7 @@ export function serverConfig(): ServerConfig | null {
     const f = join(dataDir, 'secret')
     if (!existsSync(f)) writeFileSync(f, randomBytes(32).toString('base64url'), { mode: 0o600 })
     secret = readFileSync(f, 'utf8').trim()
-    console.warn('LocalClaude: LOCALCLAUDE_SECRET is not set, so a generated key in the data folder is used.')
+    console.warn('Photon: LOCALCLAUDE_SECRET is not set, so a generated key in the data folder is used.')
   }
   if (secret.length < 16) throw new Error('LOCALCLAUDE_SECRET must be at least 16 characters (use: openssl rand -base64 32)')
 

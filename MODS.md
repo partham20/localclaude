@@ -1,6 +1,6 @@
-# Customizing LocalClaude
+# Customizing Photon
 
-LocalClaude 1.4 lets you change nearly everything about how it looks and works, from a few clicks to your own code:
+Photon 1.4 lets you change nearly everything about how it looks and works, from a few clicks to your own code:
 
 | Where | What you can change |
 |---|---|
@@ -43,7 +43,7 @@ Every path must stay inside the mod's folder.
 
 ### CSS
 
-Anything in a mod's CSS is added to LocalClaude's page. Colors are CSS variables, so a few lines go a long way:
+Anything in a mod's CSS is added to Photon's page. Colors are CSS variables, so a few lines go a long way:
 
 ```css
 :root[data-theme='dark'] {
@@ -93,7 +93,7 @@ export default function activate(lc) {
 
 | API | |
 |---|---|
-| `lc.id`, `lc.appVersion` | The mod's id and LocalClaude's version |
+| `lc.id`, `lc.appVersion` | The mod's id and Photon's version |
 | `lc.commands.register({ id, title, run, shortcut?, keywords? })` | A command in the palette (Ctrl+K), with an optional shortcut like `Mod+Shift+H` (Mod is Ctrl, or ⌘ on a Mac). App shortcuts win if they clash |
 | `lc.commands.run(id)` | Run one of your commands (or another mod's, by its full `modId:commandId`) |
 | `lc.themes.register(theme)` | Add a theme from code (same format as a theme file) |
@@ -118,4 +118,4 @@ A script can import other files from its folder (`import { x } from './lib.js'`)
 
 ### Safety
 
-Styles and themes only change how things look. **A script runs inside LocalClaude with everything the app can do**, including reading your chats and starting new ones, which is why LocalClaude asks before switching on a mod with a script. Only switch on mods you wrote or trust. Mod files are served only while the mod is on, and only from its own folder.
+Styles and themes only change how things look. **A script runs inside Photon with everything the app can do**, including reading your chats and starting new ones, which is why Photon asks before switching on a mod with a script. Only switch on mods you wrote or trust. Mod files are served only while the mod is on, and only from its own folder.

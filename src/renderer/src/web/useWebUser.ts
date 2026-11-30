@@ -1,4 +1,4 @@
-// Browser version: who is signed in to LocalClaude, and their role (admin, member or guest).
+// Browser version: who is signed in to Photon, and their role (admin, member or guest).
 // Asked once per page load; the desktop app has no accounts, so it's always null there.
 import { useEffect, useState } from 'react'
 import type { WebSessionInfo, WebUserInfo } from '../../../shared/types'

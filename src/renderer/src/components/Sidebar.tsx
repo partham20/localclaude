@@ -167,7 +167,7 @@ export function Sidebar(props: {
   onSignOut: () => void
 }) {
   const [filter, setFilter] = useState('')
-  /** browser version: the LocalClaude account signed in here */
+  /** browser version: the Photon account signed in here */
   const webUser = useWebUser()
   const can = useFeatures()
   const [editing, setEditing] = useState<string | null>(null)
@@ -440,7 +440,7 @@ export function Sidebar(props: {
                     key: 'delete',
                     label: 'Delete',
                     danger: true,
-                    onSelect: () => confirm(`Delete "${s.title}"? This removes it from LocalClaude.`) && props.onDelete(s.id)
+                    onSelect: () => confirm(`Delete "${s.title}"? This removes it from Photon.`) && props.onDelete(s.id)
                   }
                 ]}
               />
@@ -678,7 +678,7 @@ export function Sidebar(props: {
             title="Delete"
             disabled={!live.length}
             onClick={() => {
-              if (!confirm(`Delete ${live.length} chat${live.length === 1 ? '' : 's'}? This removes them from LocalClaude.`)) return
+              if (!confirm(`Delete ${live.length} chat${live.length === 1 ? '' : 's'}? This removes them from Photon.`)) return
               props.onDeleteChats(live)
               clearSelection()
             }}
@@ -760,7 +760,7 @@ export function Sidebar(props: {
               ...(props.onPalette ? [{ key: 'palette', label: 'Command palette', onSelect: props.onPalette }] : []),
               ...(can.export ? [{ key: 'export', label: 'Export all chats…', onSelect: props.onExportAll }] : []),
               // a token from CLAUDE_CODE_OAUTH_TOKEN can't be signed out of here (Settings says how)
-              // the browser version: this browser's own sign-in to LocalClaude (not Claude's)
+              // the browser version: this browser's own sign-in to Photon (not Claude's)
               ...(api.isWeb
                 ? ([
                     'divider',

@@ -180,7 +180,7 @@ class ModHost {
   private apiFor(m: ModInfo): unknown {
     const id = m.id
     const bridge = (): AppBridge => {
-      if (!this.bridge) throw new Error('LocalClaude isn’t ready yet')
+      if (!this.bridge) throw new Error('Photon isn’t ready yet')
       return this.bridge
     }
     const key = (k: string): string => `mod:${id}:${k}`

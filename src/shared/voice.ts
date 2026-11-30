@@ -2,7 +2,7 @@
 
 export type VoiceModel = 'tiny' | 'base' | 'small'
 
-/** Whisper sizes LocalClaude offers (quantized ONNX models from Hugging Face's onnx-community). */
+/** Whisper sizes Photon offers (quantized ONNX models from Hugging Face's onnx-community). */
 export const VOICE_MODELS: { value: VoiceModel; label: string; size: string }[] = [
   { value: 'tiny', label: 'Tiny: fastest, least accurate', size: 'about 40 MB' },
   { value: 'base', label: 'Base: a good balance', size: 'about 80 MB' },
@@ -12,7 +12,7 @@ export const VOICE_MODELS: { value: VoiceModel; label: string; size: string }[] 
 /** Who writes out what you said: Whisper here, or a cloud speech service (the recording leaves this computer). */
 export type VoiceProvider = 'local' | 'gemini' | 'groq'
 export const VOICE_PROVIDERS: { value: VoiceProvider; label: string; hint: string }[] = [
-  { value: 'local', label: 'Whisper on this computer', hint: 'Private: the recording never leaves LocalClaude.' },
+  { value: 'local', label: 'Whisper on this computer', hint: 'Private: the recording never leaves Photon.' },
   { value: 'gemini', label: 'Gemini (Google)', hint: 'Good with mixed languages. The recording is sent to Google. Free with daily limits.' },
   { value: 'groq', label: 'Groq (Whisper large)', hint: 'Fast and accurate. The recording is sent to Groq. Free with daily limits.' }
 ]

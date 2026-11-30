@@ -214,7 +214,7 @@ export function SetupScreen(props: {
           <>
             <div className="setup-hero">
               <Spark size={46} className="setup-spark" />
-              <h1>Welcome to LocalClaude</h1>
+              <h1>Welcome to Photon</h1>
               <p className="muted">Claude on your desktop, with your files, tools and chats kept on this computer. How would you like to sign in?</p>
             </div>
             <div className="method-list" role="radiogroup" aria-label="How to sign in">
@@ -244,7 +244,7 @@ export function SetupScreen(props: {
             </div>
             {props.auth.usingApiKeyEnv && (
               <p className="notice small">
-                An ANTHROPIC_API_KEY (or similar) is set in your environment. LocalClaude ignores it; choose Console API key to use a key on purpose.
+                An ANTHROPIC_API_KEY (or similar) is set in your environment. Photon ignores it; choose Console API key to use a key on purpose.
               </p>
             )}
             {props.auth.error && <p className="notice error small">{props.auth.error}</p>}
@@ -263,7 +263,7 @@ export function SetupScreen(props: {
           <>
             <StepHead icon="sparkle" title="Sign in with your Claude subscription" onBack={() => (void api.cancelLogin(), setBusy(false), go('choose'))} />
             <p className="muted">
-              LocalClaude runs Claude Code on this computer and signs in through it, so your Pro or Max plan is used. A browser window opens; approve access there and come back.
+              Photon runs Claude Code on this computer and signs in through it, so your Pro or Max plan is used. A browser window opens; approve access there and come back.
             </p>
             {!busy ? (
               <div className="setup-actions">
@@ -373,7 +373,7 @@ export function SetupScreen(props: {
               <a href="#" onClick={(e) => (e.preventDefault(), void api.openExternal('https://github.com/deepseek-ai/deepseek-harness'))}>
                 DeepSeek Harness
               </a>
-              , DeepSeek’s open-source coding agent, inside LocalClaude. Create an API key at{' '}
+              , DeepSeek’s open-source coding agent, inside Photon. Create an API key at{' '}
               <a href="#" onClick={(e) => (e.preventDefault(), void api.openExternal('https://platform.deepseek.com/api_keys'))}>
                 platform.deepseek.com
               </a>{' '}
@@ -395,7 +395,7 @@ export function SetupScreen(props: {
               <a href="#" onClick={(e) => (e.preventDefault(), void api.openExternal('https://github.com/anomalyco/opencode'))}>
                 OpenCode
               </a>
-              , the open-source coding agent, inside LocalClaude. It starts with OpenCode Zen’s free models; add keys for OpenAI, Gemini, OpenRouter and others
+              , the open-source coding agent, inside Photon. It starts with OpenCode Zen’s free models; add keys for OpenAI, Gemini, OpenRouter and others
               in Settings → OpenCode whenever you like. Usage is billed by each provider, never your Claude plan.
             </p>
             <OpenCodeDownload onChanged={(ok) => ok && void props.onAuthChanged()} />

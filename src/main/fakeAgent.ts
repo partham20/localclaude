@@ -1,5 +1,5 @@
 // A scripted stand-in for Claude Code, used only by the end-to-end tests (LOCALCLAUDE_FAKE_AGENT=1).
-// It speaks the same message protocol as the Agent SDK, calls LocalClaude's in-process MCP tools
+// It speaks the same message protocol as the Agent SDK, calls Photon's in-process MCP tools
 // (artifacts, memory, chat search, knowledge) for real, and asks for permissions through canUseTool.
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'

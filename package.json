@@ -53,7 +53,7 @@
     "typescript": "^7.0.2",
     "vite": "^7.3.7"
   },
-  "productName": "LocalClaude",
+  "productName": "Photon",
   "private": true,
   "type": "module",
   "desktopName": "localclaude.desktop"
