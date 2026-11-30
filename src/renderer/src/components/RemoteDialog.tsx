@@ -1,5 +1,5 @@
 // Remote Control: keep working from the Claude mobile app or claude.ai/code while Claude Code runs
-// here. This is Claude Code's own Remote Control server; LocalClaude starts it for a folder,
+// here. This is Claude Code's own Remote Control server; Photon starts it for a folder,
 // asks you what Claude Code would ask in a terminal, and shows the link (and a QR code) to open.
 import qrcode from 'qrcode-generator'
 import { useEffect, useMemo, useState } from 'react'

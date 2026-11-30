@@ -26,10 +26,10 @@ jobs:
         include:
           - os: windows-latest
             target: --win zip
-            name: LocalClaude-portable-windows-x64
+            name: Photon-portable-windows-x64
           - os: ubuntu-latest
             target: --linux tar.gz AppImage
-            name: LocalClaude-portable-linux-x64
+            name: Photon-portable-linux-x64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -62,7 +62,7 @@ jobs:
       # The packaged app itself starts and shows its window
       - name: Launch the packaged app (Windows)
         if: runner.os == 'Windows'
-        run: node test/packaged-smoke.mjs release/win-unpacked/LocalClaude.exe
+        run: node test/packaged-smoke.mjs release/win-unpacked/Photon.exe
 
       - name: Launch the packaged app (Linux, virtual display)
         if: runner.os == 'Linux'

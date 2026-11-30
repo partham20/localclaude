@@ -3,7 +3,7 @@
 // and its updates are translated into the same UI events Claude Code chats use.
 //
 // dsh needs Node 24.9+, which Electron itself ships, so when dsh's entry file can be found it runs
-// on LocalClaude's own runtime (ELECTRON_RUN_AS_NODE) and no separate Node is needed to run it.
+// on Photon's own runtime (ELECTRON_RUN_AS_NODE) and no separate Node is needed to run it.
 import { app } from 'electron'
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
@@ -21,7 +21,7 @@ export { toolOutput }
 /** dsh's entry file inside an installed @deepseek-ai/dsh package folder */
 const entryIn = (nodeModules: string): string => join(nodeModules, '@deepseek-ai', 'dsh', 'lib', 'bin.js')
 
-/** Where "Install DeepSeek Harness" puts dsh: LocalClaude's own folder, nothing global. */
+/** Where "Install DeepSeek Harness" puts dsh: Photon's own folder, nothing global. */
 export function appInstallDir(): string {
   return join(app.getPath('userData'), 'deepseek-harness')
 }
@@ -48,7 +48,7 @@ export function onPath(cmd: string): string | null {
 export interface DshLaunch {
   bin: string
   args: string[]
-  /** run bin as Node (bin is LocalClaude itself, args[0] is dsh's entry file) */
+  /** run bin as Node (bin is Photon itself, args[0] is dsh's entry file) */
   asNode: boolean
   via: NonNullable<DeepSeekStatus['via']>
   location: string
@@ -136,8 +136,8 @@ export function deepseekStatus(store: SecureStore, s: AppSettings): DeepSeekStat
 }
 
 /**
- * Install dsh into LocalClaude's own folder with npm (it needs npm, but not a new Node: dsh then runs
- * on LocalClaude's runtime). It's large, around 1 GB with everything it brings.
+ * Install dsh into Photon's own folder with npm (it needs npm, but not a new Node: dsh then runs
+ * on Photon's runtime). It's large, around 1 GB with everything it brings.
  */
 export function installDsh(onEvent: (e: DeepSeekInstallEvent) => void): void {
   if (installing) return
@@ -201,7 +201,7 @@ export function displayTool(title: string | undefined, rawInput: unknown): { nam
   return { name, input }
 }
 
-/** LocalClaude's permission modes, as dsh's sandbox presets (set when dsh starts). */
+/** Photon's permission modes, as dsh's sandbox presets (set when dsh starts). */
 export function dshPermissionMode(mode: PermissionModeUI): string {
   if (mode === 'plan') return 'read-only'
   if (mode === 'bypassPermissions') return 'danger-full-access'
@@ -215,7 +215,7 @@ function friendly(text: string): string {
   if (/ENOENT|not recognized|command not found/i.test(text))
     return 'DeepSeek Harness couldn’t be started. Install it in Settings → DeepSeek, or set the command to start it there.\n\n' + text
   if (/Unsupported engine|requires Node|node.*24\.9/i.test(text))
-    return 'dsh needs Node 24.9 or newer. Install it from Settings → DeepSeek so it runs on LocalClaude’s own runtime instead.\n\n' + text
+    return 'dsh needs Node 24.9 or newer. Install it from Settings → DeepSeek so it runs on Photon’s own runtime instead.\n\n' + text
   return text
 }
 

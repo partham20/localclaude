@@ -1,5 +1,5 @@
 // Settings → Connectors: popular connectors in one click (signing in in the browser where they use OAuth),
-// your MCP servers, and the ones Claude Code already has that LocalClaude can copy.
+// your MCP servers, and the ones Claude Code already has that Photon can copy.
 import { useEffect, useState } from 'react'
 import { CONNECTORS, type ClaudeCodeMcpServer, type ConnectorPreset, type McpAuthInfo } from '../../../shared/extensions'
 import type { AppSettings, McpServerEntry } from '../../../shared/types'
@@ -125,7 +125,7 @@ export function ConnectorsPanel({ settings, onChange }: { settings: AppSettings;
         signingIn={signingIn}
         onSignIn={(url) => void signIn(url)}
         onSignOut={async (url) => {
-          if (!confirm('Sign out of this connector? LocalClaude forgets its token.')) return
+          if (!confirm('Sign out of this connector? Photon forgets its token.')) return
           await api.signOutMcp(url)
           void reloadAuth()
         }}
@@ -155,7 +155,7 @@ export function ConnectorsPanel({ settings, onChange }: { settings: AppSettings;
                     disabled={x.exists}
                     onClick={() => void onChange({ mcpServers: { ...servers, [freeName(x.name)]: { ...x.entry, enabled: true } } }).then(() => setNote({ text: `Copied ${x.name}.` }))}
                   >
-                    {x.exists ? 'Copied' : 'Copy to LocalClaude'}
+                    {x.exists ? 'Copied' : 'Copy to Photon'}
                   </button>
                 </div>
               </div>

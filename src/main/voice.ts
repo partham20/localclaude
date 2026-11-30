@@ -1,5 +1,5 @@
 // Voice typing: speech to text. By default Whisper runs on this computer (or the home server): the model
-// is downloaded once from Hugging Face on first use and kept in LocalClaude's data folder. Where the admin
+// is downloaded once from Hugging Face on first use and kept in Photon's data folder. Where the admin
 // has added a key and allowed it, Gemini or Groq can write it out instead; only then does the recording
 // leave this computer, and if the service fails (free limit used up, key rejected, offline) Whisper here
 // takes over. The app records the microphone and sends 16 kHz mono audio; only text comes back.

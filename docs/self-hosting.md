@@ -1,6 +1,6 @@
-# Self-hosting LocalClaude (browser version)
+# Self-hosting Photon (browser version)
 
-Server mode runs LocalClaude on a machine you own and serves it to a browser, so you can use it
+Server mode runs Photon on a machine you own and serves it to a browser, so you can use it
 from any computer (a guest PC, a work laptop, a phone) without signing in to Claude there. Your
 Claude sign-in, chats, projects and keys stay on your server.
 
@@ -38,7 +38,7 @@ browser ──HTTPS──▶ Cloudflare ──tunnel──▶ cloudflared ──
 - **No open ports.** With the Cloudflare Tunnel, the app isn't reachable on your network or your public IP.
   Only the tunnel can reach it.
 - **Locked-down container.** It runs as your user (not root), with all Linux capabilities dropped and
-  `no-new-privileges`. Claude can only work in `./workspace` and LocalClaude's own data folder.
+  `no-new-privileges`. Claude can only work in `./workspace` and Photon's own data folder.
 - **Encrypted data.** The app's data (chats, keys, your Claude token) and the 2FA secret are encrypted
   with a key derived from `LOCALCLAUDE_SECRET`. That key lives in `.env`, not in the data folder.
 - **Artifacts are sandboxed.** Pages Claude makes run with an opaque origin and a CSP `sandbox`, so
@@ -110,11 +110,11 @@ Electron prints them because the container has no desktop, and you can ignore th
 
 ### 6. Sign in to Claude (once, on the server)
 
-LocalClaude's setup screen appears next. The easiest way for a server is an **auth token**:
+Photon's setup screen appears next. The easiest way for a server is an **auth token**:
 
 1. On any computer with Claude Code, run `claude setup-token` and sign in with your Claude account.
 2. Copy the token it prints (it starts with `sk-ant-oat01-`).
-3. In LocalClaude, choose **Auth token** and paste it.
+3. In Photon, choose **Auth token** and paste it.
 
 A Console API key, DeepSeek or OpenCode work the same way as on the desktop.
 
@@ -223,7 +223,7 @@ whether it's online now, and can:
   lasts (1 to 90 days), and how long an unused shared-computer sign-in lasts (10 minutes to 4 hours).
   Shorter limits apply to sessions that are already open.
 - Turn on **New devices need an admin's approval**. Someone who signs in from a new browser then
-  sees a waiting page until an admin approves it, and admins with LocalClaude open get a notice.
+  sees a waiting page until an admin approves it, and admins with Photon open get a notice.
   Admins' own devices, and the browser someone uses to accept an invite or reset link, are let in.
 
 ### Features
@@ -288,7 +288,7 @@ settings, and sends them the usual push notification when it's done.
 
 ### Usage and limits
 
-**Accounts → Usage** shows who used LocalClaude over the last 7, 30 or 90 days: messages, tokens in
+**Accounts → Usage** shows who used Photon over the last 7, 30 or 90 days: messages, tokens in
 and out, and an estimated cost, per person, per device and per engine and model, with a chart per day.
 **Download CSV** gives one row per message and reply for a spreadsheet. Everyone sees their own
 usage on their account page.
@@ -362,7 +362,7 @@ the disk is nearly full.
   usage and activity log (`data/web/`) are copied to a ZIP in `data/backups/server/`; the newest 14
   are kept. They contain password hashes and the (encrypted) authenticator secrets, so downloading one
   from the page asks for your authenticator code, and the download is in the activity log. To restore:
-  stop LocalClaude, unzip into `./data` (it fills `web/`), start it again. The same
+  stop Photon, unzip into `./data` (it fills `web/`), start it again. The same
   `LOCALCLAUDE_SECRET` is needed.
 - **Chats, projects and memory** are backed up separately, encrypted with a password you choose, under
   Settings → Backups (into `data/backups/` by default). The Server page says if that isn't set up.
@@ -393,7 +393,7 @@ proper icon and a **New chat** shortcut on a long press.
   and the message is encrypted for your device so the push service in between can't read it. On
   iPhone and iPad this needs iOS 16.4 or newer and the app added to the Home Screen first. They go to
   whoever started the chat and anyone it's shared with to chat in.
-- **Offline.** If the server can't be reached, the app shows a *Can't reach LocalClaude* screen and
+- **Offline.** If the server can't be reached, the app shows a *Can't reach Photon* screen and
   opens by itself once it's back. The app's code is kept on the device so it opens quickly; your chats
   stay on the server only.
 

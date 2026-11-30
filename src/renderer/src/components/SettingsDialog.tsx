@@ -167,7 +167,7 @@ export function SettingsDialog(props: {
           {!admin && webUser && (
             <div className="notice web-role-note">
               You’re signed in as {webUser.role === 'guest' ? 'a guest' : 'a member'}. Your name, picture, default model, appearance, shortcuts
-              {webUser.role === 'guest' ? '' : ' and memory'} are your own. Everything else is shared by everyone on this LocalClaude, so only an admin can change it.
+              {webUser.role === 'guest' ? '' : ' and memory'} are your own. Everything else is shared by everyone on this Photon, so only an admin can change it.
             </div>
           )}
 
@@ -377,8 +377,8 @@ export function SettingsDialog(props: {
                 <span>
                   <b>Let Claude use this computer</b>
                   <span className="muted small">
-                    Like computer use in the Claude app: Claude sees your primary screen and can click, scroll and type in any app. Built into LocalClaude,
-                    no extra install{info?.platform === 'linux' ? ' (Linux needs xdotool and an X11 session)' : ''}. Claude can't operate the LocalClaude
+                    Like computer use in the Claude app: Claude sees your primary screen and can click, scroll and type in any app. Built into Photon,
+                    no extra install{info?.platform === 'linux' ? ' (Linux needs xdotool and an X11 session)' : ''}. Claude can't operate the Photon
                     window itself, so it can't approve its own permission prompts. Screenshots count toward your plan's usage.
                   </span>
                 </span>
@@ -459,7 +459,7 @@ export function SettingsDialog(props: {
                 <label>Export & import</label>
                 <p className="muted small">
                   Export every chat as Markdown, with artifacts, project knowledge files, instructions and memory, in one ZIP. Include the backup to
-                  import it again here or on another computer, since LocalClaude’s own data only opens on this machine.
+                  import it again here or on another computer, since Photon’s own data only opens on this machine.
                 </p>
                 <div className="row gap">
                   <button className="btn" onClick={props.onExportAll}>
@@ -500,7 +500,7 @@ export function SettingsDialog(props: {
                 </div>
                 {props.auth.usingApiKeyEnv && (
                   <p className="notice">
-                    API-key or cloud-provider variables (like ANTHROPIC_API_KEY) are set in your environment. LocalClaude ignores them so{' '}
+                    API-key or cloud-provider variables (like ANTHROPIC_API_KEY) are set in your environment. Photon ignores them so{' '}
                     {consoleKey ? 'only your subscription and LOCALCLAUDE_API_KEY are used.' : 'only your subscription is used.'}
                   </p>
                 )}
@@ -578,7 +578,7 @@ export function SettingsDialog(props: {
             <>
               <h2>About</h2>
               <div className="kv">
-                <span>LocalClaude</span>
+                <span>Photon</span>
                 <span>{info?.version}</span>
                 <span>Platform</span>
                 <span>
@@ -619,7 +619,7 @@ function signInLabel(auth: AuthStatus, s: AppSettings): string {
   if (!auth.loggedIn && auth.deepseekKey) return 'DeepSeek Harness only (not signed in to Claude)'
   if (auth.apiKeyOnly) return 'Console API key only'
   if (auth.usingOAuthTokenEnv) return 'Subscription token (CLAUDE_CODE_OAUTH_TOKEN)'
-  if (auth.oauthTokenSaved) return 'Subscription token (saved in LocalClaude)'
+  if (auth.oauthTokenSaved) return 'Subscription token (saved in Photon)'
   if (auth.authMethod === 'claude.ai') return 'Claude subscription (browser sign-in)'
   return auth.authMethod ?? '—'
 }

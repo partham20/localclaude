@@ -405,7 +405,7 @@ export const steps = [
       await c.page("__t.click(__t.byText('.backup-auto .btn', 'Back up to folder now'))")
       await c.waitFor('backed up', "__t.text('.backup-last').startsWith('Today')", 20000)
       const files = c.list(dir)
-      if (files.length !== 1 || !/^LocalClaude backup .*\.lcbackup$/.test(files[0])) throw new Error('expected one backup in the folder, got ' + files.join(', '))
+      if (files.length !== 1 || !/^Photon backup .*\.lcbackup$/.test(files[0])) throw new Error('expected one backup in the folder, got ' + files.join(', '))
       await c.shot('backups')
       await c.closeModal()
     }
@@ -579,7 +579,7 @@ export const steps = [
       await c.page(`__t.setValue(__t.q('.mcp-form input[name="name"]'), 'memory')`)
       await c.page(`__t.setValue(__t.q('.mcp-form input[name="command"]'), 'node')`)
       await c.page("__t.click(__t.byText('.mcp-form .btn', 'Save'))")
-      await c.waitFor('a name LocalClaude uses is refused', "__t.text('.mcp-form').includes('used by LocalClaude itself')")
+      await c.waitFor('a name Photon uses is refused', "__t.text('.mcp-form').includes('used by Photon itself')")
       await c.page("__t.click(__t.byText('.mcp-form .btn', 'Cancel'))")
       await c.closeModal()
     }
@@ -600,13 +600,13 @@ export const steps = [
         const row = "__t.qa('.mcp-manager .mcp-server').find((r) => r.querySelector('.mcp-server-name')?.textContent === 'secure')"
         await c.page(`__t.click(${row}.querySelector('button[title^="Test"]'))`)
         await c.waitFor('it wants you to sign in', `${row}.innerText.includes('wants you to sign in') && ${row}.querySelector('button[name=signIn]').classList.contains('primary')`, 30000)
-        // Sign in: the browser opens the server's sign-in page, which sends you back to LocalClaude
+        // Sign in: the browser opens the server's sign-in page, which sends you back to Photon
         const before = c.opened.length
         await c.page(`__t.click(${row}.querySelector('button[name=signIn]'))`)
         await c.until('the sign-in page opened', () => c.opened.slice(before).some((u) => u.startsWith(oauth.base + '/authorize')), 20000)
         const authUrl = c.opened.slice(before).find((u) => u.startsWith(oauth.base + '/authorize'))
         const back = await fetch(authUrl)
-        if (!(await back.text()).includes('Signed in')) throw new Error('the redirect back to LocalClaude did not sign in')
+        if (!(await back.text()).includes('Signed in')) throw new Error('the redirect back to Photon did not sign in')
         await c.waitFor('signed in', `!!${row}.querySelector('button[name=signOut]') && __t.text('.connectors-note').includes('Signed in')`, 20000)
         if (oauth.state.registered !== 1 || oauth.state.tokens !== 1) throw new Error(`registered ${oauth.state.registered}, tokens ${oauth.state.tokens}`)
         // the token reaches the server: Test connects now

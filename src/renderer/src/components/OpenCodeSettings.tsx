@@ -8,7 +8,7 @@ import { api } from '../api'
 import { Icon } from './Icon'
 
 const VIA: Record<NonNullable<OpenCodeStatus['via']>, string> = {
-  app: 'downloaded by LocalClaude',
+  app: 'downloaded by Photon',
   home: 'OpenCode’s own installer, ~/.opencode/bin',
   path: 'the opencode command on your PATH',
   custom: 'your own path',
@@ -24,7 +24,7 @@ function useOpenCodeStatus(): [OpenCodeStatus | null, () => void] {
   return [st, refresh]
 }
 
-/** Whether OpenCode is on this computer, and a button that downloads it into LocalClaude's own folder. */
+/** Whether OpenCode is on this computer, and a button that downloads it into Photon's own folder. */
 export function OpenCodeDownload({ onChanged }: { onChanged?: (ok: boolean) => void }) {
   const [st, refresh] = useOpenCodeStatus()
   const [progress, setProgress] = useState<OpenCodeDownloadEvent | null>(null)
@@ -58,13 +58,13 @@ export function OpenCodeDownload({ onChanged }: { onChanged?: (ok: boolean) => v
         </p>
       ) : (
         <p className="muted small">
-          OpenCode isn’t on this computer yet. LocalClaude downloads OpenCode’s official build for this computer{st.platform ? ` (${st.platform})` : ''} from
+          OpenCode isn’t on this computer yet. Photon downloads OpenCode’s official build for this computer{st.platform ? ` (${st.platform})` : ''} from
           the npm registry, about 120 MB, checks it, and keeps it in its own folder. Nothing is installed system-wide.
         </p>
       )}
       <div className="row gap">
         <button type="button" className={'btn opencode-download-btn' + (st.found ? '' : ' primary')} disabled={busy} onClick={start}>
-          {busy ? 'Downloading…' : st.found ? (st.via === 'app' ? 'Update OpenCode' : 'Download OpenCode into LocalClaude') : 'Download OpenCode'}
+          {busy ? 'Downloading…' : st.found ? (st.via === 'app' ? 'Update OpenCode' : 'Download OpenCode into Photon') : 'Download OpenCode'}
         </button>
       </div>
       {progress && (
@@ -255,7 +255,7 @@ export function OpenCodePanel(props: { settings: AppSettings; onChange: (p: Part
       </div>
 
       <div className="field">
-        <label>How LocalClaude starts OpenCode</label>
+        <label>How Photon starts OpenCode</label>
         <input
           className="input mono"
           placeholder="Automatic"
@@ -267,14 +267,14 @@ export function OpenCodePanel(props: { settings: AppSettings; onChange: (p: Part
           onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
         />
         <p className="muted small">
-          Leave empty to find it: LocalClaude’s own download, then OpenCode’s installer (<code>~/.opencode/bin</code>), then <code>opencode</code> on your
+          Leave empty to find it: Photon’s own download, then OpenCode’s installer (<code>~/.opencode/bin</code>), then <code>opencode</code> on your
           PATH. Or give the path to an opencode binary. “Ask permissions” asks before commands, edits and web fetches; “Auto-accept edits” lets edits through;
           Plan mode uses OpenCode’s read-only plan agent; Full access allows everything.
         </p>
       </div>
 
       <p className="muted small opencode-credit">
-        OpenCode is © 2025 opencode and released under the MIT License. LocalClaude runs OpenCode’s own builds unmodified; it isn’t made by, or affiliated
+        OpenCode is © 2025 opencode and released under the MIT License. Photon runs OpenCode’s own builds unmodified; it isn’t made by, or affiliated
         with, the OpenCode team.
       </p>
     </>

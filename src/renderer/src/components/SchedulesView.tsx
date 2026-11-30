@@ -1,4 +1,4 @@
-// Scheduled tasks: prompts LocalClaude sends by itself at set times. Each run opens a new chat,
+// Scheduled tasks: prompts Photon sends by itself at set times. Each run opens a new chat,
 // and you get the usual "Claude finished" notification when it's done.
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { DAY_NAMES, REPEATS, describeSchedule, nextRun, scheduleProblem, validZone, type Schedule, type ScheduleInput } from '../../../shared/schedules'
@@ -84,7 +84,7 @@ export function SchedulesView(props: { headerLeft: ReactNode; projects: Project[
             )}
           </div>
           <p className="muted small">
-            Claude runs these by itself at the times you pick, each in a new chat, and lets you know when it’s done. LocalClaude has to be running at that time
+            Claude runs these by itself at the times you pick, each in a new chat, and lets you know when it’s done. Photon has to be running at that time
             {api.isWeb ? ' (it is, on the server)' : ''}; a run missed by more than 12 hours is skipped.
           </p>
           {error && <div className="schedule-error">{error}</div>}

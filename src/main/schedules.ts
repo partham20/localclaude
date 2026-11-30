@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { nextRun, scheduleProblem, validZone, type Schedule, type ScheduleInput } from '../shared/schedules'
 import { log } from './log'
 
-/** A run missed by more than this (LocalClaude wasn't running) is skipped rather than run late. */
+/** A run missed by more than this (Photon wasn't running) is skipped rather than run late. */
 export const MISSED_GRACE_MS = 12 * 60 * 60_000
 /** How many scheduled tasks one person (or the desktop app) may have. */
 export const MAX_SCHEDULES = 50
@@ -116,8 +116,8 @@ export class Scheduler {
     for (const s of list) {
       if (!s.enabled || s.nextRun === undefined || s.nextRun > now || this.busy.has(s.id)) continue
       if (now - s.nextRun > MISSED_GRACE_MS) {
-        // LocalClaude was off: don't run a day-old "morning summary" now
-        this.update(s.id, { lastError: 'Skipped a run while LocalClaude wasn’t running.', ...this.after(s, now) })
+        // Photon was off: don't run a day-old "morning summary" now
+        this.update(s.id, { lastError: 'Skipped a run while Photon wasn’t running.', ...this.after(s, now) })
         continue
       }
       await this.fire(s, true)

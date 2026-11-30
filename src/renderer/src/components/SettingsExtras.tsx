@@ -43,7 +43,7 @@ export function VoiceSettings({ settings, onChange, admin }: { settings: AppSett
         : status.state === 'error'
           ? status.error ?? 'Couldn’t load it.'
           : `Not downloaded yet (${status.size}). It downloads the first time anyone uses the mic.`
-  const where = api.isWeb ? 'the LocalClaude server' : 'this computer'
+  const where = api.isWeb ? 'the Photon server' : 'this computer'
   // the services you may pick: Whisper always; a cloud one where it's allowed and has a key
   const offered = VOICE_PROVIDERS.filter((p) => p.value === 'local' || (p.value === 'gemini' ? can.voiceGemini && status?.keys?.gemini : can.voiceGroq && status?.keys?.groq))
   const picked = voiceProviderFor(settings.voiceProvider, can)
@@ -99,7 +99,7 @@ export function VoiceSettings({ settings, onChange, admin }: { settings: AppSett
           )}
         </div>
       )}
-      {admin && state && <span className="muted small">{state} Models come from Hugging Face (onnx-community) and are kept in LocalClaude’s data folder.</span>}
+      {admin && state && <span className="muted small">{state} Models come from Hugging Face (onnx-community) and are kept in Photon’s data folder.</span>}
       {admin && (
         <>
           <p className="muted small">
@@ -256,7 +256,7 @@ const SHORTCUTS = [
   { value: '', label: 'Off' }
 ]
 
-/** The global shortcut that brings LocalClaude forward with a new chat. */
+/** The global shortcut that brings Photon forward with a new chat. */
 export function ShortcutField({ settings, onChange }: { settings: AppSettings; onChange: OnChange }) {
   const [status, setStatus] = useState<{ accelerator: string; ok: boolean } | null>(null)
   useEffect(() => {
@@ -265,7 +265,7 @@ export function ShortcutField({ settings, onChange }: { settings: AppSettings; o
   return (
     <div className="field">
       <label>Quick open shortcut</label>
-      <p className="muted small">Works from any app: brings LocalClaude to the front with a new chat.</p>
+      <p className="muted small">Works from any app: brings Photon to the front with a new chat.</p>
       <select className="select" value={settings.quickShortcut} onChange={(e) => void onChange({ quickShortcut: e.target.value })}>
         {SHORTCUTS.map((s) => (
           <option key={s.value} value={s.value}>

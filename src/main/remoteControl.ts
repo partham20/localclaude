@@ -1,6 +1,6 @@
 // Remote Control: Claude Code's `claude remote-control` server, run for one folder, so you can keep
 // working from the Code tab of the Claude mobile app or claude.ai/code while Claude runs on this
-// computer. LocalClaude starts and stops it, passes on your answer to its one-time question, trusts
+// computer. Photon starts and stops it, passes on your answer to its one-time question, trusts
 // the folder when you ask (Claude Code won't serve a folder you haven't trusted) and shows the link.
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
@@ -134,7 +134,7 @@ export class RemoteControl {
     const cmd = this.command()
     const base: RemoteState = { status: 'starting', cwd: opts.cwd, name: opts.name, spawn: opts.spawn, log: [], startedAt: Date.now() }
     if (!cmd) {
-      this.set({ ...base, status: 'error', error: 'Claude Code isn’t installed with LocalClaude.' })
+      this.set({ ...base, status: 'error', error: 'Claude Code isn’t installed with Photon.' })
       return this.state
     }
     const args = [...cmd.args, 'remote-control', '--spawn', opts.spawn]

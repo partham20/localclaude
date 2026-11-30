@@ -1,4 +1,4 @@
-// Mods: folders of CSS, themes and scripts in <app data>/mods that change LocalClaude.
+// Mods: folders of CSS, themes and scripts in <app data>/mods that change Photon.
 // Each mod is a folder with a mod.json (see MODS.md). Styles and themes are read here and
 // sent to the window; a mod's script is served to the window over lcmod:// while the mod is on.
 import { app, shell } from 'electron'
@@ -150,7 +150,7 @@ export function createExampleMod(dir = modsDir()): string {
       null,
       2
     ),
-    'style.css': `/* Anything here is added to LocalClaude's page while the mod is on.
+    'style.css': `/* Anything here is added to Photon's page while the mod is on.
    Every color is a CSS variable (--bg, --text, --accent…), so you can restyle a lot with a few lines. */
 
 /* a soft accent line under the top bar */
@@ -170,7 +170,7 @@ export function createExampleMod(dir = modsDir()): string {
       2
     ),
     'main.js': `// A mod's script: a JavaScript module whose default export gets the mod API.
-// It runs in LocalClaude's window while the mod is on. See MODS.md for everything the API can do.
+// It runs in Photon's window while the mod is on. See MODS.md for everything the API can do.
 export default function activate(lc) {
   // a command in the command palette (Ctrl+K), with an optional shortcut
   lc.commands.register({

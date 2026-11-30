@@ -47,7 +47,7 @@ class Provider implements OAuthClientProvider {
   }
   get clientMetadata(): OAuthClientMetadata {
     return {
-      client_name: 'LocalClaude',
+      client_name: 'Photon',
       redirect_uris: [this.redirect],
       grant_types: ['authorization_code', 'refresh_token'],
       response_types: ['code'],
@@ -101,7 +101,7 @@ const PAGE = (title: string, text: string): string =>
   `<!doctype html><meta charset="utf-8"><title>${title}</title><body style="font:16px system-ui;display:grid;place-items:center;height:90vh;color:#333"><div style="text-align:center"><h2>${title}</h2><p>${text}</p></div>`
 
 /**
- * Sign in to the server at `url` in the browser. Resolves once the server has given LocalClaude a token,
+ * Sign in to the server at `url` in the browser. Resolves once the server has given Photon a token,
  * or with an error (cancelled, refused, timed out after 5 minutes).
  */
 export async function signInMcp(store: McpAuthStore, url: string, opts: { timeoutMs?: number } = {}): Promise<{ ok: true } | { ok: false; error: string }> {
@@ -124,15 +124,15 @@ export async function signInMcp(store: McpAuthStore, url: string, opts: { timeou
     const err = q.searchParams.get('error')
     const c = q.searchParams.get('code')
     if (q.searchParams.get('state') !== state) {
-      res.writeHead(400, { 'content-type': 'text/html' }).end(PAGE('Sign-in didn’t match', 'Start it again from LocalClaude.'))
+      res.writeHead(400, { 'content-type': 'text/html' }).end(PAGE('Sign-in didn’t match', 'Start it again from Photon.'))
       return
     }
     if (err || !c) {
-      res.writeHead(200, { 'content-type': 'text/html' }).end(PAGE('Not signed in', 'You can close this tab and try again from LocalClaude.'))
+      res.writeHead(200, { 'content-type': 'text/html' }).end(PAGE('Not signed in', 'You can close this tab and try again from Photon.'))
       rejectCode(new Error(q.searchParams.get('error_description') || err || 'The server didn’t sign you in.'))
       return
     }
-    res.writeHead(200, { 'content-type': 'text/html' }).end(PAGE('Signed in', 'You can close this tab and go back to LocalClaude.'))
+    res.writeHead(200, { 'content-type': 'text/html' }).end(PAGE('Signed in', 'You can close this tab and go back to Photon.'))
     resolveCode(c)
   })
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
@@ -147,7 +147,7 @@ export async function signInMcp(store: McpAuthStore, url: string, opts: { timeou
     await shell.openExternal(provider.authUrl.href)
     const c = await code
     const second = await auth(provider, { serverUrl: u, authorizationCode: c })
-    return second === 'AUTHORIZED' ? { ok: true } : { ok: false, error: 'The server didn’t give LocalClaude a token.' }
+    return second === 'AUTHORIZED' ? { ok: true } : { ok: false, error: 'The server didn’t give Photon a token.' }
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) }
   } finally {

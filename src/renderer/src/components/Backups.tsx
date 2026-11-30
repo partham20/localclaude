@@ -31,7 +31,7 @@ export function BackupsPanel(props: { settings: AppSettings; onChange: (p: Parti
       <h2>Backups</h2>
       <p className="muted small">
         A backup holds everything: chats with their images, projects with their files and instructions, memory and artifacts, protected with a
-        password you choose. LocalClaude’s own data only opens on this machine; a backup opens on any computer with LocalClaude and the password.
+        password you choose. Photon’s own data only opens on this machine; a backup opens on any computer with Photon and the password.
       </p>
       <div className="row gap">
         <button className="btn" onClick={() => setAsk('saveAs')}>
@@ -64,7 +64,7 @@ export function BackupsPanel(props: { settings: AppSettings; onChange: (p: Parti
         <span>
           <b>Back up automatically</b>
           <span className="muted small">
-            A new backup every day or week while LocalClaude is open; the oldest are removed. Pick a OneDrive, Dropbox or USB folder to keep a copy off
+            A new backup every day or week while Photon is open; the oldest are removed. Pick a OneDrive, Dropbox or USB folder to keep a copy off
             this computer.
           </span>
         </span>

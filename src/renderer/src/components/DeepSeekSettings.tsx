@@ -7,7 +7,7 @@ import { api } from '../api'
 import { Icon } from './Icon'
 
 const VIA: Record<NonNullable<DeepSeekStatus['via']>, string> = {
-  app: 'installed by LocalClaude',
+  app: 'installed by Photon',
   global: 'installed with npm',
   path: 'the dsh command on your PATH',
   custom: 'your own command',
@@ -21,7 +21,7 @@ function useDeepSeekStatus(): [DeepSeekStatus | null, () => void] {
   return [st, refresh]
 }
 
-/** Whether dsh is there, and a button that installs it into LocalClaude's own folder. */
+/** Whether dsh is there, and a button that installs it into Photon's own folder. */
 export function DeepSeekInstall({ onChanged }: { onChanged?: () => void }) {
   const [st, refresh] = useDeepSeekStatus()
   const [log, setLog] = useState('')
@@ -54,7 +54,7 @@ export function DeepSeekInstall({ onChanged }: { onChanged?: () => void }) {
       ) : (
         <>
           <p className="muted small">
-            DeepSeek Harness isn’t installed yet. LocalClaude can install it into its own folder (about 1 GB, it needs npm from Node.js), and runs it on its
+            DeepSeek Harness isn’t installed yet. Photon can install it into its own folder (about 1 GB, it needs npm from Node.js), and runs it on its
             own runtime. Or run <code>npm i -g {DSH_PACKAGE}</code> yourself.
           </p>
           <div className="row gap">
@@ -148,7 +148,7 @@ export function DeepSeekPanel(props: { settings: AppSettings; auth: AuthStatus; 
         {props.auth.deepseekKey ? (
           <>
             <p className="muted small deepseek-key-status">
-              {props.auth.deepseekKey === 'env' ? 'Set by DEEPSEEK_API_KEY when LocalClaude started.' : 'A key is saved, encrypted on this machine.'}
+              {props.auth.deepseekKey === 'env' ? 'Set by DEEPSEEK_API_KEY when Photon started.' : 'A key is saved, encrypted on this machine.'}
             </p>
             {props.auth.deepseekKey === 'saved' && (
               <div className="row gap">
@@ -228,7 +228,7 @@ export function DeepSeekPanel(props: { settings: AppSettings; auth: AuthStatus; 
       </div>
 
       <div className="field">
-        <label>How LocalClaude starts dsh</label>
+        <label>How Photon starts dsh</label>
         <input
           className="input mono"
           placeholder="Automatic"
@@ -240,8 +240,8 @@ export function DeepSeekPanel(props: { settings: AppSettings; auth: AuthStatus; 
           onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
         />
         <p className="muted small">
-          Leave empty to find it: LocalClaude’s own install, then npm’s global folder, then <code>dsh</code> on your PATH. Or give a command, or the path to
-          dsh’s <code>lib/bin.js</code> to run it on LocalClaude’s runtime. Tools run in dsh’s sandbox: “Ask permissions” keeps writes inside the chat’s
+          Leave empty to find it: Photon’s own install, then npm’s global folder, then <code>dsh</code> on your PATH. Or give a command, or the path to
+          dsh’s <code>lib/bin.js</code> to run it on Photon’s runtime. Tools run in dsh’s sandbox: “Ask permissions” keeps writes inside the chat’s
           folder, Plan mode is read-only, and Full access lifts the sandbox.
         </p>
       </div>

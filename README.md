@@ -1,8 +1,8 @@
-# LocalClaude
+# Photon
 
 [![CI](https://github.com/partham20/localclaude/actions/workflows/ci.yml/badge.svg)](https://github.com/partham20/localclaude/actions/workflows/ci.yml)
 
-A personal desktop app for Claude on **Windows and Linux**, powered by **Claude Code** through the official Claude Agent SDK, running on **your Claude subscription** (Pro / Max), a subscription token, or a Console API key if you'd rather pay as you go.
+Photon (formerly LocalClaude) is a personal desktop app for Claude on **Windows and Linux**, powered by **Claude Code** through the official Claude Agent SDK, running on **your Claude subscription** (Pro / Max), a subscription token, or a Console API key if you'd rather pay as you go.
 
 Everything runs and is stored **on this machine only**. Chats, settings and MCP config are encrypted with a key bound to this computer's machine ID, so copying the data folder to another PC won't open it, and nothing syncs to claude.ai.
 
@@ -17,7 +17,7 @@ Everything runs and is stored **on this machine only**. Chats, settings and MCP 
 | Voice typing | The mic button under the reply box: talk, click again, and what you said is written into the box for you to check before sending. By default Whisper turns speech into text on your own computer (the server, in the browser version). The admin can also add a Gemini or Groq API key so people can pick one of those (better with mixed languages; the recording then goes to Google or Groq, and Whisper takes over if the free limit runs out). The Whisper model downloads once from Hugging Face the first time anyone uses the mic (Base is about 80 MB; pick Tiny or Small in **Settings → General → Voice typing**). Recordings can be up to 2 minutes |
 | Read aloud | The speaker button under each reply reads it out with your device's own voices (code blocks are skipped); click again to stop |
 | Research mode | The telescope button under the reply box: Claude plans sub-questions, runs many web searches, reads the best pages in full and ends with a report with numbered citations and a Sources list, saved as a Markdown artifact. Stays on in that chat until you click it again |
-| Scheduled tasks | **Scheduled** in the sidebar: a prompt Claude runs by itself once, every hour, every day, on weekdays or on days you pick, in your time zone, each run in a new chat (in a folder or project you choose, optionally in research mode) with the usual "finished" notification. **Run now**, switch off, edit or delete any time. LocalClaude has to be running; a run missed by more than 12 hours is skipped |
+| Scheduled tasks | **Scheduled** in the sidebar: a prompt Claude runs by itself once, every hour, every day, on weekdays or on days you pick, in your time zone, each run in a new chat (in a folder or project you choose, optionally in research mode) with the usual "finished" notification. **Run now**, switch off, edit or delete any time. Photon has to be running; a run missed by more than 12 hours is skipped |
 | Search | The sidebar search covers chat titles and the text inside messages; **Ctrl+F** finds words in the open chat. Claude can also look up and read your earlier chats when you mention them |
 | Images | Images you attach show as thumbnails in the chat, and so do screenshots tools return (computer use, image files Claude reads). Click for full size, copy or save; editing or retrying a message sends its images again |
 | Claude Code-style transcript | `● Update(file)` tool rows with `⎿` summaries, numbered diffs for every edit, Normal/Verbose view (Ctrl+O), animated working status |
@@ -27,7 +27,7 @@ Everything runs and is stored **on this machine only**. Chats, settings and MCP 
 | DeepSeek Harness | A second harness: chats can run on [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh) with DeepSeek models instead of Claude Code, in the same chat window with the same tool cards and permission prompts. Switch any chat from its model menu or with Ctrl+K → *Switch harness*, even mid-conversation (the earlier messages go along). See [DeepSeek Harness](#deepseek-harness) |
 | OpenCode | A third harness: chats can run on [OpenCode](https://github.com/anomalyco/opencode), the open-source coding agent, with 75+ providers (OpenAI, Gemini, OpenRouter, Groq, xAI, Mistral, DeepSeek, Bedrock, Azure, GitHub Copilot…), local models, or OpenCode Zen's free models with no account. Downloaded on first use. See [OpenCode](#opencode) |
 | Projects | Group chats with shared instructions, knowledge, memory and a working folder. Knowledge files can be PDFs, Word, PowerPoint and Excel files, notes, code or data; when there's too much to send with every message Claude searches it instead. Link a folder (like part of your Obsidian vault) and it stays in sync. The project page shows how much of Claude's context it uses and lists every artifact from its chats |
-| Obsidian | Link your vault (found automatically) and it becomes LocalClaude's knowledge store: Claude searches and reads your notes in any chat, saves notes when you ask, and your chats (with images) and memory are kept as notes. One switch in Settings → Obsidian turns it all off without unlinking |
+| Obsidian | Link your vault (found automatically) and it becomes Photon's knowledge store: Claude searches and reads your notes in any chat, saves notes when you ask, and your chats (with images) and memory are kept as notes. One switch in Settings → Obsidian turns it all off without unlinking |
 | Files changed | A side panel lists every file Claude edited in the chat with its diffs, open it (or in VS Code), and undo the changes |
 | Tasks, git and worktrees | Claude's task list shows above the reply box while it works. The header shows the folder's git branch and uncommitted changes; a new chat can work in its own git worktree on a new branch |
 | Memory | Claude remembers useful facts across chats, per project or globally, and you can view, edit or delete them (project page, Settings → Memory & data). Encrypted like everything else |
@@ -35,7 +35,7 @@ Everything runs and is stored **on this machine only**. Chats, settings and MCP 
 | Export & import | Export a chat as Markdown, or selected chats / a project / everything as a ZIP of Markdown chats, images, artifacts, knowledge files, instructions, memory and a context summary. Import an export back, here or on another computer (Ctrl+Shift+E to export) |
 | Backups | Password-protected backups of everything, by hand or automatically every day or week to a folder you choose (keeping the latest few). They open on any computer with your password |
 | Computer use | Optional: Claude sees your screen and uses the mouse and keyboard, like computer use in the Claude app (see below) |
-| Remote Control | Keep working from your phone: the phone button in the top bar (or typing `/remote-control`) starts Claude Code's Remote Control for the chat's folder. Use it from the Code tab of the Claude mobile app or claude.ai/code; LocalClaude shows the link and a QR code, and asks Claude Code's questions (turning it on, trusting the folder) in the app |
+| Remote Control | Keep working from your phone: the phone button in the top bar (or typing `/remote-control`) starts Claude Code's Remote Control for the chat's folder. Use it from the Code tab of the Claude mobile app or claude.ai/code; Photon shows the link and a QR code, and asks Claude Code's questions (turning it on, trusting the folder) in the app |
 | Context meter | Ring in the composer shows how full the context window is, with a per-category breakdown |
 | Full Claude Code toolset | Read/edit/create files, run shell commands, search the web, fetch pages, subagents, to-do lists |
 | Permission prompts | Allow once / Always allow / Deny with a note, like the Claude app |
@@ -45,7 +45,7 @@ Everything runs and is stored **on this machine only**. Chats, settings and MCP 
 | Working folders | Pick a folder per chat, add extra folders anytime |
 | Attachments | Images (paste, drag-drop, 📎) go to Claude; other files are attached as `@path` mentions |
 | Slash commands & skills | Type `/` for your commands and skills (from `~/.claude` and the project's `.claude/`) |
-| Skills | Settings → Skills lists your skills, the default folder's and plugins'. Switch any off for LocalClaude chats, write or edit one, or add one from a folder or a `.zip` / `.skill` file |
+| Skills | Settings → Skills lists your skills, the default folder's and plugins'. Switch any off for Photon chats, write or edit one, or add one from a folder or a `.zip` / `.skill` file |
 | Plugins | Settings → Plugins: browse Claude Code's plugin directory and any marketplace you add (GitHub repo, git URL or folder), install, switch on and off, update and uninstall, all through Claude Code's own `claude plugin` commands |
 | Connectors | Settings → Connectors: popular connectors (Notion, Linear, Sentry, Atlassian, GitHub, Context7 and more) in one click, **Sign in** in the browser for servers that use OAuth (tokens kept encrypted and refreshed), and copy servers Claude Code already has |
 | Browser | Toggle "Use my Chrome browser" (Claude in Chrome extension), or add the Playwright connector |
@@ -56,7 +56,7 @@ Everything runs and is stored **on this machine only**. Chats, settings and MCP 
 | Usage | Status line shows your plan's 5-hour window usage and reset time; Settings → Usage shows every limit (labelled as subscription usage while chats bill a Console key) |
 | Response styles | Concise, Explanatory, Formal and more, per chat or as the default, plus your own |
 | Notifications & titles | A notification when Claude finishes or needs you while the app is in the background; new chats get a short AI-written title |
-| Quick access | A global shortcut (Ctrl+Alt+Space by default) brings LocalClaude forward with a new chat; the window remembers its size and place; right-click menus for copy, paste, spelling and links |
+| Quick access | A global shortcut (Ctrl+Alt+Space by default) brings Photon forward with a new chat; the window remembers its size and place; right-click menus for copy, paste, spelling and links |
 | Personal instructions | Settings → General: what Claude should call you (also shown in the sidebar), and instructions added to every chat |
 | First-run setup | A setup screen with three ways to sign in: your Claude subscription in the browser, a token from `claude setup-token`, or a Console API key. Then pick a theme and accent. Tokens and keys are stored encrypted and locked to your OS account by the system keychain |
 | Make it yours | **Settings → Appearance:** light/dark/system, 9 themes, any accent, every single color, interface/reply/code fonts (or any installed font), zoom, reply size, chat width, density, corners, frosted glass, glow, animations, message style and your own CSS; copy your look to another computer. **Settings → Keyboard:** rebind every shortcut. See [MODS.md](MODS.md) |
@@ -84,11 +84,11 @@ On first launch, a setup screen asks how to sign in:
 - **Auth token**: paste a token from `claude setup-token` (details below). Good for a computer that can't open a browser.
 - **Console API key**: paste a key from the Anthropic Console. Everything then bills that key; no subscription needed (Remote Control and plan usage need one, so they're off).
 
-Tokens and keys are kept in LocalClaude's encrypted store (AES-256 with a machine-bound key, plus Electron safeStorage: Windows DPAPI, the macOS Keychain, or the Linux Secret Service), never sent back to the window, and left out of exports and backups. Then pick a theme and an accent; everything else is in Settings → Appearance.
+Tokens and keys are kept in Photon's encrypted store (AES-256 with a machine-bound key, plus Electron safeStorage: Windows DPAPI, the macOS Keychain, or the Linux Secret Service), never sent back to the window, and left out of exports and backups. Then pick a theme and an accent; everything else is in Settings → Appearance.
 
 ## Sign in with a subscription token instead
 
-If you'd rather not sign in through the browser on a machine (or it can't open one), you can give LocalClaude a long-lived token for your Claude Pro or Max subscription. LocalClaude passes `CLAUDE_CODE_OAUTH_TOKEN` through to every Claude Code process it starts, so when it's set the app skips the sign-in screen and uses your subscription, the same as a normal sign-in.
+If you'd rather not sign in through the browser on a machine (or it can't open one), you can give Photon a long-lived token for your Claude Pro or Max subscription. Photon passes `CLAUDE_CODE_OAUTH_TOKEN` through to every Claude Code process it starts, so when it's set the app skips the sign-in screen and uses your subscription, the same as a normal sign-in.
 
 **1. Get a token.** On any machine where Claude Code is installed and you're logged in, run:
 
@@ -98,9 +98,9 @@ claude setup-token
 
 It opens the browser once to confirm, then prints a token that starts with `sk-ant-oat01-`. Copy it. It's a password for your subscription: don't share it, commit it, or paste it into chats.
 
-**2. Give it to LocalClaude.** The easy way: choose **Auth token** on the setup screen (or Settings → Account & privacy → Subscription token) and paste it. It's stored encrypted and **Sign out** removes it.
+**2. Give it to Photon.** The easy way: choose **Auth token** on the setup screen (or Settings → Account & privacy → Subscription token) and paste it. It's stored encrypted and **Sign out** removes it.
 
-Or set it as an environment variable on the machine that runs LocalClaude (it wins over a pasted token):
+Or set it as an environment variable on the machine that runs Photon (it wins over a pasted token):
 
 **Windows** (Command Prompt or PowerShell):
 
@@ -108,7 +108,7 @@ Or set it as an environment variable on the machine that runs LocalClaude (it wi
 setx CLAUDE_CODE_OAUTH_TOKEN "sk-ant-oat01-..."
 ```
 
-Then quit LocalClaude completely and start it again. `setx` only affects programs started after it runs, so an open LocalClaude (or the terminal you ran it in) won't see the token until it's restarted. To remove it later: `reg delete HKCU\Environment /v CLAUDE_CODE_OAUTH_TOKEN /f`, then restart the app.
+Then quit Photon completely and start it again. `setx` only affects programs started after it runs, so an open Photon (or the terminal you ran it in) won't see the token until it's restarted. To remove it later: `reg delete HKCU\Environment /v CLAUDE_CODE_OAUTH_TOKEN /f`, then restart the app.
 
 **Linux:** add this line to `~/.bashrc` (or `~/.zshrc` if you use zsh):
 
@@ -116,7 +116,7 @@ Then quit LocalClaude completely and start it again. `setx` only affects program
 export CLAUDE_CODE_OAUTH_TOKEN="sk-ant-oat01-..."
 ```
 
-Then run `source ~/.bashrc` (or open a new terminal) and start LocalClaude from that terminal. Apps started from your desktop's menu or dock don't read `~/.bashrc`; to use one of those, put the same line in `~/.profile` too and log out and back in. To remove the token, delete the line(s) and do the same.
+Then run `source ~/.bashrc` (or open a new terminal) and start Photon from that terminal. Apps started from your desktop's menu or dock don't read `~/.bashrc`; to use one of those, put the same line in `~/.profile` too and log out and back in. To remove the token, delete the line(s) and do the same.
 
 **macOS:** same as Linux, using `~/.zshrc` (the default shell).
 
@@ -134,9 +134,9 @@ Each release also has builds you can run without installing anything:
 
 | File | How to run it |
 |---|---|
-| `LocalClaude-<version>-win-x64-portable.zip` | Windows 10/11 x64. Right-click → **Extract All**, open the folder, run `LocalClaude.exe`. Keep the whole folder together; move it anywhere, including a USB drive |
-| `LocalClaude-<version>-linux-x64-portable.tar.gz` | Any x64 Linux desktop (glibc). `tar xzf LocalClaude-*-linux-x64-portable.tar.gz`, then run `./localclaude` inside the folder. Needs no FUSE, unlike the AppImage |
-| `LocalClaude-<version>.AppImage` | Also portable: `chmod +x` it and run it. Needs `libfuse2` (`sudo apt install libfuse2t64` on Ubuntu 24.04) |
+| `Photon-<version>-win-x64-portable.zip` | Windows 10/11 x64. Right-click → **Extract All**, open the folder, run `Photon.exe`. Keep the whole folder together; move it anywhere, including a USB drive |
+| `Photon-<version>-linux-x64-portable.tar.gz` | Any x64 Linux desktop (glibc). `tar xzf Photon-*-linux-x64-portable.tar.gz`, then run `./localclaude` inside the folder. Needs no FUSE, unlike the AppImage |
+| `Photon-<version>.AppImage` | Also portable: `chmod +x` it and run it. Needs `libfuse2` (`sudo apt install libfuse2t64` on Ubuntu 24.04) |
 
 Notes:
 
@@ -149,7 +149,7 @@ To build them yourself (on the OS you're targeting): `npm run dist:portable:win`
 
 ## Self-host it (use it from any browser)
 
-Server mode runs LocalClaude on a machine you own, such as an always-on Linux box, and serves it to a browser
+Server mode runs Photon on a machine you own, such as an always-on Linux box, and serves it to a browser
 over HTTPS. You can then chat from a guest PC without signing in to Claude there. It has its own sign-in
 (password plus an authenticator code), runs in Docker, and is published through a Cloudflare Tunnel, so no
 ports are opened. Setup takes about ten minutes: see **[docs/self-hosting.md](docs/self-hosting.md)**.
@@ -164,10 +164,10 @@ docker compose up -d --build
 Build on the OS you're targeting:
 
 ```bash
-# Windows → release/LocalClaude-Setup-<version>.exe and the portable .zip
+# Windows → release/Photon-Setup-<version>.exe and the portable .zip
 npm run dist:win
 
-# Linux → release/LocalClaude-<version>.AppImage, the .deb and the portable .tar.gz
+# Linux → release/Photon-<version>.AppImage, the .deb and the portable .tar.gz
 npm run dist:linux
 ```
 
@@ -181,14 +181,14 @@ Turn it on in **Settings → Tools & computer → Let Claude use this computer**
 
 - **Built in, no extra install.** Screenshots come from Electron; input goes through Windows' own `SendInput` API (via a small PowerShell helper) or `xdotool` on Linux (X11 only; Wayland isn't supported).
 - **Permission prompts apply.** In "Ask permissions" mode every action asks first. Choose "Always allow" only if you're comfortable with that.
-- **Claude can't operate LocalClaude itself.** Clicks on the LocalClaude window and keystrokes while it's focused are refused, so Claude can't approve its own permission prompts. Minimize LocalClaude or move it to another monitor while Claude works.
+- **Claude can't operate Photon itself.** Clicks on the Photon window and keystrokes while it's focused are refused, so Claude can't approve its own permission prompts. Minimize Photon or move it to another monitor while Claude works.
 - **Primary display only.** Each screenshot is scaled to fit 1280×800 and costs about the same as any image you attach.
 
-Anthropic's built-in computer use in the Claude Code CLI is macOS-only, and **Cowork** is a feature of the Claude desktop app with no SDK access, so neither can be used here directly. This tool is LocalClaude's own implementation of the same idea.
+Anthropic's built-in computer use in the Claude Code CLI is macOS-only, and **Cowork** is a feature of the Claude desktop app with no SDK access, so neither can be used here directly. This tool is Photon's own implementation of the same idea.
 
 ## Command guard (Settings → Safety)
 
-LocalClaude checks every command and file change Claude Code is about to make, in every permission mode, and stops the risky ones. It runs as a Claude Code `PreToolUse` hook, so Full access doesn't skip it.
+Photon checks every command and file change Claude Code is about to make, in every permission mode, and stops the risky ones. It runs as a Claude Code `PreToolUse` hook, so Full access doesn't skip it.
 
 - **Ask me** (the default): a risky call shows an amber card with the reason. *Allow once*, *Allow for this chat* (that kind of command won't ask again in this chat), or *Deny* with a note for Claude. Claude Code doesn't ask a second time about a call you allowed here. No answer within about 10 minutes counts as no.
 - **Block**: risky calls never run; Claude is told why and asks you to do it yourself.
@@ -200,7 +200,7 @@ It covers Claude Code chats. DeepSeek Harness and OpenCode chats use their own s
 
 ## How "subscription only" is enforced
 
-LocalClaude removes `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` and the Bedrock/Vertex/Foundry switches from the environment of every Claude Code process it starts. It keeps `CLAUDE_CODE_OAUTH_TOKEN`, since that's a subscription token ([above](#sign-in-with-a-subscription-token-instead)). Requests go through your Claude.ai login or that token, with one exception: if you add a Console API key (below), chats and designs bill that key instead.
+Photon removes `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` and the Bedrock/Vertex/Foundry switches from the environment of every Claude Code process it starts. It keeps `CLAUDE_CODE_OAUTH_TOKEN`, since that's a subscription token ([above](#sign-in-with-a-subscription-token-instead)). Requests go through your Claude.ai login or that token, with one exception: if you add a Console API key (below), chats and designs bill that key instead.
 
 Each chat's status line shows what Claude Code itself reports it is using (its `apiKeySource`). On the subscription, as expected, it shows nothing. With the Console key it shows "API key". If the report disagrees with what the app expects (an API key when chats should use the subscription, or the subscription when they should use the key), it shows a ⚠ warning there instead.
 
@@ -224,30 +224,30 @@ Anthropic currently lets the Agent SDK use your subscription's normal usage limi
 
 ## DeepSeek Harness
 
-LocalClaude can run a chat on [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`), DeepSeek's open-source coding agent, instead of Claude Code. You can use it with no Claude account at all (pick **DeepSeek Harness** on the setup screen), or next to your subscription and switch per chat.
+Photon can run a chat on [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`), DeepSeek's open-source coding agent, instead of Claude Code. You can use it with no Claude account at all (pick **DeepSeek Harness** on the setup screen), or next to your subscription and switch per chat.
 
-1. **Get dsh.** In **Settings → DeepSeek**, click **Install DeepSeek Harness**: it goes into LocalClaude's own folder (about 1 GB; it needs `npm` from Node.js to download). Or install it yourself with `npm i -g @deepseek-ai/dsh`. LocalClaude finds its own copy, then npm's global folder, then a `dsh` command on your PATH, or you can give the command in Settings.
+1. **Get dsh.** In **Settings → DeepSeek**, click **Install DeepSeek Harness**: it goes into Photon's own folder (about 1 GB; it needs `npm` from Node.js to download). Or install it yourself with `npm i -g @deepseek-ai/dsh`. Photon finds its own copy, then npm's global folder, then a `dsh` command on your PATH, or you can give the command in Settings.
 2. **Add your DeepSeek API key** (from [platform.deepseek.com](https://platform.deepseek.com/api_keys)) on the setup screen or in Settings → DeepSeek. It's kept in the encrypted vault like the Console key and passed to dsh as `DEEPSEEK_API_KEY`. A `DEEPSEEK_API_KEY` in your environment wins over the saved one.
 3. **Pick where new chats go**: *New chats use* in Settings → DeepSeek, or Ctrl+K → *Switch harness: new chats use…*. Each chat's model menu has a **Harness** section to switch that chat.
 
-How it works: each open DeepSeek chat starts `dsh --profile acp` and talks to it over the [Agent Client Protocol](https://agentclientprotocol.com). dsh needs Node 24.9+, which Electron already ships, so when LocalClaude can find dsh's files it runs dsh on its own runtime and you don't need a newer Node. dsh's sessions are resumed when the chat reopens.
+How it works: each open DeepSeek chat starts `dsh --profile acp` and talks to it over the [Agent Client Protocol](https://agentclientprotocol.com). dsh needs Node 24.9+, which Electron already ships, so when Photon can find dsh's files it runs dsh on its own runtime and you don't need a newer Node. dsh's sessions are resumed when the chat reopens.
 
 - **Billing:** DeepSeek chats bill your DeepSeek account, never your Claude plan.
 - **Models and reasoning:** the model menu lists dsh's own models (V4 Flash, V4 Pro…) and its reasoning levels (Off, Low, High, Max).
 - **Permissions:** dsh runs tools in its own sandbox. *Ask permissions*, *Auto-accept edits* and *Auto* keep writes inside the chat's folder and ask before stepping outside it; *Plan mode* is read-only; *Full access* lifts the sandbox.
 - **Your MCP servers** (stdio and HTTP, with the token of a connector you signed in to) are passed to dsh too, and so are the MCP servers of enabled plugins. Your name, custom instructions, the project's instructions and the list of your skills that are on (what each is for and where its `SKILL.md` is) go with the first message, so DeepSeek reads a skill when a task matches it. Plugins' slash commands, agents and hooks are Claude Code features and stay in Claude Code chats.
 - **Switching harness** keeps the chat. The new harness gets the earlier messages as context with your next message; rewind points from before the switch go away.
-- **Not available in DeepSeek chats yet:** rewind, images, artifacts, memory and chat search (those are LocalClaude tools built for Claude Code). Designs always use Claude Code.
+- **Not available in DeepSeek chats yet:** rewind, images, artifacts, memory and chat search (those are Photon tools built for Claude Code). Designs always use Claude Code.
 
 ## OpenCode
 
-LocalClaude can run a chat on [OpenCode](https://github.com/anomalyco/opencode), the open-source coding agent, instead of Claude Code. You can use it with no Claude account at all (pick **OpenCode** on the setup screen), or next to your subscription and switch per chat.
+Photon can run a chat on [OpenCode](https://github.com/anomalyco/opencode), the open-source coding agent, instead of Claude Code. You can use it with no Claude account at all (pick **OpenCode** on the setup screen), or next to your subscription and switch per chat.
 
-1. **Get OpenCode.** On the setup screen or in **Settings → OpenCode**, click **Download OpenCode**. LocalClaude fetches OpenCode's official build for your computer (`@opencode/cli-windows-x64`, `-linux-x64`…) from the npm registry, about 120 MB, checks it against the registry's sha512 checksum, and keeps it in its own folder. Nothing is installed system-wide, and the installers don't get bigger. **Update OpenCode** in the same place fetches the newest version. If you installed OpenCode yourself, LocalClaude finds it too (`~/.opencode/bin`, then `opencode` on your PATH), or give its path in Settings.
+1. **Get OpenCode.** On the setup screen or in **Settings → OpenCode**, click **Download OpenCode**. Photon fetches OpenCode's official build for your computer (`@opencode/cli-windows-x64`, `-linux-x64`…) from the npm registry, about 120 MB, checks it against the registry's sha512 checksum, and keeps it in its own folder. Nothing is installed system-wide, and the installers don't get bigger. **Update OpenCode** in the same place fetches the newest version. If you installed OpenCode yourself, Photon finds it too (`~/.opencode/bin`, then `opencode` on your PATH), or give its path in Settings.
 2. **Pick models.** It starts with OpenCode Zen's free models. Add keys for OpenAI, Gemini, Anthropic, OpenRouter, xAI, Groq, Mistral, Together, Fireworks, Moonshot, Z.AI, Qwen, Ollama Cloud, Hugging Face, Vercel AI Gateway, GitHub Copilot or OpenCode Zen in **Settings → OpenCode → Provider keys** (or any other provider by the variable name it reads). Keys are kept in the encrypted vault and handed to OpenCode as environment variables when a chat starts; your DeepSeek key is passed on too. Accounts you connected with `opencode auth login`, and your own `opencode.json` (local models through Ollama or LM Studio, custom providers), work as well.
 3. **Pick where new chats go**: *New chats use* in Settings → OpenCode, or Ctrl+K → *Switch harness: new chats use OpenCode*. Each chat's model menu has a **Harness** section to switch that chat, and lists OpenCode's models grouped by provider, with a filter box.
 
-How it works: each open OpenCode chat starts `opencode acp` and talks to it over the [Agent Client Protocol](https://agentclientprotocol.com), like DeepSeek chats. OpenCode's sessions are resumed when the chat reopens. LocalClaude turns OpenCode's self-updates and session sharing off (it updates OpenCode itself).
+How it works: each open OpenCode chat starts `opencode acp` and talks to it over the [Agent Client Protocol](https://agentclientprotocol.com), like DeepSeek chats. OpenCode's sessions are resumed when the chat reopens. Photon turns OpenCode's self-updates and session sharing off (it updates OpenCode itself).
 
 - **Billing:** each provider bills its own account; the free models cost nothing. Never your Claude plan.
 - **Permissions:** *Ask permissions* asks before commands, file edits, web fetches and work outside the chat's folder; *Auto-accept edits* lets edits through; *Plan mode* switches to OpenCode's read-only **plan** agent (otherwise it's the **build** agent); *Full access* allows everything.
@@ -255,16 +255,16 @@ How it works: each open OpenCode chat starts `opencode acp` and talks to it over
 - **Your MCP servers** (stdio and HTTP), plugins' MCP servers, your name, instructions and skills reach OpenCode the same way they reach DeepSeek chats.
 - **Not available in OpenCode chats yet:** rewind, artifacts, memory and chat search. Designs always use Claude Code.
 
-OpenCode is © 2025 opencode and released under the MIT License. LocalClaude downloads and runs OpenCode's own builds unmodified; it isn't made by, or affiliated with, the OpenCode team.
+OpenCode is © 2025 opencode and released under the MIT License. Photon downloads and runs OpenCode's own builds unmodified; it isn't made by, or affiliated with, the OpenCode team.
 
 ## How "this machine only" works
 
 - **Storage:** `vault/` in the app-data folder (Settings → About shows it). Every file is AES-256-GCM encrypted with a key derived (scrypt) from the OS machine ID (Windows `MachineGuid`, Linux `/etc/machine-id`). On top of that, Electron safeStorage adds Windows DPAPI or the Linux keyring.
 - **Another PC:** the data refuses to open and shows a lock screen. The only option there is to erase it and start fresh.
-- **Your Claude account elsewhere:** these chats never reach claude.ai, so the Claude app on other devices can't see them. Claude Code's own cloud Artifact tool and its auto-memory files are turned off in LocalClaude's sessions; artifacts and memory stay in LocalClaude's encrypted storage.
-- **Backups and exports are the way out:** a backup is encrypted with your password and opens on any computer with LocalClaude. An export is plain Markdown (and JSON for the backup inside it), not encrypted, so treat the file like the chats themselves. Importing either on another computer is how you move your data; imported chats whose Claude Code transcript isn't there send their earlier messages to Claude as context on the next turn.
-- **Obsidian:** notes LocalClaude writes into your vault (chats, memory, notes Claude saves) are ordinary Markdown files there, not encrypted, so that Obsidian can read them. They're only written when you turn those options on.
-- **Remote Control:** sessions you use from your phone run on this computer, but they go through claude.ai to reach your phone, like Remote Control in Claude Code. Your LocalClaude chats aren't shared. Trusting a folder for it sets the same flag in `~/.claude.json` that Claude Code's trust prompt sets.
+- **Your Claude account elsewhere:** these chats never reach claude.ai, so the Claude app on other devices can't see them. Claude Code's own cloud Artifact tool and its auto-memory files are turned off in Photon's sessions; artifacts and memory stay in Photon's encrypted storage.
+- **Backups and exports are the way out:** a backup is encrypted with your password and opens on any computer with Photon. An export is plain Markdown (and JSON for the backup inside it), not encrypted, so treat the file like the chats themselves. Importing either on another computer is how you move your data; imported chats whose Claude Code transcript isn't there send their earlier messages to Claude as context on the next turn.
+- **Obsidian:** notes Photon writes into your vault (chats, memory, notes Claude saves) are ordinary Markdown files there, not encrypted, so that Obsidian can read them. They're only written when you turn those options on.
+- **Remote Control:** sessions you use from your phone run on this computer, but they go through claude.ai to reach your phone, like Remote Control in Claude Code. Your Photon chats aren't shared. Trusting a folder for it sets the same flag in `~/.claude.json` that Claude Code's trust prompt sets.
 - **Claude Code transcripts:** Claude Code also keeps its own plain-text session transcripts under `~/.claude/projects`, which is how chats resume. They're on this machine only, but they are not encrypted.
 - **Reinstalling the OS** changes the machine ID. The app then treats the PC as a new machine, so old chats are lost by design.
 
@@ -291,7 +291,7 @@ npm run test:web   # server mode in a real browser (needs Playwright): setup wit
 
 `test:e2e` runs three suites: the app signed in; the setup screen, Appearance, Keyboard, the command palette and the example mod (signed out, `node test/e2e/launch.mjs --setup` runs just that one); and DeepSeek Harness with a scripted dsh that speaks ACP (`--deepseek`).
 
-`node test/packaged-smoke.mjs release/win-unpacked/LocalClaude.exe` (or `release/linux-unpacked/localclaude`) launches a packaged build with a throwaway profile and checks its window comes up. The Portable builds and Release workflows run it, so nothing is released unless the packaged app starts.
+`node test/packaged-smoke.mjs release/win-unpacked/Photon.exe` (or `release/linux-unpacked/localclaude`) launches a packaged build with a throwaway profile and checks its window comes up. The Portable builds and Release workflows run it, so nothing is released unless the packaged app starts.
 
 The end-to-end tests run the real app (main process, preload and UI) with a stand-in for Claude Code that speaks the same protocol, in a throwaway profile, so they need no account or network. Set `LOCALCLAUDE_E2E_SHOTS=folder` to save screenshots. CI runs them on Windows and Linux.
 

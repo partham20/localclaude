@@ -49,14 +49,14 @@ export function deepseekModelLabel(value: string, models = DEEPSEEK_MODELS): str
 export interface DeepSeekStatus {
   /** dsh was found */
   found: boolean
-  /** where: installed by LocalClaude, npm's global folder, a dsh command on PATH, or your own command */
+  /** where: installed by Photon, npm's global folder, a dsh command on PATH, or your own command */
   via?: 'app' | 'global' | 'path' | 'custom' | 'env'
   /** the dsh entry file or command */
   location?: string
   version?: string
-  /** a DeepSeek API key is saved in LocalClaude, or DEEPSEEK_API_KEY is set */
+  /** a DeepSeek API key is saved in Photon, or DEEPSEEK_API_KEY is set */
   key?: 'saved' | 'env'
-  /** npm is available, so LocalClaude can install dsh for you */
+  /** npm is available, so Photon can install dsh for you */
   canInstall: boolean
   /** an install is running now */
   installing: boolean

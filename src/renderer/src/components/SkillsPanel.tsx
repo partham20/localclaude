@@ -1,5 +1,5 @@
 // Settings → Skills: the skills Claude Code loads (yours, the default folder's, and plugins'), switched on and
-// off for LocalClaude chats, written and edited here, or added from a folder or a .zip / .skill file.
+// off for Photon chats, written and edited here, or added from a folder or a .zip / .skill file.
 import { useEffect, useMemo, useState } from 'react'
 import { skillNameError, type SkillDraft, type SkillInfo } from '../../../shared/extensions'
 import type { AppSettings } from '../../../shared/types'
@@ -112,7 +112,7 @@ export function SkillsPanel({ settings, onChange }: { settings: AppSettings; onC
       <h2>Skills</h2>
       <p className="muted small">
         A skill is a folder of instructions (a <code>SKILL.md</code>, sometimes with scripts) that Claude reads when a task calls for it. Yours live in{' '}
-        <code>~/.claude/skills</code>. Switch one off here and LocalClaude chats won’t use it; Claude Code in a terminal still will.
+        <code>~/.claude/skills</code>. Switch one off here and Photon chats won’t use it; Claude Code in a terminal still will.
       </p>
       {!settings.loadUserSettings && (
         <div className="notice small">

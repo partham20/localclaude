@@ -171,7 +171,7 @@ export function skillsForChat(settings: AppSettings, cwd: string): SkillInfo[] {
   )
 }
 
-/** Claude Code's skillOverrides that hide the skills switched off in LocalClaude. */
+/** Claude Code's skillOverrides that hide the skills switched off in Photon. */
 export function skillOverrides(settings: Pick<AppSettings, 'disabledSkills'>): Record<string, 'off'> | undefined {
   const off = settings.disabledSkills ?? []
   return off.length ? Object.fromEntries(off.map((n) => [n, 'off' as const])) : undefined
@@ -290,7 +290,7 @@ export function skillsPreamble(skills: SkillInfo[]): string {
 
 function runClaude(args: string[], timeoutMs = 180_000): Promise<{ code: number; out: string; err: string }> {
   const bin = resolveClaudeBinary()
-  if (!bin) return Promise.resolve({ code: -1, out: '', err: 'Claude Code isn’t installed with LocalClaude.' })
+  if (!bin) return Promise.resolve({ code: -1, out: '', err: 'Claude Code isn’t installed with Photon.' })
   return new Promise((done) => {
     const child = spawn(bin, args, { env: { ...subscriptionEnv(), CI: '1', NO_COLOR: '1' }, cwd: homedir(), windowsHide: true })
     let out = ''

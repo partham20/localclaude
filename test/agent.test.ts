@@ -490,7 +490,7 @@ function exportAndImport() {
   assert.equal(fresh.loadProjectFiles('p1').f1, 'SPEC'); assert.equal(fresh.getProject('p1').memory[0].text, 'API key lives in .env')
   const again = importBackup(fresh, parseBackup(zip), new Set())
   assert.equal(again.chats, 0); assert.equal(again.skipped, 3)
-  assert.throws(() => parseBackup(Buffer.from('{"hello":1}')), /not a LocalClaude export/)
+  assert.throws(() => parseBackup(Buffer.from('{"hello":1}')), /not a Photon export/)
   // an imported chat sends its earlier messages once, as context
   const ctx = importedContext(c1, fresh.loadHistory('c1'))
   assert.match(ctx, /<previous_conversation>[\s\S]*Make a page[\s\S]*<\/previous_conversation>/)
@@ -777,7 +777,7 @@ async function backups() {
   const damaged = Buffer.from(enc)
   damaged[damaged.length - 5] ^= 1
   await assert.rejects(decryptBackup(damaged, 'correct horse'), /damaged/)
-  await assert.rejects(decryptBackup(createZip([{ name: 'a', data: 'b' }]), 'correct horse'), /not a LocalClaude backup/)
+  await assert.rejects(decryptBackup(createZip([{ name: 'a', data: 'b' }]), 'correct horse'), /not a Photon backup/)
   assert.ok(!(await encryptBackup(data, 'correct horse')).equals(enc), 'fresh salt and nonce every time')
 
   // --- what's inside: the backup JSON and each image once; restoring brings everything back
@@ -799,12 +799,17 @@ async function backups() {
   const hour = 3600_000
   assert.ok(backupDue(undefined, 'daily')); assert.ok(!backupDue(Date.now() - 2 * hour, 'daily')); assert.ok(backupDue(Date.now() - 23.5 * hour, 'daily'))
   assert.ok(!backupDue(Date.now() - 3 * 24 * hour, 'weekly')); assert.ok(backupDue(Date.now() - 7 * 24 * hour, 'weekly'))
-  assert.equal(backupFileName(new Date(2026, 9, 6, 21, 5)), 'LocalClaude backup 2026-10-06 2105.lcbackup')
+  assert.equal(backupFileName(new Date(2026, 9, 6, 21, 5)), 'Photon backup 2026-10-06 2105.lcbackup')
   const dir = mkdtempSync(join(tmpdir(), 'lc-bk-'))
   for (const d of [1, 2, 3, 4, 5]) writeFileSync(join(dir, backupFileName(new Date(2026, 9, d, 10, 0))), 'x')
-  writeFileSync(join(dir, 'notes.txt'), 'mine'); writeFileSync(join(dir, 'LocalClaude backup (manual).lcbackup'), 'mine')
+  writeFileSync(join(dir, 'notes.txt'), 'mine'); writeFileSync(join(dir, 'Photon backup (manual).lcbackup'), 'mine')
   assert.deepEqual(pruneBackups(dir, 3), [backupFileName(new Date(2026, 9, 2, 10, 0)), backupFileName(new Date(2026, 9, 1, 10, 0))])
-  assert.ok(existsSync(join(dir, 'notes.txt')) && existsSync(join(dir, 'LocalClaude backup (manual).lcbackup')), "other files aren't touched")
+  assert.ok(existsSync(join(dir, 'notes.txt')) && existsSync(join(dir, 'Photon backup (manual).lcbackup')), "other files aren't touched")
+  // backups made before the rename to Photon are still cleaned up, oldest first
+  const legacy = mkdtempSync(join(tmpdir(), 'lc-bk-'))
+  writeFileSync(join(legacy, 'LocalClaude backup 2026-09-01 1000.lcbackup'), 'x')
+  for (const d of [1, 2]) writeFileSync(join(legacy, backupFileName(new Date(2026, 9, d, 10, 0))), 'x')
+  assert.deepEqual(pruneBackups(legacy, 2), ['LocalClaude backup 2026-09-01 1000.lcbackup'])
   const at = new Date(2026, 9, 6, 10, 0)
   const w1 = await writeBackupTo(st, dir, 'correct horse', 3, at)
   const w2 = await writeBackupTo(st, dir, 'correct horse', 3, at)
@@ -906,7 +911,7 @@ async function knowledgeAndObsidian() {
   assert.match(text(await call('list_knowledge', { filter: 'daily' })), /^- Daily\/2026-10-01\.md \(vault, 53 chars\)$/)
   assert.match(text(await call('save_note', { title: 'Kettle plans', content: 'Solar kettle, see [[Ideas]].' })), /Saved LocalClaude\/Notes\/Kettle plans\.md/)
   const note = join(vault, 'LocalClaude', 'Notes', 'Kettle plans.md')
-  assert.match(readFileSync(note, 'utf8'), /^---\ncreated: .*\nsource: LocalClaude\n---\n\nSolar kettle, see \[\[Ideas\]\]\.\n$/); assert.deepEqual(saved, [note])
+  assert.match(readFileSync(note, 'utf8'), /^---\ncreated: .*\nsource: Photon\n---\n\nSolar kettle, see \[\[Ideas\]\]\.\n$/); assert.deepEqual(saved, [note])
   assert.ok((await call('save_note', { title: 'Kettle plans', content: 'again' })).isError, "existing notes aren't overwritten")
   await call('save_note', { title: 'Kettle plans', content: 'Buy a panel.', append: true })
   assert.match(readFileSync(note, 'utf8'), /Solar kettle[\s\S]*_Added by Claude, .*_\n\nBuy a panel\.\n$/)
@@ -1678,7 +1683,7 @@ function designMode() {
   assert.equal(opts.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, '1')
   assert.ok(Number(opts.env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS) >= 6)
   assert.equal(opts.env.ANTHROPIC_API_KEY, undefined, 'still your subscription only')
-  // only LocalClaude's own tools: your MCP servers, Chrome and computer use would slow it down
+  // only Photon's own tools: your MCP servers, Chrome and computer use would slow it down
   st._s.settings.mcpServers = { github: { command: 'gh-mcp' } }
   st._s.settings.chromeIntegration = true
   st._s.settings.computerUse = true
@@ -2519,7 +2524,7 @@ async function customization() {
   assert.ok(isColor('oklch(0.7 0.1 200)') && isColor('#abc') && !isColor('url(x)') && !isColor('#12;}'))
   assert.equal(normalizeAppearance({ customUiFont: "Inter'; } * { color: red" }).customUiFont, 'Inter    color red', 'font names can’t break out of the CSS')
 
-  // ---- themes: LocalClaude's own sets nothing; a preset fills in what it leaves out; your colors win
+  // ---- themes: Photon's own sets nothing; a preset fills in what it leaves out; your colors win
   assert.deepEqual(themeVars(DEFAULT_APPEARANCE, true, BUILTIN_THEMES), {}, 'the default look is base.css, untouched')
   const nord = themeVars({ ...DEFAULT_APPEARANCE, preset: 'nord' }, true, BUILTIN_THEMES)
   assert.equal(nord.bg, '#2e3440')
@@ -2845,7 +2850,7 @@ async function commandGuard() {
   assert.ok(GUARD_RULES.every((r) => r.label && r.hint))
   console.log('✓ command guard: risky commands stop, everyday ones pass, your lists and Off work')
 
-  // in a chat: the hook asks with LocalClaude's card, in Full access too, and your answer decides
+  // in a chat: the hook asks with Photon's card, in Full access too, and your answer decides
   const meta = mgr.create('/home/me/proj')
   const s: any = (mgr as any).get(meta.id)
   s.meta = { ...s.meta, permissionMode: 'bypassPermissions' }
@@ -3116,7 +3121,7 @@ async function schedulesAndResearch(): Promise<void> {
   assert.equal(after.find((s) => s.id === daily.id)!.lastChatId, 'chat-' + (ran.indexOf('Morning') + 1))
   await sch.tick()
   assert.equal(ran.length, 2, 'nothing runs twice')
-  // LocalClaude was off for two days: the run is skipped, not made up
+  // Photon was off for two days: the run is skipped, not made up
   clock = zonedToUtc(2026, 12, 1, 8, 0, ist) + MISSED_GRACE_MS + 60_000
   await sch.tick()
   assert.equal(ran.length, 2)

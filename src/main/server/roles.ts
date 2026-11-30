@@ -247,7 +247,7 @@ export function checkCall(role: Role, ch: string, args: unknown[], scope: Scope)
   const project = projectIdOf(ch, args)
   if (project && !scope.project(project)) return 'That project belongs to someone else.'
   if (role === 'admin') return null
-  if (role === 'member') return ADMIN_ONLY.has(ch) ? 'Only an admin can change this. Ask the admin of this LocalClaude.' : null
+  if (role === 'member') return ADMIN_ONLY.has(ch) ? 'Only an admin can change this. Ask the admin of this Photon.' : null
   // guest
   if (!GUEST_ALLOWED.has(ch)) return 'Guest accounts can only use their own chats.'
   if (ch === 'chat:setMode' && UNATTENDED_MODES.has(String(args[1]))) return 'Guest accounts can’t let Claude work without asking.'

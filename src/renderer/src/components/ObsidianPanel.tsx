@@ -24,7 +24,7 @@ export function ObsidianPanel({ settings: s, onChange }: { settings: AppSettings
     <>
       <h2>Obsidian</h2>
       <p className="muted small">
-        Link your Obsidian vault and it becomes LocalClaude’s knowledge store: Claude can search and read your notes in any chat and save new ones,
+        Link your Obsidian vault and it becomes Photon’s knowledge store: Claude can search and read your notes in any chat and save new ones,
         and your chats and memory are kept as notes you can browse, link and search in Obsidian. It all stays in your vault on this computer.
       </p>
 
@@ -90,7 +90,7 @@ export function ObsidianPanel({ settings: s, onChange }: { settings: AppSettings
                 {status === null ? (
                   <span className="muted">Reading your notes…</span>
                 ) : status.off ? (
-                  <span className="muted">Switched off: LocalClaude isn’t using this vault right now.</span>
+                  <span className="muted">Switched off: Photon isn’t using this vault right now.</span>
                 ) : status.missing ? (
                   <span className="danger-text">This folder isn’t there any more (moved, or on a drive that isn’t connected).</span>
                 ) : (
@@ -125,7 +125,7 @@ export function ObsidianPanel({ settings: s, onChange }: { settings: AppSettings
               <span>
                 <b>Keep chats as notes</b>
                 <span className="muted small">
-                  Each chat is saved in {appFolder}/Chats, with its images, and updated after every reply. Deleting a chat in LocalClaude keeps its note.
+                  Each chat is saved in {appFolder}/Chats, with its images, and updated after every reply. Deleting a chat in Photon keeps its note.
                 </span>
               </span>
             </label>
@@ -151,7 +151,7 @@ export function ObsidianPanel({ settings: s, onChange }: { settings: AppSettings
               </span>
             </label>
             <div className="field">
-              <label>LocalClaude’s folder in the vault</label>
+              <label>Photon’s folder in the vault</label>
               <input
                 className="input mono"
                 value={folder}

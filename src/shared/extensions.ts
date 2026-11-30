@@ -13,7 +13,7 @@ export interface SkillInfo {
   plugin?: string
   dir: string
   file: string
-  /** not switched off in LocalClaude (Settings → Skills) */
+  /** not switched off in Photon (Settings → Skills) */
   enabled: boolean
   /** your own skills and the folder's can be edited and deleted here; a plugin's come and go with it */
   editable: boolean
@@ -93,12 +93,12 @@ export interface McpAuthInfo {
   expiresAt?: number
 }
 
-/** A server found in Claude Code's own config (~/.claude.json, the folder's .mcp.json) that LocalClaude can copy. */
+/** A server found in Claude Code's own config (~/.claude.json, the folder's .mcp.json) that Photon can copy. */
 export interface ClaudeCodeMcpServer {
   name: string
   scope: 'user' | 'local' | 'project'
   entry: import('./types').McpServerEntry
-  /** LocalClaude already has a server by that name */
+  /** Photon already has a server by that name */
   exists: boolean
 }
 

@@ -4,7 +4,7 @@ import type { McpAuthInfo } from '../../../shared/extensions'
 import type { AppSettings, McpServerEntry, McpTestResult } from '../../../shared/types'
 import { api } from '../api'
 
-/** Names LocalClaude's own servers use. */
+/** Names Photon's own servers use. */
 export const RESERVED = ['artifacts', 'memory', 'chats', 'knowledge', 'computer-use']
 
 type Kind = 'stdio' | 'http' | 'sse'
@@ -54,7 +54,7 @@ const pairs = (s: string, sep: RegExp): Record<string, string> => {
 function fromDraft(d: Draft, existing: Record<string, McpServerEntry>): { name: string; entry: McpServerEntry } | { error: string } {
   const name = d.name.trim()
   if (!/^[A-Za-z0-9_-]+$/.test(name)) return { error: 'Use letters, numbers, - and _ for the name.' }
-  if (RESERVED.includes(name)) return { error: `“${name}” is used by LocalClaude itself. Pick another name.` }
+  if (RESERVED.includes(name)) return { error: `“${name}” is used by Photon itself. Pick another name.` }
   if (name !== d.original && existing[name]) return { error: `There’s already a server called “${name}”.` }
   const enabled = d.original ? existing[d.original]?.enabled : true
   if (d.type === 'stdio') {
@@ -259,7 +259,7 @@ export function McpManager({
     <div className="field mcp-manager">
       <label>Your connectors (MCP servers)</label>
       <p className="muted small">
-        LocalClaude’s own list: Claude Code, DeepSeek and OpenCode chats all use these. Servers in your <code>~/.claude.json</code> also load in Claude Code chats when “user settings” is on.
+        Photon’s own list: Claude Code, DeepSeek and OpenCode chats all use these. Servers in your <code>~/.claude.json</code> also load in Claude Code chats when “user settings” is on.
       </p>
       {json ? (
         <JsonEditor settings={settings} onChange={onChange} />

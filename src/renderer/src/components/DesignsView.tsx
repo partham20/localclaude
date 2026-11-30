@@ -330,7 +330,7 @@ export function DesignsView(props: {
                                   key: 'delete',
                                   label: 'Delete',
                                   danger: true,
-                                  onSelect: () => confirm(`Delete "${s.title}"? This removes the design and its chat from LocalClaude.`) && props.onDelete(s.id)
+                                  onSelect: () => confirm(`Delete "${s.title}"? This removes the design and its chat from Photon.`) && props.onDelete(s.id)
                                 }
                               ]}
                             />

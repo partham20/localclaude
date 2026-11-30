@@ -1,4 +1,4 @@
-// Screens you don't need the moment LocalClaude opens are loaded on first use, so the window
+// Screens you don't need the moment Photon opens are loaded on first use, so the window
 // (and the browser version, on a phone) starts with less code to download and parse. Once the app
 // is idle they're fetched in the background, so opening them later is still instant.
 import { lazy, type ComponentType } from 'react'

@@ -8,7 +8,7 @@ const short = (s: string, n: number): string => {
 
 /** The notification an event deserves, if any (pure, so it can be tested). */
 export function notificationFor(e: AgentEvent, ctx: { chatTitle?: string; lastReply?: string }): { sessionId: string; title: string; body: string } | null {
-  const chat = ctx.chatTitle || 'LocalClaude'
+  const chat = ctx.chatTitle || 'Photon'
   if (e.type === 'turn-done') {
     if (e.isError) return { sessionId: e.sessionId, title: chat, body: 'Claude stopped with an error.' }
     return { sessionId: e.sessionId, title: chat, body: ctx.lastReply ? short(ctx.lastReply, 160) : 'Claude finished.' }

@@ -1,4 +1,4 @@
-// Scheduled tasks: a prompt LocalClaude sends by itself at set times, each run in a new chat.
+// Scheduled tasks: a prompt Photon sends by itself at set times, each run in a new chat.
 
 export type Repeat = 'once' | 'hourly' | 'daily' | 'weekdays' | 'weekly'
 

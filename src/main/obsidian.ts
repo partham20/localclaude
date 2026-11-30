@@ -1,5 +1,5 @@
-// Your Obsidian vault as LocalClaude's knowledge store: Claude searches your notes (see knowledge.ts),
-// can write notes, and your chats and memory are kept as notes in the vault (in LocalClaude/ by default).
+// Your Obsidian vault as Photon's knowledge store: Claude searches your notes (see knowledge.ts),
+// can write notes, and your chats and memory are kept as notes in the vault (in Photon/ by default).
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
@@ -41,7 +41,7 @@ export function obsidianUri(path: string): string {
   return 'obsidian://open?path=' + encodeURIComponent(path)
 }
 
-/** The folder inside the vault that LocalClaude writes to (never outside the vault). */
+/** The folder inside the vault that Photon writes to (never outside the vault). */
 export function appFolder(vault: string, folder: string): string {
   const parts = folder.split(/[\\/]+/).filter((p) => p && p !== '.' && p !== '..').map((p) => safeFileName(p, 60))
   const dir = resolve(vault, ...(parts.length ? parts : ['LocalClaude']))
@@ -70,7 +70,7 @@ export function chatNote(meta: SessionMeta, history: ChatMessage[], ctx: { proje
 /** The memory note: what Claude remembers, everywhere and per project. */
 export function memoryNote(global: MemoryItem[], projects: Project[]): string {
   const out = ['---', 'tags: [localclaude, memory]', `updated: ${fmtTime(Date.now())}`, '---', '', '# Memory', '']
-  out.push('_What Claude remembers in LocalClaude, kept in sync from the app. Edit memory in LocalClaude: changes made here are replaced._', '')
+  out.push('_What Claude remembers in Photon, kept in sync from the app. Edit memory in Photon: changes made here are replaced._', '')
   out.push('## Everywhere', '')
   out.push(...(global.length ? global.map((m) => `- ${m.text}`) : ['_Nothing yet._']), '')
   for (const p of projects.filter((x) => x.memory?.length)) out.push(`## ${p.name}`, '', ...p.memory!.map((m) => `- ${m.text}`), '')

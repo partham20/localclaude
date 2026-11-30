@@ -61,7 +61,7 @@ export const steps = [
     name: 'Settings → Account: the saved token signs in, and signing out goes back to the setup screen',
     run: async (c) => {
       await c.openSettings('Account')
-      await c.waitFor('the sign-in', "__t.text('.kv').includes('Subscription token (saved in LocalClaude)')")
+      await c.waitFor('the sign-in', "__t.text('.kv').includes('Subscription token (saved in Photon)')")
       await c.page("__t.click(__t.byText('.modal-body .btn.danger', 'Sign out'))")
       await c.waitFor('the setup screen', "!!__t.q('.setup-card') && __t.qa('.method').length === 5")
     }

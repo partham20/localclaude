@@ -93,7 +93,7 @@ export function ConsoleKeySettings({
         <>
           <p className="muted small console-key-status">
             {auth.consoleKeySource === 'env'
-              ? `Set by LOCALCLAUDE_API_KEY when LocalClaude started${auth.consoleKeySaved ? ', so it’s used instead of the key saved here' : ''}.`
+              ? `Set by LOCALCLAUDE_API_KEY when Photon started${auth.consoleKeySaved ? ', so it’s used instead of the key saved here' : ''}.`
               : 'A key is saved, encrypted on this machine.'}
           </p>
           {auth.consoleKeySaved && (
@@ -173,13 +173,13 @@ export function SignOut({ auth, onLogout }: { auth: AuthStatus; onLogout: () => 
         <button className="btn danger" onClick={onLogout}>
           Sign out
         </button>
-        <p className="muted small">Signing out removes the subscription token saved in LocalClaude. Claude Code in your terminal isn’t affected.</p>
+        <p className="muted small">Signing out removes the subscription token saved in Photon. Claude Code in your terminal isn’t affected.</p>
       </>
     )
   if (auth.usingOAuthTokenEnv)
     return (
       <p className="muted small">
-        You’re signed in with the CLAUDE_CODE_OAUTH_TOKEN environment variable. To sign out, remove that variable and restart LocalClaude.
+        You’re signed in with the CLAUDE_CODE_OAUTH_TOKEN environment variable. To sign out, remove that variable and restart Photon.
       </p>
     )
   return (
@@ -212,7 +212,7 @@ export function OAuthTokenSettings({
     <div className="field oauth-token">
       <label>Subscription token</label>
       {auth.usingOAuthTokenEnv ? (
-        <p className="muted small">Set by CLAUDE_CODE_OAUTH_TOKEN when LocalClaude started{auth.oauthTokenSaved ? ', so it’s used instead of the token saved here' : ''}.</p>
+        <p className="muted small">Set by CLAUDE_CODE_OAUTH_TOKEN when Photon started{auth.oauthTokenSaved ? ', so it’s used instead of the token saved here' : ''}.</p>
       ) : auth.oauthTokenSaved ? (
         <>
           <p className="muted small">A token from claude setup-token is saved, encrypted on this computer, and signs you in.</p>

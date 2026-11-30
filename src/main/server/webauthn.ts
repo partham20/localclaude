@@ -145,7 +145,7 @@ export function coseToJwk(key: Map<unknown, unknown>): { alg: number; jwk: Jwk }
   if (kty === 2 && alg === -7 && key.get(-1) === 1) return { alg, jwk: { kty: 'EC', crv: 'P-256', x: b64u(bytes(-2)), y: b64u(bytes(-3)) } }
   if (kty === 3 && alg === -257) return { alg, jwk: { kty: 'RSA', n: b64u(bytes(-1)), e: b64u(bytes(-2)) } }
   if (kty === 1 && alg === -8 && key.get(-1) === 6) return { alg, jwk: { kty: 'OKP', crv: 'Ed25519', x: b64u(bytes(-2)) } }
-  throw new Error('This passkey uses a kind of key LocalClaude doesn’t support')
+  throw new Error('This passkey uses a kind of key Photon doesn’t support')
 }
 
 export function verifySignature(alg: number, jwk: Jwk, data: Buffer, sig: Buffer): boolean {

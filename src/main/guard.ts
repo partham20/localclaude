@@ -121,7 +121,7 @@ function allowedRoots(ctx: GuardContext): string[] {
 /** Why deleting this folder (recursively) is risky, or null when it's inside the chat's folders. */
 function riskyDeleteTarget(raw: string, ctx: GuardContext, searchOnly = false): string | null {
   const abs = resolvePath(raw, ctx)
-  if (abs === null) return `It deletes ${raw}, a path LocalClaude can’t work out before it runs.`
+  if (abs === null) return `It deletes ${raw}, a path Photon can’t work out before it runs.`
   const p = pathApi(ctx)
   if (p.parse(abs).root === abs || abs === p.parse(abs).root.replace(/[\\/]$/, '')) return `It deletes everything on ${abs}.`
   if (inside(ctx.home, abs, ctx)) return `It deletes your home folder (${abs}).`

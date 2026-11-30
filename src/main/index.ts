@@ -106,7 +106,9 @@ protocol.registerSchemesAsPrivileged([
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
 
-app.setName('LocalClaude')
+app.setName('Photon')
+// The app was called LocalClaude, and its data folder keeps that name so existing installs find their chats.
+app.setPath('userData', join(app.getPath('appData'), 'LocalClaude'))
 /** Server mode: no window; the app is served to a browser (see src/main/server). */
 const SERVER = serverConfig()
 if (SERVER) process.env.LOCALCLAUDE_MACHINE_ID = SERVER.machineId
@@ -183,7 +185,7 @@ function createWindow(): void {
     height: state.height,
     minWidth: 760,
     minHeight: 520,
-    title: 'LocalClaude',
+    title: 'Photon',
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#1e1e1c' : '#faf9f5',
     autoHideMenuBar: true,
     // Frameless like the Claude app: the page draws its own top bar; Windows/Linux keep native window buttons.
@@ -655,9 +657,9 @@ function registerIpc(): void {
   const emptyImport = { chats: 0, projects: 0, artifacts: 0, memory: 0, skipped: 0, withoutTranscript: 0 }
   handle('import:run', async (): Promise<ImportResult> => {
     const r = await dialog.showOpenDialog(win!, {
-      title: 'Import a LocalClaude export or backup',
+      title: 'Import a Photon export or backup',
       properties: ['openFile'],
-      filters: [{ name: 'LocalClaude export or backup', extensions: ['zip', 'json', BACKUP_EXT] }]
+      filters: [{ name: 'Photon export or backup', extensions: ['zip', 'json', BACKUP_EXT] }]
     })
     if (r.canceled || !r.filePaths[0]) return { ok: false, canceled: true, ...emptyImport }
     try {
@@ -700,7 +702,7 @@ function registerIpc(): void {
     const r = await dialog.showSaveDialog(win!, {
       title: 'Save a backup',
       defaultPath: join(store.getSettings().backupDir || app.getPath('documents'), backupFileName()),
-      filters: [{ name: 'LocalClaude backup', extensions: [BACKUP_EXT] }]
+      filters: [{ name: 'Photon backup', extensions: [BACKUP_EXT] }]
     })
     if (r.canceled || !r.filePath) return { ok: false, canceled: true }
     try {
@@ -1043,7 +1045,7 @@ function scheduleBackups(): void {
   setInterval(tick, 30 * 60_000)
 }
 
-// ---- Remote Control: one Claude Code server at a time, stopped when LocalClaude quits
+// ---- Remote Control: one Claude Code server at a time, stopped when Photon quits
 const remote = new RemoteControl(
   (s) => {
     send('remote:changed', s)
@@ -1110,7 +1112,7 @@ function bringToFront(): void {
   win.focus()
 }
 
-// ---- notifications: when Claude finishes or needs you while LocalClaude isn't in front
+// ---- notifications: when Claude finishes or needs you while Photon isn't in front
 function notify(e: AgentEvent): void {
   if (e.type !== 'turn-done' && e.type !== 'permission') return
   // the browser version: on people's phones and computers, with Web Push
@@ -1130,7 +1132,7 @@ function notify(e: AgentEvent): void {
   win.flashFrame(true)
 }
 
-// ---- global shortcut: bring LocalClaude forward with a new chat
+// ---- global shortcut: bring Photon forward with a new chat
 let shortcutStatus: { accelerator: string; ok: boolean } = { accelerator: '', ok: true }
 function applyQuickShortcut(accelerator: string): void {
   globalShortcut.unregisterAll()
@@ -1147,7 +1149,7 @@ function applyQuickShortcut(accelerator: string): void {
 }
 
 app.whenReady().then(() => {
-  log('info', `LocalClaude ${app.getVersion()} starting (Electron ${process.versions.electron}, ${process.platform} ${process.arch})`)
+  log('info', `Photon ${app.getVersion()} starting (Electron ${process.versions.electron}, ${process.platform} ${process.arch})`)
   store.open()
   if (!store.lock.ok) log('warn', 'data locked:', store.lock.reason ?? '')
   else {

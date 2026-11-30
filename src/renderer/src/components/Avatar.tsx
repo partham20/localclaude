@@ -56,7 +56,7 @@ export async function avatarFromFile(file: Blob): Promise<string> {
     const img = new Image()
     img.src = url
     await img.decode().catch(() => {
-      throw new Error('That file isn’t a picture LocalClaude can read. Try a PNG, JPEG or WebP.')
+      throw new Error('That file isn’t a picture Photon can read. Try a PNG, JPEG or WebP.')
     })
     const s = Math.min(img.naturalWidth, img.naturalHeight)
     if (!s) throw new Error('That picture is empty.')

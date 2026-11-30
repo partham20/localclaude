@@ -108,10 +108,10 @@ export function DeviceSettings() {
           <b>Notifications on this device</b>
           <span className="muted small">
             {needsHomeScreen
-              ? 'On iPhone and iPad, add LocalClaude to your Home Screen first (Share, then Add to Home Screen), open it from there, and turn this on.'
+              ? 'On iPhone and iPad, add Photon to your Home Screen first (Share, then Add to Home Screen), open it from there, and turn this on.'
               : !supported
                 ? 'This browser can’t show notifications from websites.'
-                : 'When Claude finishes or needs you, even with LocalClaude closed. Only the chat’s name is sent, never what was said. Each of your devices is turned on separately.'}
+                : 'When Claude finishes or needs you, even with Photon closed. Only the chat’s name is sent, never what was said. Each of your devices is turned on separately.'}
           </span>
         </span>
       </label>
@@ -124,7 +124,7 @@ export function DeviceSettings() {
       {canInstall && !standalone() && (
         <div className="device-install">
           <span>
-            <b>Install LocalClaude</b>
+            <b>Install Photon</b>
             <span className="muted small">Opens in its own window from your home screen or app list, like any other app.</span>
           </span>
           <button

@@ -2,9 +2,9 @@
 // process in its ACP mode (`opencode acp`), one process per open chat; acpEngine.ts does the talking.
 //
 // OpenCode ships as one prebuilt binary per platform (npm packages @opencode/cli-<os>-<arch>). It isn't
-// bundled with LocalClaude: "Download OpenCode" fetches the build for this computer from the npm
+// bundled with Photon: "Download OpenCode" fetches the build for this computer from the npm
 // registry the first time you want it, checks it against the registry's sha512, and unpacks it into
-// LocalClaude's own folder. Nothing is installed globally.
+// Photon's own folder. Nothing is installed globally.
 import { app } from 'electron'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -42,7 +42,7 @@ function isMusl(): boolean {
 }
 
 // ---------------------------------------------------------------- finding OpenCode
-/** Where "Download OpenCode" puts it: LocalClaude's own folder, one subfolder per version. */
+/** Where "Download OpenCode" puts it: Photon's own folder, one subfolder per version. */
 export function opencodeDir(): string {
   return join(app.getPath('userData'), 'opencode')
 }
@@ -63,7 +63,7 @@ function current(): Current | null {
 export interface OpenCodeLaunch {
   bin: string
   args: string[]
-  /** run bin as Node (bin is LocalClaude itself, args[0] is a script): only the test stand-in */
+  /** run bin as Node (bin is Photon itself, args[0] is a script): only the test stand-in */
   asNode: boolean
   via: NonNullable<OpenCodeStatus['via']>
   location: string
@@ -93,7 +93,7 @@ export function findOpenCode(s: Pick<AppSettings, 'opencodeCommand'>): OpenCodeL
 }
 
 const versions = new Map<string, string | undefined>()
-/** `opencode --version` for one you installed yourself (cached; LocalClaude's own download knows its version). */
+/** `opencode --version` for one you installed yourself (cached; Photon's own download knows its version). */
 function versionOf(l: OpenCodeLaunch): string | undefined {
   if (l.version || l.asNode) return l.version
   if (versions.has(l.location)) return versions.get(l.location)
@@ -228,7 +228,7 @@ export function tarEntryWriter(match: (path: string) => boolean, dest: string): 
   return w
 }
 
-/** Download OpenCode for this computer into LocalClaude's folder. */
+/** Download OpenCode for this computer into Photon's folder. */
 export async function downloadOpenCode(onEvent: (e: OpenCodeDownloadEvent) => void): Promise<void> {
   if (downloading) return
   downloading = true
@@ -307,7 +307,7 @@ export async function downloadOpenCode(onEvent: (e: OpenCodeDownloadEvent) => vo
 // ---------------------------------------------------------------- OpenCode as an ACP engine
 type Rule = { action: string; resource: string; effect: 'allow' | 'ask' | 'deny' }
 
-/** LocalClaude's permission modes, as OpenCode permission rules (fixed when it starts). Plan mode also picks OpenCode's plan agent. */
+/** Photon's permission modes, as OpenCode permission rules (fixed when it starts). Plan mode also picks OpenCode's plan agent. */
 export function opencodePermissions(mode: PermissionModeUI): Rule[] {
   if (mode === 'bypassPermissions') return [{ action: '*', resource: '*', effect: 'allow' }]
   const ask = (action: string): Rule => ({ action, resource: '*', effect: 'ask' })
@@ -316,10 +316,10 @@ export function opencodePermissions(mode: PermissionModeUI): Rule[] {
   return rules
 }
 
-/** The config LocalClaude hands OpenCode (OPENCODE_CONFIG_CONTENT): on top of your own opencode.json. */
+/** The config Photon hands OpenCode (OPENCODE_CONFIG_CONTENT): on top of your own opencode.json. */
 export function opencodeConfig(meta: Pick<SessionMeta, 'permissionMode'>): Record<string, unknown> {
   return {
-    // LocalClaude downloads new versions itself, and chats aren't shared anywhere
+    // Photon downloads new versions itself, and chats aren't shared anywhere
     update: 'disable',
     share: 'disabled',
     permissions: opencodePermissions(meta.permissionMode)
@@ -386,19 +386,19 @@ export const opencodeEngine: AcpEngine = {
   idPrefix: 'oc-',
   tag: 'opencode',
   images: true,
-  // LocalClaude's skills (with the ones you switched off left out), the same way DeepSeek chats get them
+  // Photon's skills (with the ones you switched off left out), the same way DeepSeek chats get them
   skillsInPreamble: true,
   launch({ settings, meta, store }) {
     const l = findOpenCode(settings)
     if (!l) throw new Error('OpenCode isn’t on this computer yet. Download it in Settings → OpenCode (about 120 MB), then send your message again.')
     const env: Record<string, string | undefined> = { ...process.env }
-    // your saved provider keys, and the DeepSeek key you gave LocalClaude
+    // your saved provider keys, and the DeepSeek key you gave Photon
     const deepseek = store.getDeepSeekKey()
     if (deepseek && !env.DEEPSEEK_API_KEY) env.DEEPSEEK_API_KEY = deepseek
     for (const [name, key] of Object.entries(store.getOpenCodeKeys())) if (isEnvName(name)) env[name] = key
     env.OPENCODE_CONFIG_CONTENT = JSON.stringify(opencodeConfig(meta))
     env.OPENCODE_DISABLE_AUTOUPDATE = '1'
-    // skills come from LocalClaude, so the ones you switched off stay off
+    // skills come from Photon, so the ones you switched off stay off
     env.OPENCODE_DISABLE_CLAUDE_CODE_SKILLS = '1'
     if (l.asNode) env.ELECTRON_RUN_AS_NODE = '1'
     else delete env.ELECTRON_RUN_AS_NODE

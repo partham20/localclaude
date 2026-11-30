@@ -35,7 +35,7 @@ export const ACTIONS: Record<string, { label: string; cat: AuditCategory; bad?: 
   'signin.passkey-bad': { label: 'Passkey sign-in refused', cat: 'signin', bad: true },
   signout: { label: 'Signed out', cat: 'signin' },
   'signout.all': { label: 'Signed out everywhere', cat: 'signin' },
-  setup: { label: 'Set up LocalClaude', cat: 'account' },
+  setup: { label: 'Set up Photon', cat: 'account' },
   'account.created': { label: 'Joined with an invite link', cat: 'account' },
   'account.reset': { label: 'Reset password and authenticator', cat: 'account' },
   'password.changed': { label: 'Changed password', cat: 'account' },

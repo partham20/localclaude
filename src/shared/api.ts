@@ -252,7 +252,7 @@ export function makeApi(t: ApiTransport) {
     setBackupPassword: (password: string | null) => inv<BackupStatus>('backup:setPassword', password),
     backupNow: () => inv<BackupResult>('backup:runNow'),
     backupSaveAs: (password: string) => inv<BackupResult>('backup:saveAs', password),
-    /** browser version only: who is signed in to LocalClaude here, and their role */
+    /** browser version only: who is signed in to Photon here, and their role */
     webSession: () => inv<WebSessionInfo | null>('web:session'),
     /** browser version: an admin changed what this person may use here (Admin → Features) */
     onFeatures: (cb: (a: FeatureAccess) => void) => on<FeatureAccess>('web:features', cb),

@@ -1,4 +1,4 @@
-// Everything you can change about how LocalClaude looks and behaves: themes, colors, fonts,
+// Everything you can change about how Photon looks and behaves: themes, colors, fonts,
 // layout, keyboard shortcuts, and mods. Pure helpers shared by the window, the main process and the tests.
 
 // ---------------------------------------------------------------- appearance
@@ -7,7 +7,7 @@ export type Density = 'compact' | 'comfortable' | 'spacious'
 export type Corners = 'sharp' | 'soft' | 'round'
 
 export interface Appearance {
-  /** a built-in theme or one a mod adds ('claude' is LocalClaude's own palette) */
+  /** a built-in theme or one a mod adds ('claude' is Photon's own palette) */
   preset: string
   /** accent color ('' = the theme's own) */
   accent: string
@@ -150,7 +150,7 @@ export interface ThemePreset {
   name: string
   /** one line about it */
   description?: string
-  /** colors for light and dark; leave one out and that mode keeps LocalClaude's own palette */
+  /** colors for light and dark; leave one out and that mode keeps Photon's own palette */
   light?: Palette
   dark?: Palette
   /** a theme that only makes sense in one mode switches the window to it */
@@ -275,11 +275,11 @@ export const ACCENT_SWATCHES = ['#d97757', '#e5484d', '#ec4899', '#a855f7', '#63
 
 /**
  * The CSS variables to set on the page for this appearance: the theme's palette for the mode,
- * your accent, then your own colors. Empty for LocalClaude's own palette with nothing changed.
+ * your accent, then your own colors. Empty for Photon's own palette with nothing changed.
  */
 export function themeVars(a: Appearance, dark: boolean, themes: ThemePreset[]): Record<string, string> {
   const preset = themes.find((t) => t.id === a.preset)
-  // LocalClaude's own theme is base.css itself; only an accent or your colors change it
+  // Photon's own theme is base.css itself; only an accent or your colors change it
   const base = preset?.id === 'claude' ? {} : ((dark ? preset?.dark : preset?.light) ?? {})
   const palette: Palette = { ...base }
   if (a.accent) {
