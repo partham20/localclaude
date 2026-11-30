@@ -868,6 +868,7 @@ function registerIpc(): void {
   handle('chat:setStyle', (id: string, style: string) => manager.setStyle(id, style))
   handle('chat:rewindPreview', (id: string, messageId: string) => manager.rewindPreview(id, messageId))
   handle('chat:rewind', (id: string, req: RewindRequest) => manager.rewind(id, req))
+  handle('chat:continueVersion', (id: string, messageId: string, index: number) => manager.continueVersion(id, messageId, index))
   handle('mcp:test', (entry: McpServerEntry) => testMcpServer(withMcpAuth(store, entry), { cwd: store.getSettings().defaultCwd || undefined }))
   // ---- connectors: sign in to remote MCP servers, and the servers in Claude Code's own config
   handle('mcp:signIn', async (url: string) => {

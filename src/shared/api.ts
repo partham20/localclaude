@@ -126,6 +126,8 @@ export function makeApi(t: ApiTransport) {
     rewindPreview: (id: string, messageId: string) => inv<RewindPreview>('chat:rewindPreview', id, messageId),
     rewind: (id: string, req: RewindRequest) =>
       inv<{ ok: boolean; error?: string; text?: string; filesChanged?: number }>('chat:rewind', id, req),
+    /** carry on from an earlier version of one of your messages (the one shown with the 1 / 2 switcher) */
+    continueVersion: (id: string, messageId: string, index: number) => inv<{ ok: boolean; error?: string }>('chat:continueVersion', id, messageId, index),
     toggleMcp: (id: string, name: string, enabled: boolean) => inv<void>('mcp:toggle', id, name, enabled),
     reconnectMcp: (id: string, name: string) => inv<void>('mcp:reconnect', id, name),
     refreshMcp: (id: string) => inv<void>('mcp:refresh', id),

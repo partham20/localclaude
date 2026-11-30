@@ -257,6 +257,8 @@ export interface ChatMessage {
   /** user messages: the earlier versions of this exchange (from this message to the end of the chat
    *  as it was), kept when you retried or edited it; oldest first */
   earlier?: ChatMessage[][]
+  /** user messages that start an earlier version: where that version's conversation ended, so you can carry on from it */
+  branch?: ChatBranch
   /** user messages: sent in research mode */
   research?: boolean
 }
@@ -294,6 +296,14 @@ export interface RewindPreview {
   filesChanged?: string[]
   insertions?: number
   deletions?: number
+}
+
+/** Where an earlier version's conversation ended in Claude Code's transcript. */
+export interface ChatBranch {
+  /** the Claude Code session the version lived in */
+  session?: string
+  /** the last transcript entry of that version */
+  at?: string
 }
 
 export interface RewindRequest {

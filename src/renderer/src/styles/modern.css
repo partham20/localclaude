@@ -245,7 +245,7 @@ button.status-item:hover {
   max-width: var(--chat-width);
 }
 .messages-inner {
-  gap: calc(14px * var(--space));
+  gap: calc(28px * var(--space));
 }
 .turn > .md {
   font-size: var(--reply-size);

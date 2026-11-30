@@ -3,6 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { AVATAR_MAX_LENGTH, isAvatarImage } from '../src/shared/avatar'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { MAX_EARLIER, PROJECT_KNOWLEDGE_LIMIT, SessionManager, keepEarlier, systemAppend } from '../src/main/agent'
+import { continueEarlier } from '../src/main/earlier'
 import { viewVersions } from '../src/shared/versions'
 import { removeTranscript } from '../src/main/transcripts'
 import { describeSchedule, nextRun, scheduleProblem, zonedToUtc, type Schedule } from '../src/shared/schedules'
@@ -3197,6 +3198,46 @@ async function chatExtras(): Promise<void> {
   assert.deepEqual(older.versions.get('old'), { live: 'q1', index: 0, count: 2 })
   assert.equal(viewVersions(hist, { q1: 99 }).olderShown, false, 'out of range means the latest')
   console.log('✓ retry keeps earlier replies: kept on rewind, carried by the next message, capped, shown 1 / 2')
+
+  // carrying on from an earlier version: it becomes the chat again, and the latest is kept as a version
+  const tree = [u('q0'), a('r0'), u('q1', [[{ ...u('old'), branch: { session: 's-old', at: 'e-old' } }, a('old-r')]]), a('r1'), u('q2'), a('r2')]
+  const went = continueEarlier(tree, 'q1', 0, { session: 's-new', at: 'e-new' })!
+  assert.deepEqual(went.history.map((m) => m.id), ['q0', 'r0', 'old', 'old-r'])
+  assert.deepEqual(went.branch, { session: 's-old', at: 'e-old' }, 'where the picked version ended')
+  assert.equal(went.history[2].branch, undefined)
+  assert.deepEqual(went.history[2].earlier!.map((v) => v.map((m) => m.id)), [['q1', 'r1', 'q2', 'r2']])
+  assert.deepEqual(went.history[2].earlier![0][0].branch, { session: 's-new', at: 'e-new' }, 'the version you left can be carried on from too')
+  assert.equal(went.history[2].earlier![0][0].earlier, undefined)
+  // and back again
+  const back = continueEarlier(went.history, 'old', 0)!
+  assert.deepEqual(back.history.map((m) => m.id), ['q0', 'r0', 'q1', 'r1', 'q2', 'r2'])
+  assert.deepEqual(back.branch, { session: 's-new', at: 'e-new' })
+  assert.equal(continueEarlier(tree, 'q1', 5), undefined)
+  assert.equal(continueEarlier(tree, 'q0', 0), undefined)
+  // a retry keeps where the replaced version ended, and the chat resumes there when you carry on from it
+  s.history = [{ ...u('ux'), forkAt: 'e-before' }, a('ax')]
+  s.meta.sdkSessionId = 'sess-1'; s.meta.tip = 'e-after-ax'
+  s.deps.transcriptExists = () => true
+  assert.equal((await s.rewind({ messageId: 'ux', code: false, conversation: true, keep: true })).ok, true)
+  assert.equal(s.meta.resumeAt, 'e-before')
+  mgr.send({ sessionId: sid, text: 'ux edited', attachments: [] })
+  const edited = s.history[0] as ChatMessage
+  assert.deepEqual(edited.earlier![0][0].branch, { session: 'sess-1', at: 'e-after-ax' })
+  s.handle(result)
+  await tick()
+  s.meta.tip = 'e-after-edited'
+  assert.deepEqual(mgr.continueVersion(sid, edited.id, 0), { ok: true })
+  assert.deepEqual(s.history.map((m: ChatMessage) => m.id), ['ux', 'ax'])
+  assert.equal(s.meta.sdkSessionId, 'sess-1'); assert.equal(s.meta.resumeAt, 'e-after-ax'); assert.equal(s.meta.tip, 'e-after-ax')
+  assert.equal(s.history[0].earlier[0][0].id, edited.id)
+  // a version whose transcript is gone goes to Claude as context instead
+  s.deps.transcriptExists = () => false
+  assert.deepEqual(mgr.continueVersion(sid, 'ux', 0), { ok: true })
+  assert.equal(s.history[0].id, edited.id)
+  assert.equal(s.meta.sdkSessionId, undefined); assert.equal(s.meta.imported, true); assert.equal(s.history[0].forkAt, undefined)
+  s.meta.imported = undefined
+  s.history = []
+  console.log('✓ carrying on from an earlier version: it becomes the chat, Claude resumes where it ended, the latest is kept')
 
   // temporary chats
   const t = mgr.create(process.cwd(), 'some-project', undefined, { temporary: true })
