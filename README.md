@@ -256,7 +256,8 @@ How it works: each open DeepSeek chat starts `dsh --profile acp` and talks to it
 - **Permissions:** dsh runs tools in its own sandbox. *Ask permissions*, *Auto-accept edits* and *Auto* keep writes inside the chat's folder and ask before stepping outside it; *Plan mode* is read-only; *Full access* lifts the sandbox.
 - **Your MCP servers** (stdio and HTTP, with the token of a connector you signed in to) are passed to dsh too, and so are the MCP servers of enabled plugins. Your name, custom instructions, the project's instructions and the list of your skills that are on (what each is for and where its `SKILL.md` is) go with the first message, so DeepSeek reads a skill when a task matches it. Plugins' slash commands, agents and hooks are Claude Code features and stay in Claude Code chats.
 - **Switching harness** keeps the chat. The new harness gets the earlier messages as context with your next message; rewind points from before the switch go away.
-- **Not available in DeepSeek chats yet:** rewind, images, artifacts, memory and chat search (those are Photon tools built for Claude Code). Designs always use Claude Code.
+- **Rewind works in DeepSeek chats too:** Photon keeps each file as it was before a turn's edit tools change it, so Esc Esc can put the code back, go back in the conversation, or both. Going back in the conversation starts DeepSeek Harness on a new session with the earlier messages as context.
+- **Not available in DeepSeek chats yet:** images, artifacts, memory and chat search (those are Photon tools built for Claude Code). Designs always use Claude Code.
 
 ## OpenCode
 
@@ -272,7 +273,8 @@ How it works: each open OpenCode chat starts `opencode acp` and talks to it over
 - **Permissions:** *Ask permissions* asks before commands, file edits, web fetches and work outside the chat's folder; *Auto-accept edits* lets edits through; *Plan mode* switches to OpenCode's read-only **plan** agent (otherwise it's the **build** agent); *Full access* allows everything.
 - **Tools** show as the usual cards: OpenCode's shell, read, write, edit, glob, grep, web fetch and search, todo list, subagents and skills look like Claude Code's. Images you attach are sent to models that can see them.
 - **Your MCP servers** (stdio and HTTP), plugins' MCP servers, your name, instructions and skills reach OpenCode the same way they reach DeepSeek chats.
-- **Not available in OpenCode chats yet:** rewind, artifacts, memory and chat search. Designs always use Claude Code.
+- **Rewind works in OpenCode chats too**, the same way as in DeepSeek chats.
+- **Not available in OpenCode chats yet:** artifacts, memory and chat search. Designs always use Claude Code.
 
 OpenCode is © 2025 opencode and released under the MIT License. Photon downloads and runs OpenCode's own builds unmodified; it isn't made by, or affiliated with, the OpenCode team.
 
@@ -292,7 +294,7 @@ OpenCode is © 2025 opencode and released under the MIT License. Photon download
 - **Ctrl+K** command palette · **Ctrl+Shift+,** appearance · **Ctrl+Shift+L** light/dark · every shortcut can be changed in Settings → Keyboard
 - **Ctrl+N** new chat · **Ctrl+,** settings · **Enter** send · **Shift+Enter** newline · **Esc** stop
 - Like Claude Code: **Shift+Tab** cycles Ask → Auto-accept edits → Plan · **Esc Esc** opens rewind · **Ctrl+O** toggles Verbose · `/` lists commands with descriptions
-- Rewind restores files Claude changed with its edit tools. Changes made by shell commands (e.g. `rm`, `git`) aren't tracked, same as in Claude Code.
+- Rewind restores files Claude (or DeepSeek Harness, or OpenCode) changed with its edit tools. Changes made by shell commands (e.g. `rm`, `git`) aren't tracked, same as in Claude Code.
 - The working folder is fixed once a chat starts, because Claude Code ties the transcript to it. Use "＋ folder" to give access to more folders.
 - **Full access** mode can't be used if you run the app as root on Linux; Claude Code refuses that for safety.
 - **Windows:** if Claude's shell commands fail, install [Git for Windows](https://git-scm.com/download/win). Claude Code uses Git Bash for its Bash tool.

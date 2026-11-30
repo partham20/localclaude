@@ -239,7 +239,9 @@ export function importedContext(meta: SessionMeta, history: ChatMessage[], engin
   if (md.length > LIMIT) md = '… (earlier messages omitted)\n\n' + md.slice(-LIMIT)
   const why = meta.switchedFrom
     ? `This chat was switched to you from ${engineLabel(meta.switchedFrom)}`
-    : 'This chat was restored from a Photon export'
+    : meta.rewound
+      ? 'The user went back to an earlier point in this chat, which starts you on a new session'
+      : 'This chat was restored from a Photon export'
   return (
     `${why}, so its earlier messages aren't in your context. Here they are for reference; continue the conversation from there.` +
     (engine !== 'claude' && meta.switchedFrom ? ' Tool calls in it were made by the other harness.' : '') +

@@ -163,6 +163,8 @@ export interface SessionMeta {
   engine?: Engine
   /** switched from the other engine and not answered there yet: the earlier messages go along as context once */
   switchedFrom?: Engine
+  /** rewound in a DeepSeek Harness or OpenCode chat and not answered since: the earlier messages go along as context once */
+  rewound?: boolean
   title: string
   cwd: string
   additionalDirs: string[]
