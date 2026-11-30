@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Photon · a personal app for Claude</title>
-<meta name="description" content="Photon is a personal desktop app for Claude on Windows and Linux, powered by Claude Code and your own Claude subscription. Your chats stay on your machine." />
+<title>Photon · Claude Code, Codex, Gemini CLI and more in one app</title>
+<meta name="description" content="Photon is a desktop and browser app powered by Claude Code and your own Claude subscription. Any chat can also run on Codex, Gemini CLI, OpenCode or DeepSeek Harness. Your chats stay on your machine." />
 <meta name="theme-color" content="#faf9f5" media="(prefers-color-scheme: light)" />
 <meta name="theme-color" content="#151515" media="(prefers-color-scheme: dark)" />
 <meta property="og:title" content="Photon" />
-<meta property="og:description" content="A personal desktop app for Claude, powered by Claude Code and your own subscription." />
+<meta property="og:description" content="Claude Code, Codex, Gemini CLI, OpenCode and DeepSeek Harness in one app, with your own subscriptions and keys." />
 <meta property="og:url" content="https://photon.quarks.stream/" />
 <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
 <link rel="stylesheet" href="/style.css" />
@@ -27,10 +27,11 @@
 <main>
   <section class="hero">
     <img class="mark" src="/favicon.svg" width="72" height="72" alt="" />
-    <h1>Your own app for Claude</h1>
+    <h1>Your coding agents, one app</h1>
     <p class="lead">
-      Photon is a desktop app for Claude on Windows and Linux, powered by Claude Code and your own
-      Claude subscription. Your chats, settings and keys stay on your machine.
+      Photon is a desktop app for Windows and Linux, powered by Claude Code and your own Claude
+      subscription. Any chat can also run on Codex, Gemini CLI, OpenCode or DeepSeek Harness, and
+      switch between them mid-conversation. Your chats, settings and keys stay on your machine.
     </p>
     <div class="actions">
       <a class="btn primary" href="https://chat.quarks.stream/">Open chat</a>
@@ -39,36 +40,83 @@
     <p class="hint">Open chat runs Photon in your browser. You'll be asked to sign in.</p>
   </section>
 
-  <section class="grid" aria-label="What Photon does">
-    <article class="card">
-      <h2>Chats that do real work</h2>
-      <p>The full Claude Code toolset: read and edit files, run commands, search the web, with permission prompts and checkpoints to rewind.</p>
-    </article>
-    <article class="card">
-      <h2>Artifacts and design</h2>
-      <p>Web pages, apps, diagrams and documents in a side panel, plus a design board for prototypes and slide decks.</p>
-    </article>
-    <article class="card">
-      <h2>Projects and memory</h2>
-      <p>Shared instructions, knowledge files and memory per project, with your Obsidian vault as a knowledge store.</p>
-    </article>
-    <article class="card">
-      <h2>Voice, research and schedules</h2>
-      <p>Talk instead of typing, run deep research with citations, and schedule prompts to run by themselves.</p>
-    </article>
-    <article class="card">
-      <h2>Private by default</h2>
-      <p>Everything is encrypted with a key bound to your computer, and nothing syncs anywhere else.</p>
-    </article>
-    <article class="card">
-      <h2>Make it yours</h2>
-      <p>Themes, fonts, every color, keyboard shortcuts and mods that add commands and panels.</p>
-    </article>
+  <section class="section" aria-labelledby="harnesses">
+    <h2 class="section-title" id="harnesses">Pick the agent for each chat</h2>
+    <p class="section-lead">Switch from the model menu and the conversation comes along, with your connectors, instructions and skills. Each one uses your own plan or key.</p>
+    <ul class="chips">
+      <li class="chip"><b>Claude Code</b><span>Claude models with your Claude subscription</span></li>
+      <li class="chip"><b>Codex</b><span>OpenAI's models with ChatGPT or an API key</span></li>
+      <li class="chip"><b>Gemini CLI</b><span>Gemini models with your Gemini API key</span></li>
+      <li class="chip"><b>OpenCode</b><span>75+ providers, local models and free models</span></li>
+      <li class="chip"><b>DeepSeek Harness</b><span>DeepSeek models with your DeepSeek key</span></li>
+    </ul>
+    <p class="section-note">Photon installs Codex and Gemini CLI at versions it was tested with, tells you when a newer one is out, and updates in one click, with one more to go back.</p>
+  </section>
+
+  <section class="section" aria-labelledby="coding">
+    <h2 class="section-title" id="coding">Built for coding work</h2>
+    <div class="grid">
+      <article class="card">
+        <h3>Chats that do real work</h3>
+        <p>The full Claude Code toolset: read and edit files, run commands, search the web, with permission prompts, a command guard and checkpoints to rewind.</p>
+      </article>
+      <article class="card">
+        <h3>Several tries at once</h3>
+        <p>Run the same ask two to four times, each in its own git worktree, and keep the best one.</p>
+      </article>
+      <article class="card">
+        <h3>Review and pull requests</h3>
+        <p>A review button checks your changes for bugs, and a chat can commit, push, open a pull request and fix its review comments.</p>
+      </article>
+      <article class="card">
+        <h3>Comment on your running app</h3>
+        <p>Open your local app beside the chat, click any part of it and leave Claude a note about it.</p>
+      </article>
+      <article class="card">
+        <h3>Sandbox and AGENTS.md</h3>
+        <p>Claude's commands can run in an OS sandbox on Linux, writing only in the chat's folders, and chats follow your folder's AGENTS.md.</p>
+      </article>
+      <article class="card">
+        <h3>VS Code and the terminal</h3>
+        <p>With your own Photon server: your chats in a VS Code side panel, and a <code>photon</code> command for the terminal and scripts.</p>
+      </article>
+    </div>
+    <p class="section-note">Each extra is yours to switch on or off in Settings → Coding agent.</p>
+  </section>
+
+  <section class="section" aria-labelledby="everything">
+    <h2 class="section-title" id="everything">And everything else you'd want</h2>
+    <div class="grid">
+      <article class="card">
+        <h3>Artifacts and design</h3>
+        <p>Web pages, apps, diagrams and documents in a side panel, plus a design board for prototypes and slide decks.</p>
+      </article>
+      <article class="card">
+        <h3>Projects and memory</h3>
+        <p>Shared instructions, knowledge files and memory per project, with your Obsidian vault as a knowledge store.</p>
+      </article>
+      <article class="card">
+        <h3>Voice, research and schedules</h3>
+        <p>Talk instead of typing, run deep research with citations, and schedule prompts to run by themselves, with follow-ups Claude sets itself.</p>
+      </article>
+      <article class="card">
+        <h3>Your own server</h3>
+        <p>Host Photon yourself and use it from any browser, with the desktop app kept in sync. Admins decide what each person and device can use.</p>
+      </article>
+      <article class="card">
+        <h3>Private by default</h3>
+        <p>Everything is encrypted with a key bound to your computer, and nothing syncs anywhere unless you connect your own server.</p>
+      </article>
+      <article class="card">
+        <h3>Make it yours</h3>
+        <p>Themes, fonts, every color, keyboard shortcuts and mods that add commands and panels.</p>
+      </article>
+    </div>
   </section>
 </main>
 
 <footer class="foot">
-  <span>Photon, formerly LocalClaude</span>
+  <span>Photon, formerly LocalClaude. Not affiliated with Anthropic, OpenAI or Google.</span>
   <span class="dot" aria-hidden="true">·</span>
   <a href="https://github.com/partham20/localclaude">Source on GitHub</a>
   <span class="dot" aria-hidden="true">·</span>
