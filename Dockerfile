@@ -1,10 +1,18 @@
 # Photon in server mode: the app without a window, served to a browser (see docs/self-hosting.md).
 # It runs the same main process as the desktop app, under Electron with no display.
 
-# ---- build: compile the app
-FROM node:24-bookworm-slim AS build
+# ---- the package list without its version number. Every release changes only the version, and Docker
+# reinstalls every package (twice, with Electron) whenever these two files change. With the version set to
+# 0.0.0 here, a release whose packages are the same reuses the installs it built last time.
+FROM node:24-bookworm-slim AS manifest
 WORKDIR /app
 COPY package.json package-lock.json ./
+RUN node -e "const fs = require('fs'); for (const f of ['package.json', 'package-lock.json']) { const j = JSON.parse(fs.readFileSync(f, 'utf8')); j.version = '0.0.0'; if (j.packages && j.packages['']) j.packages[''].version = '0.0.0'; fs.writeFileSync(f, JSON.stringify(j, null, 2) + '\\n') }"
+
+# ---- build: compile the app (the real package.json comes in with the sources)
+FROM node:24-bookworm-slim AS build
+WORKDIR /app
+COPY --from=manifest /app/package.json /app/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY . .
 RUN npm run build
@@ -12,7 +20,7 @@ RUN npm run build
 # ---- runtime dependencies: production packages plus Electron (the runtime it runs on)
 FROM node:24-bookworm-slim AS deps
 WORKDIR /app
-COPY package.json package-lock.json ./
+COPY --from=manifest /app/package.json /app/package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund \
  && npm install --no-save --no-audit --no-fund "electron@$(node -p "require('./package-lock.json').packages['node_modules/electron'].version")" \
  && node node_modules/electron/install.js \
