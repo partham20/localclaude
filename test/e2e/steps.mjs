@@ -1050,11 +1050,11 @@ export const steps = [
       await c.page("__t.click(__t.byText('.design-start .btn.primary', 'Create'))")
       await c.waitFor('the design opens beside its chat', "__t.text('.titlebar .crumb') === 'Design' && !!__t.q('.chat-row.design-row .design-canvas') && __t.text('.design-kind-tag') === 'Prototype'")
       await c.waitFor('its chat uses them', "__t.text('.composer-below .model-name') === 'Fake model' && __t.text('.composer-below').includes('Low') && __t.text('.below-menu.mode-acceptEdits .menu-trigger') === 'Edits'")
-      // effort is an app-wide setting: back to the default for the steps after this one
+      // effort is an app-wide setting: back to the default (medium) for the steps after this one
       await c.page("__t.click(__t.byText('.composer-below .below-menu .menu-trigger', 'Fake model'))")
-      await c.waitFor('the effort list', "__t.qa('.menu-item').filter((e) => e.innerText.trim().startsWith('Default')).length === 2")
-      await c.page("__t.click(__t.qa('.menu-item').filter((e) => e.innerText.trim().startsWith('Default')).pop())")
-      await c.waitFor('effort back to the default', "__t.text('.composer-below .model-name') === 'Fake model' && !__t.text('.composer-below').includes('Low')")
+      await c.waitFor('the effort list', "__t.qa('.menu-item').some((e) => e.innerText.trim().startsWith('Medium'))")
+      await c.page("__t.click(__t.qa('.menu-item').filter((e) => e.innerText.trim().startsWith('Medium')).pop())")
+      await c.waitFor('effort back to the default', "__t.text('.composer-below .model-name') === 'Fake model' && __t.text('.composer-below').includes('Medium') && !__t.text('.composer-below').includes('Low')")
       // the page builds up on the canvas while Claude is still writing it (scripts wait for the finished page)
       await c.waitFor('writing, with its name', "__t.text('.design-writing').startsWith('Writing Bakery landing page') && __t.text('.design-name') === 'Bakery landing page'")
       await c.waitForFrame('the page so far', "!!document.getElementById('hero') && document.querySelectorAll('.loaf').length < 6 && !document.body.dataset.ready", 10000, 'artifact://draft')
