@@ -44,9 +44,16 @@ export interface AppSettings {
   /** coding-agent extras (Settings → Coding agent); left out means each one's default */
   codex?: CodexSettings
   defaultCwd: string
-  defaultModel: string // '' = Claude Code default
+  /** Claude model new chats start with ('' = Claude Code's default for the plan). Photon's default is Sonnet. */
+  defaultModel: string
   defaultPermissionMode: PermissionModeUI
+  /** Claude's effort ('' = the model's default). Photon's default is medium. */
   effort: '' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+  /**
+   * Which of Photon's one-time default changes this install has had (see upgradeDefaults in shared/defaults.ts).
+   * Left out of DEFAULT_SETTINGS on purpose, so a saved settings file without it reads as "none yet".
+   */
+  defaultsVersion?: number
   /** Pass --chrome so Claude can drive your real Chrome via the Claude in Chrome extension */
   chromeIntegration: boolean
   /** Built-in computer-use tool: screenshots + mouse/keyboard on the primary display */
@@ -476,9 +483,9 @@ export interface LoginEvent {
 
 export const DEFAULT_SETTINGS: AppSettings = {
   defaultCwd: '',
-  defaultModel: '',
+  defaultModel: 'sonnet',
   defaultPermissionMode: 'default',
-  effort: '',
+  effort: 'medium',
   chromeIntegration: false,
   computerUse: false,
   artifacts: true,

@@ -55,6 +55,7 @@ import {
   subscriptionEnv
 } from './claude'
 import { normalizeAppearance } from '../shared/customize'
+import { upgradeDefaults } from '../shared/defaults'
 import { createExampleMod, listMods, openModsFolder, serveModFile } from './mods'
 import { stopComputerHelper } from './computer'
 import { attachContextMenu } from './contextMenu'
@@ -531,6 +532,8 @@ function registerIpc(): void {
     // how you sign in changes only through the sign-in handlers above
     patch = { ...patch }
     delete patch.signInMethod
+    // the one-time default changes are Photon's own bookkeeping
+    delete patch.defaultsVersion
     if (patch.appearance) patch.appearance = normalizeAppearance(patch.appearance)
     if ('userAvatar' in patch && patch.userAvatar !== '' && !isAvatarImage(patch.userAvatar)) delete patch.userAvatar
     if (typeof patch.userName === 'string') patch.userName = patch.userName.trim().slice(0, 60)
@@ -1281,6 +1284,17 @@ app.whenReady().then(() => {
     setSavedConsoleKey(store.getConsoleKey())
     setSavedOAuthToken(store.getOAuthToken())
     setApiKeyOnly(store.getSettings().signInMethod === 'apiKey')
+    // once Claude can run here: new chats for everyone default to Claude, Sonnet, medium effort (once per install)
+    if (upgradeDefaults(store.getSettings(), true))
+      void authStatus()
+        .then((st) => {
+          const patch = upgradeDefaults(store.getSettings(), st.loggedIn)
+          if (!patch) return
+          const was = store.getSettings()
+          store.setSettings(patch)
+          log('info', `new chats now default to Claude, Sonnet, medium effort (were ${was.defaultEngine}, ${was.defaultModel || 'default model'}, ${was.effort || 'default'} effort)`)
+        })
+        .catch((e) => log('warn', 'checking the default harness:', String(e)))
   }
   if (store.lock.ok) nativeTheme.themeSource = store.getSettings().theme
   // connectors you signed in to: refresh tokens before they run out, so chats keep working

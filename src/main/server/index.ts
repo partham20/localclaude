@@ -492,7 +492,9 @@ export class WebServer {
   /** A new chat takes the person's own model and permission mode, when they've picked them (and may use it). */
   private async applyOwnDefaults(meta: SessionMetaLite, user: WebUser, deviceId?: string): Promise<void> {
     const own = this.o.personal?.getUserSettings(user.id) ?? {}
-    if (own.defaultModel !== undefined && own.defaultModel !== meta.model) {
+    // a Claude model of their own, on a Claude chat; an empty pick ("Claude Code default") keeps the server's default (Sonnet)
+    const claudeChat = !meta.engine || meta.engine === 'claude'
+    if (claudeChat && own.defaultModel && own.defaultModel !== meta.model) {
       await this.o.handlers.get('chat:setModel')?.(meta.id, own.defaultModel)
       meta.model = own.defaultModel
     }

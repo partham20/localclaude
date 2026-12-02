@@ -1,6 +1,10 @@
 A personal desktop app for Claude on Windows and Linux, powered by Claude Code and your own Claude Pro or Max subscription. See the [README](https://github.com/partham20/localclaude#readme) for everything it does.
 
-## What's new in 1.20.1
+## What's new in 1.21.0
+
+- **New chats start on Claude, Sonnet, medium effort, for everyone.** An install whose new chats ran on OpenCode or another harness moves to Claude Sonnet at medium effort once, the first time it starts signed in to Claude. Pick Opus (or another harness) from a chat's model menu whenever you like, and change the defaults in Settings. On your server, a person's own default model still applies to their Claude chats.
+
+## In 1.20.1
 
 - **The Claude app's look, on your phone and your desktop.** Round top-bar buttons with the chat's name on a pill, a **Code** row with **Copy** above every code block, inline code in a bordered chip, a round reply box, and roomier sidebar rows. On a phone the top bar floats over the chat and messages scroll under it. Your reply font, theme colour and chat width settings stay as you set them.
 - **Two phone fixes.** The Copy button no longer covers the first line of code, and the top buttons on the empty home page sit at the top of the screen again.

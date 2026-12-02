@@ -88,6 +88,7 @@ import { gzipSync } from 'node:zlib'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { MODEL_ALIASES, claudeModelMenu } from '../src/shared/models'
+import { DEFAULTS_VERSION, upgradeDefaults } from '../src/shared/defaults'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
@@ -3151,6 +3152,23 @@ function modelMenu(): void {
   console.log('✓ model menu: Fable listed, strongest first, Claude Code’s own list wins')
 }
 
+function newChatDefaults(): void {
+  // a fresh install: new chats run on Claude, Sonnet, medium effort; the one-time move isn't marked as done
+  assert.equal(DEFAULT_SETTINGS.defaultEngine, 'claude')
+  assert.equal(DEFAULT_SETTINGS.defaultModel, 'sonnet')
+  assert.equal(DEFAULT_SETTINGS.effort, 'medium')
+  assert.equal('defaultsVersion' in DEFAULT_SETTINGS, false, 'left out, so old settings files read as not moved yet')
+  // an install left on OpenCode moves to Claude, Sonnet, medium once Claude can run there
+  const old = { ...DEFAULT_SETTINGS, defaultEngine: 'opencode' as const, defaultModel: '', effort: 'high' as const }
+  assert.equal(upgradeDefaults(old, false), null, 'no Claude sign-in yet: its harness stays')
+  const patch = upgradeDefaults(old, true)
+  assert.deepEqual(patch, { defaultsVersion: DEFAULTS_VERSION, defaultEngine: 'claude', defaultModel: 'sonnet', effort: 'medium' })
+  // only once: picks made after the move stay (Opus, another harness, another effort)
+  const after = { ...old, ...patch, defaultModel: 'opus', defaultEngine: 'opencode' as const, effort: 'low' as const }
+  assert.equal(upgradeDefaults(after, true), null)
+  console.log('✓ new chat defaults: Claude, Sonnet, medium effort; existing installs moved once, when Claude can run')
+}
+
 async function commandGuard() {
   const ctx: GuardContext = { cwd: '/home/me/proj', dirs: ['/home/me/proj', '/home/me/lib'], home: '/home/me', tmp: '/tmp', platform: 'linux' }
   const cfg: GuardConfig = { commandGuard: 'ask', guardRules: {}, guardAllow: '', guardBlock: '' }
@@ -3295,6 +3313,7 @@ async function webCompression() {
 }
 
 modelMenu()
+newChatDefaults()
 projectPrompt()
 await webCompression()
 await commandGuard()
