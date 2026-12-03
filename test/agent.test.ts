@@ -14,6 +14,8 @@ import type { TerminalEvent } from '../src/shared/terminal'
 import { researchPrompt } from '../src/shared/research'
 import { Voice, cleanTranscript, geminiPrompt, geminiText, pcmFromBase64, wavFile, whisperLanguage } from '../src/main/voice'
 import { pcm16, speakableText, voiceProviderFor } from '../src/shared/voice'
+import { Tts, asWav, geminiAudio, wavFromFloat } from '../src/main/tts'
+import { Vad, cleanVoiceChat, isEcho, nextSpeakable, pickDeviceVoice, replyVoiceFor, resampleTo16k, voiceChatSettings } from '../src/shared/voiceChat'
 import { ARTIFACT_TOOLS, createArtifactServer, renderArtifactPage } from '../src/main/artifacts'
 import { designPrompt, withDesignBridge } from '../src/main/design'
 import { streamingFields } from '../src/shared/partialJson'
@@ -3335,6 +3337,7 @@ featureAccess()
 await chatExtras()
 await schedulesAndResearch()
 await voiceTyping()
+await voiceChat()
 await remoteControl()
 await integratedTerminal()
 await photonClient()
@@ -3732,6 +3735,126 @@ async function voiceTyping(): Promise<void> {
   assert.equal(voiceProviderFor('groq', { voiceGroq: false }), 'local')
   assert.equal(voiceProviderFor('gemini', { voiceGemini: true }), 'gemini')
   console.log('✓ voice typing: 16 kHz audio in, Whisper loaded once, one transcription at a time, clear errors; Groq and Gemini where allowed, Whisper when they fail; read-aloud text without Markdown')
+}
+
+async function voiceChat(): Promise<void> {
+  // replies read a sentence at a time as they arrive; a code block is one piece; short sentences ride along
+  const reply = 'Sure. Here is the plan for today, step by step. First we fix the bug in main.c, e.g. the overflow.\n\n```c\nint x = 1;\n```\nThen test it'
+  const a = nextSpeakable(reply, 0, false)
+  assert.deepEqual(a.pieces.map((p) => p.trim()), ['Sure. Here is the plan for today, step by step.', 'First we fix the bug in main.c, e.g. the overflow.', '```c\nint x = 1;\n```'])
+  const b = nextSpeakable(reply, a.upTo, false)
+  assert.deepEqual(b.pieces, [], 'the last sentence waits until it ends or the reply does')
+  assert.deepEqual(nextSpeakable(reply, a.upTo, true).pieces, ['Then test it'])
+  assert.deepEqual(nextSpeakable('```c\nint x', 0, false).pieces, [], 'never the inside of an unfinished code block')
+  // hearing when you start and stop: quiet room, speech, quiet again
+  const quiet = new Float32Array(320).fill(0.002)
+  const loud = Float32Array.from({ length: 320 }, (_, i) => 0.2 * Math.sin(i / 3))
+  const vad = new Vad({ sampleRate: 16_000, silenceMs: 500 })
+  const events: string[] = []
+  let heard = 0
+  for (const [frame, n] of [[quiet, 50], [loud, 30], [quiet, 40]] as const)
+    for (let i = 0; i < n; i++) {
+      const e = vad.push(frame)
+      if (e) events.push(e.type)
+      if (e?.type === 'end') heard = e.samples.length
+    }
+  assert.deepEqual(events, ['start', 'end'])
+  assert.ok(heard >= 30 * 320, 'what was said, with a little from before it')
+  const echo = new Vad({ sampleRate: 16_000, silenceMs: 500 })
+  for (let i = 0; i < 50; i++) echo.push(quiet)
+  assert.ok(!Array.from({ length: 10 }, () => echo.push(loud, true)).some(Boolean), 'while a reply is read, a short sound isn’t speech')
+  assert.equal(resampleTo16k(new Float32Array(48_000).fill(0.5), 48_000).length, 16_000)
+  assert.ok(isEcho('here is the plan for today', 'Sure. Here is the plan for today, step by step.'))
+  assert.ok(!isEcho('wait, stop that', 'Here is the plan'))
+  const voices = [
+    { name: 'eSpeak English', lang: 'en-US', voiceURI: 'a' },
+    { name: 'Google US English', lang: 'en-US', voiceURI: 'b' },
+    { name: 'Samantha (Enhanced)', lang: 'en-US', voiceURI: 'c' },
+    { name: 'Tamil', lang: 'ta-IN', voiceURI: 'd' }
+  ]
+  assert.equal(pickDeviceVoice(voices, 'en-IN')?.voiceURI, 'c', 'the most natural voice for the language')
+  assert.equal(pickDeviceVoice(voices, 'ta')?.voiceURI, 'd')
+  assert.equal(pickDeviceVoice(voices, 'en', 'a')?.voiceURI, 'a', 'the one you picked')
+  // settings: off until switched on, bad values fall back, only known fields saved
+  assert.equal(voiceChatSettings(undefined).on, false)
+  assert.equal(voiceChatSettings({ on: true, speed: 9 }).speed, 1)
+  assert.deepEqual(cleanVoiceChat({ on: true, pause: 'long', evil: 1 }), { on: true, pause: 'long' })
+  assert.equal(replyVoiceFor('gemini', { voiceChatGemini: false }, true), 'device')
+  assert.equal(replyVoiceFor('gemini', { voiceChatGemini: true }, false), 'device', 'no key, no Gemini')
+  assert.equal(replyVoiceFor('gemini', { voiceChatGemini: true }, true), 'gemini')
+
+  // text to speech: the device's voice needs nothing; Gemini without a key, or failing, falls back with a note
+  const dir = mkdtempSync(join(tmpdir(), 'lc-tts-'))
+  const calls: { url: string; body: any }[] = []
+  let answer: () => Response = () => new Response('{}')
+  const fakeFetch = (async (url: string, init?: RequestInit) => {
+    calls.push({ url: String(url), body: init?.body ? JSON.parse(String(init.body)) : undefined })
+    if (String(url).includes('/voices/')) return new Response(new Float32Array(128).buffer)
+    return answer()
+  }) as unknown as typeof fetch
+  let key: string | undefined
+  let loads = 0
+  const tts = new Tts({
+    cacheDir: dir,
+    geminiKey: () => key,
+    fetch: fakeFetch,
+    loader: async (progress) => {
+      loads++
+      progress('model.onnx', 5, 10)
+      return async (text: string, opts: Record<string, unknown>) => {
+        assert.equal((opts.speaker_embeddings as Float32Array).length, 128, 'the voice file')
+        return { audio: new Float32Array(text.length * 10), sampling_rate: 44_100 }
+      }
+    }
+  })
+  assert.deepEqual(await tts.speak('Hello', 'device'), { audio: '', mime: '', via: 'device' })
+  const noKey = await tts.speak('Hello', 'gemini')
+  assert.equal(noKey.via, 'device')
+  assert.match(noKey.note ?? '', /isn’t set up/)
+  key = 'AIza-test'
+  const pcm = Buffer.alloc(4800)
+  answer = () => new Response(JSON.stringify({ steps: [{ type: 'model_output', content: [{ type: 'audio', data: pcm.toString('base64') }] }] }))
+  const g = await tts.speak('Vanakkam', 'gemini', 'Puck')
+  assert.equal(g.via, 'gemini')
+  const gwav = Buffer.from(g.audio, 'base64')
+  assert.equal(gwav.toString('ascii', 0, 4), 'RIFF')
+  assert.equal(gwav.readUInt32LE(24), 24_000, 'Gemini’s bare 24 kHz audio, as a WAV file')
+  const sent = calls.at(-1)!
+  assert.equal(sent.url, 'https://generativelanguage.googleapis.com/v1beta/interactions')
+  assert.equal(sent.body.model, 'gemini-3.8-flash-lite-tts')
+  assert.deepEqual(sent.body.generation_config.speech_config, [{ voice: 'Puck' }])
+  answer = () => new Response('quota', { status: 429 })
+  const limited = await tts.speak('Hello', 'gemini')
+  assert.equal(limited.via, 'device')
+  assert.match(limited.note ?? '', /hit its limit/)
+  // Photon's voice: loaded once, voice file downloaded once and kept
+  const [l1, l2] = await Promise.all([tts.speak('Hello there', 'local', 'M1', 1.15), tts.speak('Again', 'local', 'M1')])
+  assert.equal(l1.via, 'local')
+  assert.equal(Buffer.from(l1.audio, 'base64').readUInt32LE(24), 44_100)
+  assert.equal(l2.via, 'local')
+  assert.equal(loads, 1)
+  assert.equal(calls.filter((c) => c.url.endsWith('/voices/M1.bin')).length, 1)
+  assert.ok(existsSync(join(dir, 'supertonic-voices', 'M1.bin')))
+  assert.equal(tts.status().local, 'ready')
+  const broken = new Tts({ cacheDir: dir, loader: async () => { throw new Error('offline') } })
+  const b2 = await broken.speak('Hello', 'local')
+  assert.equal(b2.via, 'device')
+  assert.match(b2.note ?? '', /offline/)
+  assert.equal(broken.status().local, 'error')
+  assert.equal(geminiAudio({ candidates: [{ content: { parts: [{ inlineData: { data: 'QUJD' } }] } }] }), 'QUJD')
+  assert.equal(asWav(wavFromFloat(new Float32Array(10), 8000).toString('base64')).readUInt32LE(24), 8000, 'a WAV file stays as it is')
+  rmSync(dir, { recursive: true, force: true })
+
+  // an admin decides: voice chat and Gemini's voice are features; without Gemini, the device reads
+  assert.equal(featureOfCall('voice:speak', ['hi', 'local']), 'voiceChat')
+  assert.equal(featureOfCall('voice:prepareTts', []), 'voiceChat')
+  const all = { features: Object.fromEntries(FEATURE_KEYS.map((k) => [k, true])), guard: '' } as any
+  const noGemini = { ...all, features: { ...all.features, voiceChatGemini: false } }
+  assert.equal(featureArgs('voice:speak', ['hi', 'gemini', 'Kore'], all)[1], 'gemini')
+  assert.equal(featureArgs('voice:speak', ['hi', 'gemini', 'Kore'], noGemini)[1], 'device')
+  assert.equal(featureArgs('voice:speak', ['hi', 'local'], noGemini)[1], 'local')
+  assert.equal(featureArgs('voice:speak', ['hi', 'openai'], all)[1], 'device')
+  console.log('✓ voice chat: replies read a sentence at a time, hears when you start and stop, echo isn’t you; Photon’s voice loaded once, Gemini where allowed, the device’s voice when either fails')
 }
 
 

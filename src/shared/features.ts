@@ -7,6 +7,8 @@ export type FeatureKey =
   | 'voice'
   | 'voiceGemini'
   | 'voiceGroq'
+  | 'voiceChat'
+  | 'voiceChatGemini'
   | 'queue'
   | 'scheduled'
   | 'retryVariants'
@@ -59,6 +61,8 @@ export const FEATURES: FeatureInfo[] = [
   { key: 'voice', label: 'Voice typing and read-aloud', hint: 'The mic button in the reply box, and reading replies aloud', group: 'chat' },
   { key: 'voiceGemini', label: 'Voice typing with Gemini', hint: 'Picking Gemini to write out speech: the recording goes to Google', group: 'chat' },
   { key: 'voiceGroq', label: 'Voice typing with Groq', hint: 'Picking Groq (Whisper large) to write out speech: the recording goes to Groq', group: 'chat' },
+  { key: 'voiceChat', label: 'Voice chat', hint: 'Hands-free spoken conversation: talk, hear the reply, talk again (each person also switches it on in Settings)', group: 'chat' },
+  { key: 'voiceChatGemini', label: 'Voice chat replies read by Gemini', hint: 'Picking Gemini to read replies aloud: the reply’s text goes to Google', group: 'chat' },
   { key: 'queue', label: 'Type while Claude works', hint: 'Sending the next message before the reply finishes (it waits its turn)', group: 'chat' },
   { key: 'retryVariants', label: 'Keep earlier replies on retry', hint: 'Retry keeps the old reply, with a 1/2 switcher to go back to it', group: 'chat' },
   { key: 'temporaryChat', label: 'Temporary chats', hint: 'Chats that aren’t saved and don’t touch memory', group: 'chat' },

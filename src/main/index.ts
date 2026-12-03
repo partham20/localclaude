@@ -32,6 +32,8 @@ import {
 import { SessionManager } from './agent'
 import { Scheduler } from './schedules'
 import { Voice } from './voice'
+import { Tts } from './tts'
+import type { ReplyVoice } from '../shared/voiceChat'
 import type { VoiceProvider } from '../shared/voice'
 import type { ScheduleInput } from '../shared/schedules'
 import { renderArtifactPage } from './artifacts'
@@ -166,6 +168,14 @@ const voice = new Voice({
   onStatus: (s) => send('voice:status', s),
   keys: (p) => store.getVoiceKey(p),
   models: () => ({ gemini: store.getSettings().voiceGeminiModel, groq: store.getSettings().voiceGroqModel })
+})
+// voice chat's spoken replies: Supertonic on this computer (downloaded on first use) or Gemini with the
+// same key as voice typing; the device's own voices are the app's business
+const tts = new Tts({
+  cacheDir: join(app.getPath('userData'), 'models'),
+  onStatus: (s) => send('voice:ttsStatus', s),
+  geminiKey: () => store.getVoiceKey('gemini'),
+  geminiModel: () => store.getSettings().ttsGeminiModel
 })
 // the integrated terminal: shells in the chat's folder (on the server, in server mode)
 const terminals = new TerminalManager((e) => send('terminal:event', e))
@@ -604,6 +614,11 @@ function registerIpc(): void {
   handle('artifacts:all', () => artifactRefs())
   handle('voice:status', () => voice.status())
   handle('voice:prepare', () => voice.prepare())
+  handle('voice:speak', (text: unknown, provider: unknown, voiceName: unknown, speed: unknown) =>
+    tts.speak(String(text ?? ''), (provider === 'local' || provider === 'gemini' ? provider : 'device') as ReplyVoice, typeof voiceName === 'string' ? voiceName : undefined, typeof speed === 'number' ? speed : 1)
+  )
+  handle('voice:ttsStatus', () => tts.status())
+  handle('voice:prepareTts', () => tts.prepare())
   handle('voice:transcribe', (pcm: string, language?: string, provider?: VoiceProvider) =>
     voice.transcribe(pcm, language ?? store.getSettings().voiceLanguage, provider ?? store.getSettings().voiceProvider ?? 'local')
   )

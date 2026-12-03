@@ -13,7 +13,7 @@ import { MemoryList } from './Memory'
 import { ObsidianPanel } from './ObsidianPanel'
 import { billsConsoleKey } from '../../../shared/billing'
 import { ConsoleKeySettings, OAuthTokenSettings, SignOut } from './Billing'
-import { ShortcutField, StylesEditor, UsagePanel, VoiceSettings } from './SettingsExtras'
+import { ShortcutField, StylesEditor, UsagePanel, VoiceChatSettings, VoiceSettings } from './SettingsExtras'
 import { useFeatures } from '../web/useFeatures'
 import { DeepSeekPanel } from './DeepSeekSettings'
 import { OpenCodePanel } from './OpenCodeSettings'
@@ -319,6 +319,7 @@ export function SettingsDialog(props: {
               </div>
               <StylesEditor settings={s} onChange={props.onChange} />
               {can.voice && <VoiceSettings settings={s} onChange={props.onChange} admin={admin} />}
+              {can.voice && can.voiceChat && <VoiceChatSettings settings={s} onChange={props.onChange} admin={admin} />}
               {api.isWeb ? (
                 <DeviceSettings />
               ) : (

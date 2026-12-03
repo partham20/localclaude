@@ -67,6 +67,10 @@ export interface AppSettings {
   /** voice typing: the cloud models (admin; empty for the defaults) */
   voiceGeminiModel?: string
   voiceGroqModel?: string
+  /** voice chat: each person's own switch and voice (off until they switch it on) */
+  voiceChat?: import('./voiceChat').VoiceChatSettings
+  /** voice chat: Gemini's speech model for spoken replies (admin; empty for the default) */
+  ttsGeminiModel?: string
   /** Claude can create artifacts (pages, apps, diagrams, documents) shown in a side panel */
   artifacts: boolean
   /** Claude keeps a memory of useful facts across chats (per project, and global) */

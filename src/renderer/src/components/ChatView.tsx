@@ -37,6 +37,9 @@ import { ContextRing, McpButton, Working } from './StatusWidgets'
 import { TaskBar, type Todo } from './TaskBar'
 import { useVoiceTyping, voiceSupported } from '../voice'
 import { voiceProviderFor } from '../../../shared/voice'
+import { PAUSES, replyVoiceFor, voiceChatSettings } from '../../../shared/voiceChat'
+import { VoiceChatEngine, voiceChatSupported, type EarPhase } from '../voiceChat'
+import { VoiceChat } from './VoiceChat'
 
 type Segment = { kind: 'user'; message: ChatMessage } | { kind: 'turn'; key: string; messages: ChatMessage[] }
 
@@ -427,6 +430,102 @@ export function ChatView(props: {
       voice.clearError()
     }
   }, [voice.error])
+
+  // ---- voice chat: talk, and hear the reply (Settings → Voice chat; an admin can turn it off)
+  const vcSettings = voiceChatSettings(props.settings.voiceChat)
+  const vcOn = can.voice && can.voiceChat && vcSettings.on && !design && meta.shared?.level !== 'view' && voiceChatSupported()
+  const [vc, setVc] = useState<VoiceChatEngine | null>(null)
+  const [vcPhase, setVcPhase] = useState<EarPhase>('starting')
+  const [vcSaid, setVcSaid] = useState({ text: '', n: 0 })
+  const [vcSpeaking, setVcSpeaking] = useState('')
+  const [vcNote, setVcNote] = useState<string | null>(null)
+  // what you said while a reply was still coming: sent once the chat has stopped
+  const vcPending = useRef<string | null>(null)
+  const busyRef = useRef(busy)
+  busyRef.current = busy
+  // your latest message, and everything the engine has written back to it so far
+  const vcReply = useMemo(() => {
+    let i = top.length - 1
+    while (i >= 0 && top[i].role !== 'user') i--
+    const key = i >= 0 ? top[i].id : ''
+    const text = top
+      .slice(i + 1)
+      .filter((m) => m.role === 'assistant')
+      .flatMap((m) => m.parts.flatMap((p) => (p.kind === 'text' && p.text.trim() ? [p.text.trim()] : [])))
+      .join('\n\n')
+    return { key, text }
+  }, [top])
+  const vcSend = async (t: string): Promise<void> => {
+    if (olderShown && !(await continueShown())) return
+    stick.current = true
+    setShownVersion({})
+    try {
+      await api.send({ sessionId: meta.id, text: t, attachments: [] })
+    } catch (e) {
+      setVcNote(e instanceof Error ? e.message : String(e))
+    }
+  }
+  const vcSendRef = useRef(vcSend)
+  vcSendRef.current = vcSend
+  /** Start voice chat: called straight from the button, so the browser lets the mic and sound start. */
+  const startVoiceChat = (): void => {
+    if (vc || !vcOn) return
+    if (voice.state === 'recording') voice.stop(true)
+    const s = voiceChatSettings(props.settings.voiceChat)
+    const reply = replyVoiceFor(s.reply, can, true)
+    const engine = new VoiceChatEngine(
+      {
+        language: props.settings.voiceLanguage,
+        stt: voiceProviderFor(props.settings.voiceProvider, can),
+        reply,
+        deviceVoice: s.deviceVoice,
+        voice: reply === 'gemini' ? s.geminiVoice : s.localVoice,
+        speed: s.speed,
+        silenceMs: PAUSES.find((p) => p.value === s.pause)?.ms ?? 1200,
+        bargeIn: s.bargeIn,
+        localAllowed: true
+      },
+      {
+        phase: setVcPhase,
+        speaking: setVcSpeaking,
+        note: setVcNote,
+        said: (t) => {
+          setVcSaid((cur) => ({ text: t, n: cur.n + 1 }))
+          if (busyRef.current) {
+            // talking over the engine: stop it, and send what you said when it has stopped
+            vcPending.current = vcPending.current ? vcPending.current + ' ' + t : t
+            void api.interrupt(meta.id)
+          } else void vcSendRef.current(t)
+        }
+      }
+    )
+    setVcPhase('starting')
+    setVcSaid({ text: '', n: 0 })
+    setVcSpeaking('')
+    setVcNote(null)
+    vcPending.current = null
+    setVc(engine)
+    void engine.start()
+  }
+  const endVoiceChat = useCallback((): void => {
+    setVc((cur) => {
+      cur?.stop()
+      return null
+    })
+    vcPending.current = null
+  }, [])
+  useEffect(() => {
+    if (!busy && vc && vcPending.current) {
+      const t = vcPending.current
+      vcPending.current = null
+      void vcSend(t)
+    }
+  }, [busy, vc])
+  // a different chat, voice chat switched off, or leaving the chat: it ends
+  useEffect(() => endVoiceChat, [meta.id, endVoiceChat])
+  useEffect(() => {
+    if (!vcOn) endVoiceChat()
+  }, [vcOn, endVoiceChat])
 
   const addPaths = async (paths: string[]): Promise<void> => {
     const imgs = await api.readImages(paths)
@@ -1036,6 +1135,19 @@ export function ChatView(props: {
               <div className="readonly-note" role="note">
                 <Icon name="eye" size={15} /> {meta.shared.by} shared this chat with you to read. Only they can send messages in it.
               </div>
+            ) : vc ? (
+              <VoiceChat
+                engine={vc}
+                phase={vcPhase}
+                who={meta.engine ? engineLabel(meta.engine) : 'Claude'}
+                busy={busy}
+                reply={vcReply}
+                said={vcSaid}
+                speaking={vcSpeaking}
+                note={vcNote}
+                full={phone}
+                onClose={endVoiceChat}
+              />
             ) : (
             <>
             <div className={'composer mode-' + meta.permissionMode}>
@@ -1152,6 +1264,11 @@ export function ChatView(props: {
                 {busy ? (
                   <button className="send stop" onClick={() => void api.interrupt(meta.id)} title="Stop (Esc)">
                     <Icon name="stop" size={14} />
+                  </button>
+                ) : vcOn && !text.trim() && !attachments.length ? (
+                  // an empty box: start voice chat, like the Claude app's voice button
+                  <button className="send voice-start" onClick={startVoiceChat} title="Voice chat: talk, and hear the reply">
+                    <Icon name="waveform" size={18} />
                   </button>
                 ) : (
                   <button className="send" disabled={!text.trim() && !attachments.length} onClick={() => void send()} title="Send (Enter)">
