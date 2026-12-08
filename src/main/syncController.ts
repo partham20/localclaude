@@ -1,6 +1,8 @@
-// The desktop app's side of chat sync: talks to your Photon server over HTTPS with a sync key, runs a
-// sync pass a little after start, every few minutes and shortly after each reply, and tells the window
-// how it went (Settings → Sync).
+// The desktop app's side of chat sync: talks to your Photon server over HTTPS with a sync key, and keeps
+// both sides the same as things happen. It listens to the server (/sync/v1/events) and syncs within a
+// second or two of a chat changing there (on the website, your phone or VS Code), sends a chat Claude is
+// replying in here while the reply streams in, and still runs a full pass every few minutes in case the
+// connection dropped. It tells the window how it went (Settings → Sync).
 import { ChatSyncSide, runSync, type SyncRemote } from './chatSync'
 import { log } from './log'
 import type { SyncState } from './store'
@@ -9,8 +11,14 @@ import { looksLikeSyncKey, syncServerUrl, type SyncChat, type SyncHead, type Syn
 
 const TIMEOUT_MS = 60_000
 const EVERY_MS = 3 * 60_000
-const FIRST_MS = 15_000
-const AFTER_REPLY_MS = 20_000
+const FIRST_MS = 3_000
+const AFTER_REPLY_MS = 1_500
+/** after the server says a chat changed */
+const AFTER_SERVER_MS = 300
+/** a chat replying here is sent at most this often while it streams */
+const LIVE_MS = 2_500
+/** waits before listening again after the server's stream ends: 2s, 4s, … up to a minute */
+const RETRY_MAX_MS = 60_000
 
 export class SyncHttpError extends Error {
   constructor(
@@ -93,17 +101,84 @@ export interface SyncControllerDeps {
   fetchFn?: typeof fetch
 }
 
+/**
+ * Listens to the server's stream of changed chats and calls `changed` for each batch. Returns a stop
+ * function. Reconnects with a growing wait when the stream ends or fails.
+ */
+export function listenForChanges(url: string, key: string, changed: (ids: string[]) => void, fetchFn: typeof fetch = fetch, onState?: (live: boolean) => void): () => void {
+  let stopped = false
+  let ctl: AbortController | null = null
+  let wait = 2_000
+  let timer: NodeJS.Timeout | null = null
+  const again = (): void => {
+    if (stopped) return
+    timer = setTimeout(() => void open(), wait)
+    timer.unref?.()
+    wait = Math.min(wait * 2, RETRY_MAX_MS)
+  }
+  const open = async (): Promise<void> => {
+    if (stopped) return
+    ctl = new AbortController()
+    try {
+      const res = await fetchFn(url + '/sync/v1/events', { headers: { authorization: `Bearer ${key}`, accept: 'text/event-stream' }, signal: ctl.signal, redirect: 'error' })
+      // an older server has no stream: the timed passes still sync, just later
+      if (res.status === 404) return
+      if (!res.ok || !res.body) throw new Error(`events: ${res.status}`)
+      onState?.(true)
+      // a changed chat while we weren't listening: one pass catches up
+      changed([])
+      const reader = res.body.getReader()
+      const dec = new TextDecoder()
+      let buf = ''
+      for (;;) {
+        const { value, done } = await reader.read()
+        if (done) break
+        wait = 2_000
+        buf += dec.decode(value, { stream: true })
+        let i: number
+        while ((i = buf.indexOf('\n\n')) >= 0) {
+          const block = buf.slice(0, i)
+          buf = buf.slice(i + 2)
+          if (!/^event: changed$/m.test(block)) continue
+          const data = /^data: (.*)$/m.exec(block)?.[1]
+          try {
+            const ids = (JSON.parse(data ?? '{}') as { ids?: unknown }).ids
+            changed(Array.isArray(ids) ? ids.filter((x): x is string => typeof x === 'string') : [])
+          } catch {
+            changed([])
+          }
+        }
+      }
+    } catch (e) {
+      if (stopped) return
+      log('info', `sync: event stream: ${(e as Error).message}`)
+    } finally {
+      onState?.(false)
+    }
+    again()
+  }
+  void open()
+  return () => {
+    stopped = true
+    if (timer) clearTimeout(timer)
+    ctl?.abort()
+  }
+}
+
 export class SyncController {
   private running = false
   private again = false
   private timer: NodeJS.Timeout | null = null
   private soon: NodeJS.Timeout | null = null
+  private unlisten: (() => void) | null = null
+  private listening = false
+  private lastLive = 0
 
   constructor(private d: SyncControllerDeps) {}
 
   status(): SyncStatus {
     const s = this.d.get()
-    return { configured: !!(s.url && s.key), url: s.url, account: s.account, running: this.running, lastAt: s.lastAt, lastError: s.lastError, last: s.last }
+    return { configured: !!(s.url && s.key), url: s.url, account: s.account, running: this.running, live: this.listening, lastAt: s.lastAt, lastError: s.lastError, last: s.last }
   }
 
   start(): void {
@@ -111,12 +186,35 @@ export class SyncController {
     this.timer = setInterval(() => void this.run(), EVERY_MS)
     this.timer.unref()
     this.later(FIRST_MS)
+    const s = this.d.get()
+    if (s.url && s.key)
+      this.unlisten = listenForChanges(
+        s.url,
+        s.key,
+        () => this.later(AFTER_SERVER_MS),
+        this.d.fetchFn,
+        (live) => {
+          if (live === this.listening) return
+          this.listening = live
+          this.d.status(this.status())
+        }
+      )
   }
 
   stop(): void {
     if (this.timer) clearInterval(this.timer)
     if (this.soon) clearTimeout(this.soon)
     this.timer = this.soon = null
+    this.unlisten?.()
+    this.unlisten = null
+    this.listening = false
+  }
+
+  /** Claude is replying in a chat here: send what's there so far, every few seconds while it streams. */
+  live(): void {
+    if (!this.status().configured || this.soon) return
+    const gap = LIVE_MS - (Date.now() - this.lastLive)
+    this.later(Math.max(gap, 0))
   }
 
   /** A sync a little later (after a reply, so a burst of turns makes one sync). */
@@ -154,6 +252,15 @@ export class SyncController {
     return this.status()
   }
 
+  /** "Sign in with your browser": `signIn` opens the server's approve page and returns the key it gave. */
+  async signIn(urlIn: string, signIn: (url: string) => Promise<{ key: string }>): Promise<SyncStatus> {
+    const url = syncServerUrl(urlIn)
+    if (!url) throw new Error('That isn’t a web address.')
+    if (!allowedSyncUrl(url)) throw new Error('Use your server’s https:// address.')
+    const { key } = await signIn(url)
+    return this.connect(url, key)
+  }
+
   disconnect(): SyncStatus {
     this.stop()
     this.d.clear()
@@ -170,6 +277,7 @@ export class SyncController {
       return this.status()
     }
     this.running = true
+    this.lastLive = Date.now()
     this.d.status(this.status())
     try {
       const r = await runSync(this.d.side, httpRemote(s.url, s.key, this.d.fetchFn), { pairs: s.pairs ?? {}, deleted: s.deleted ?? {} }, (m) => this.d.set(m), { here: 'desktop', there: 'server' })

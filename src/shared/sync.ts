@@ -107,6 +107,8 @@ export interface SyncStatus {
   /** who the key belongs to on the server, from the last successful sync */
   account?: string
   running: boolean
+  /** listening to the server, so changes there show up here within seconds */
+  live?: boolean
   lastAt?: number
   lastError?: string
   /** what the last sync did */
@@ -121,6 +123,8 @@ export interface SyncResult {
   conflicts: number
   /** chats skipped this time (Claude was replying, or the server was busy with them) */
   waiting: number
+  /** chats Claude is replying in here, sent so far (the rest follows when the reply is done) */
+  live?: number
 }
 
 /** "chat.example.com" or "https://chat.example.com/" → "https://chat.example.com"; null if it isn't an address. */

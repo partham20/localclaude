@@ -1,6 +1,11 @@
 A personal desktop app for Claude on Windows and Linux, powered by Claude Code and your own Claude Pro or Max subscription. See the [README](https://github.com/partham20/localclaude#readme) for everything it does.
 
-## What's new in 1.23.0
+## What's new in 1.24.0
+
+- **Every chat, on every device, live.** Your chats are kept on your server and show up on the website, the phone app, VS Code and the desktop app. A chat started on one shows up on the others within seconds, and a reply Claude is writing shows up as it streams in. The desktop app listens to the server instead of checking every few minutes, and sends a chat it's replying in every few seconds.
+- **Sign in with your browser.** In the desktop app, Settings → Sync → **Sign in with your browser**: the server opens in your browser, you choose Allow, and the chats on this computer are uploaded once. No key to copy. The VS Code extension and the command line can sign in the same way (`/connect`, see the README).
+
+## In 1.23.0
 
 - **Each person's and device's share of your Claude plan, on your server.** Claude only tells you how much of the plan's 5-hour and weekly limits the whole account has used. Photon now splits that by what each person's and device's replies cost, for example "Laptop used 40% of the 62% spent this week". See it under Accounts → Usage → **Share of plan**, on your account page and in Settings → Usage.
 - **Limits as a share of the plan.** Admins can cap a role, a person or a device at a % of the plan's 5-hour or weekly limit, next to the token and dollar limits.
