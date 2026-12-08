@@ -326,20 +326,20 @@ Gemini CLI and codex-acp are released under the Apache License 2.0. Photon insta
 
 ## VS Code and the command line
 
-**Photon for VS Code** puts your Photon's chats in a side panel, without the desktop app. It talks to your
-self-hosted Photon (above), so the chats, their folders and Claude all live on your server, and what you can do
-follows your account there (role, features, limits) just as in the browser.
+**Photon for VS Code** puts your Photon's chats in VS Code, without the desktop app: in its own side bar, in an
+editor tab beside your code, or full screen. It talks to your self-hosted Photon (above), so the chats, their
+folders and Claude all live on your server, and what you can do follows your account there (role, features,
+limits) just as in the browser.
 
-1. On your server's **Account** page → **Apps: VS Code and the command line**, name a key (for example *VS Code*),
-   type your authenticator code and **Make an app key**. It's shown once.
-2. Install the extension: `code --install-extension photon-vscode-0.1.0.vsix` (CI keeps the `.vsix` with each run, or
+1. Install the extension: `code --install-extension photon-vscode-0.2.0.vsix` (CI keeps the `.vsix` with each run, or
    build it with `cd vscode-extension && npm install && npm run package`).
-3. In VS Code, run **Photon: Sign in** and paste your server's address and the key.
+2. Click the Photon mark in the activity bar and **Sign in with your browser**: sign in on your Photon, allow VS
+   Code, and you're sent back. (Or **Photon: Sign in with an app key**, with a key from **Account → Apps**.)
 
 New chats start in the folder open in VS Code, which is a folder on your server, so it fits best with VS Code
-connected to that machine (for example over Remote-SSH); or set **Settings → Photon → Folder**. Select code and
-press **Ctrl+Alt+P** (⌘⌥P) to ask about it, or right-click a file → **Add this file to the message**. Claude's tool
-calls show as rows you can open, and permission requests as Allow / Always allow / Deny. See
+connected to that machine (for example over Remote-SSH); or set **Settings → Photon → Folder**. **Ctrl+Alt+K**
+opens Photon, **Ctrl+Alt+P** (⌘⌥P) asks about the selection, and Shift+Tab switches modes. Replies stream with
+code, diffs and to-dos, and permission questions are answered with 1, 2 or 3. See
 [vscode-extension/README.md](vscode-extension/README.md).
 
 An app key can do what you can do in your account, so keep it like a password: it's stored in VS Code's secret
