@@ -5,6 +5,7 @@
 // stops the message.
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import type { Role } from './roles'
+import { onPlan, type PlanWindow, type PlanWindowKey } from './planShare'
 
 export interface UsageEvent {
   /** when */
@@ -16,9 +17,13 @@ export interface UsageEvent {
   chatId: string
   engine: string
   model: string
+  /** input tokens, cache reads and writes included */
   in: number
   out: number
-  /** US dollars, estimated */
+  /** of `in`: tokens read from the cache, and written to it (left out of events from before 1.23) */
+  cr?: number
+  cw?: number
+  /** US dollars at API prices, estimated (Claude Code's own figure for this reply) */
   cost: number
 }
 
@@ -27,6 +32,10 @@ export interface Quota {
   dailyTokens?: number
   dailyCost?: number
   monthlyCost?: number
+  /** at most this % of the Claude plan's 5-hour limit (their share of everyone's use here × the account's % used) */
+  sessionPlanPct?: number
+  /** at most this % of the Claude plan's weekly limit */
+  weeklyPlanPct?: number
 }
 
 export interface UsageSettings {
@@ -71,7 +80,7 @@ export interface QuotaBar {
   label: string
   used: number
   limit: number
-  unit: 'tokens' | 'usd'
+  unit: 'tokens' | 'usd' | 'pct'
 }
 
 const defaults = (): UsageSettings => ({ roles: {}, users: {}, deviceDefault: {}, devices: {}, rates: {} })
@@ -80,6 +89,8 @@ export class UsageLog {
   private events: UsageEvent[] = []
   private settingsFile: string
   settings: UsageSettings = defaults()
+  /** the Claude plan's 5-hour and weekly windows, for limits set as a share of the plan */
+  planWindow?: (key: PlanWindowKey) => PlanWindow | undefined
 
   constructor(private file: string) {
     this.settingsFile = file.replace(/\.jsonl$/, '') + '-settings.json'
@@ -176,7 +187,23 @@ export class UsageLog {
     if (q.dailyTokens) out.push({ label: 'Tokens today', what: device ? `${own} token limit for today` : 'today’s token limit', used: today.in + today.out, limit: q.dailyTokens, unit: 'tokens' })
     if (q.dailyCost) out.push({ label: 'Spent today', what: device ? `${own} spending limit for today` : 'today’s spending limit', used: today.cost, limit: q.dailyCost, unit: 'usd' })
     if (q.monthlyCost) out.push({ label: 'Spent this month', what: device ? `${own} spending limit for this month` : 'this month’s spending limit', used: this.totals(pick(monthStart(now))).cost, limit: q.monthlyCost, unit: 'usd' })
+    const plan = (key: PlanWindowKey, limit: number | undefined, label: string, what: string): void => {
+      const w = limit ? this.planWindow?.(key) : undefined
+      if (!limit || !w || w.utilization === null) return
+      out.push({ label, what: device ? `${own} share of ${what}` : `the share of ${what}`, used: this.planPct(pick(w.start), w), limit, unit: 'pct' })
+    }
+    plan('five_hour', q.sessionPlanPct, 'Plan, 5-hour limit', 'the Claude plan’s 5-hour limit')
+    plan('seven_day', q.weeklyPlanPct, 'Plan, weekly limit', 'the Claude plan’s weekly limit')
     return out
+  }
+
+  /** Estimated % of the plan's window that `mine` (replies in it) used: their share of everyone's cost × the account's %. */
+  planPct(mine: UsageEvent[], w: PlanWindow): number {
+    let all = 0
+    for (const e of this.since(w.start)) if (onPlan(e)) all += e.cost
+    let own = 0
+    for (const e of mine) if (onPlan(e)) own += e.cost
+    return all > 0 && w.utilization !== null ? (own / all) * w.utilization : 0
   }
 
   /**
@@ -245,8 +272,8 @@ export function csvCell(s: string): string {
 /** One row per event, for a spreadsheet. */
 export function toCsv(events: UsageEvent[], names: { user: (id: string) => string; device: (id?: string) => string }): string {
   const q = csvCell
-  const rows = ['time_utc,kind,user,device,chat,engine,model,input_tokens,output_tokens,estimated_cost_usd']
+  const rows = ['time_utc,kind,user,device,chat,engine,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,estimated_cost_usd']
   for (const e of events)
-    rows.push([new Date(e.t).toISOString(), e.kind, q(names.user(e.userId)), q(names.device(e.deviceId)), q(e.chatId), q(e.engine), q(e.model), e.in, e.out, e.cost.toFixed(6)].join(','))
+    rows.push([new Date(e.t).toISOString(), e.kind, q(names.user(e.userId)), q(names.device(e.deviceId)), q(e.chatId), q(e.engine), q(e.model), e.in, e.out, e.cr ?? '', e.cw ?? '', e.cost.toFixed(6)].join(','))
   return rows.join('\r\n') + '\r\n'
 }

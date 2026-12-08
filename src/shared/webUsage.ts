@@ -4,14 +4,14 @@ export interface WebUsageLimit {
   label: string
   used: number
   limit: number
-  unit: 'tokens' | 'usd'
+  unit: 'tokens' | 'usd' | 'pct'
 }
 
 export interface WebUsagePeriod {
   messages: number
   tokens: number
   cost: number
-  /** this device's share of the person's tokens in the period, 0 to 1 */
+  /** this device's share of the person's use in the period (by estimated cost), 0 to 1 */
   share: number
 }
 
@@ -36,4 +36,30 @@ export interface WebDeviceUsage {
   }[]
   /** where to see more (and, for admins, set each device's limits) */
   manage: string
+  /** your and your devices' share of the Claude plan's 5-hour and weekly limits */
+  plan?: WebPlanShare
+}
+
+/** A share of the plan in one window: cost here, of everyone's cost, and that part of the account's %. */
+export interface WebShare {
+  cost: number
+  /** 0 to 1 */
+  share: number
+  /** estimated % of the plan's limit; null when the account's % couldn't be read */
+  planPct: number | null
+}
+
+export interface WebPlanShare {
+  /** false: the account's % couldn't be read (shares are still given) */
+  available: boolean
+  error?: string
+  windows: {
+    key: string
+    label: string
+    /** the account's % used, 0-100 */
+    utilization: number | null
+    resetsAt: number | null
+    you: WebShare | null
+    devices: { id: string; share: WebShare | null }[]
+  }[]
 }
