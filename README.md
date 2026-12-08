@@ -165,20 +165,45 @@ docker compose up -d --build
 
 ### Sync the desktop app with your server
 
-The desktop app can keep the same chats as your server, so a chat you start at your desk carries on in the
-browser and the other way round.
+Every chat is kept on your server and shows up everywhere you use Photon: the website, the phone app, VS Code and the
+desktop app. A chat started on one shows up on the others within seconds, and a reply Claude is writing shows up as it
+streams in.
 
-1. In the browser, open your **Account** page (`/account` on your server) → **Desktop app sync**, name the key (for example
-   *Work laptop*), type your authenticator code and **Make a sync key**. It's shown once.
-2. In the desktop app, open **Settings → Sync**, paste your server's address and the key, and **Connect and sync**.
+1. In the desktop app, open **Settings → Sync**, type your server's address and choose **Sign in with your browser**.
+2. Your browser opens the server. Sign in there if you aren't already, type your authenticator code and choose **Allow**.
+
+That's it: the chats already on this computer are uploaded once, and from then on both sides stay the same. The desktop
+app listens to the server, so a change there (on the website, your phone or VS Code) reaches it within a second or two,
+and it sends a chat Claude is replying in on this computer every few seconds while the reply streams in. If the server
+can't be reached it catches up every few minutes. You can still make a key by hand instead: **Account** →
+**Desktop app sync** on the server, then **Use a sync key instead** in Settings → Sync.
 
 Only your own chats sync (not ones shared with you, not temporary ones), with their messages, artifacts and images.
 Each side keeps them encrypted as before; they travel between the two over HTTPS with the key, which only reaches
 your chats and only for syncing. A chat's folder, extra folders and permission mode stay as each side has them: a
 chat from the desktop runs in the server's default folder there, and asks before Claude acts unless your own default
 mode says otherwise. When a chat's messages came from the other side, Claude gets the earlier messages as context
-with your next one (as with imported chats); rewind starts again from there. Revoke a key on the Account page and
-**Disconnect** in Settings → Sync to stop.
+with your next one (as with imported chats); rewind starts again from there. A chat both sides changed at once keeps
+both versions. Revoke a key on the Account page and **Disconnect** in Settings → Sync to stop.
+
+#### Browser sign-in for apps (`/connect`)
+
+The desktop app, the VS Code extension and the command line sign in the same way, with no key to copy (OAuth-style,
+with PKCE):
+
+1. The app opens `GET /connect?client=desktop|vscode|cli&redirect_uri=…&state=…&code_challenge=…&code_challenge_method=S256&name=…`
+   in the browser. `redirect_uri` may be `http://127.0.0.1:<port>/…` or `http://localhost:<port>/…` (an app on the same
+   computer), `vscode://`, `vscode-insiders://`, `vscodium://`, `cursor://`, `windsurf://`, `https://vscode.dev`,
+   `https://insiders.vscode.dev`, `https://*.github.dev`, or the server's own address. Anything else is refused.
+2. The person signs in if needed, sees which app on which device is asking, types their authenticator code and chooses
+   **Allow** (or **Deny**). The browser goes back to `redirect_uri?code=…&state=…` (or `?error=access_denied&state=…`).
+   The code works once, for 5 minutes.
+3. The app trades it: `POST /connect/token` with `{"code": "…", "code_verifier": "…"}` → `{"key", "kind", "user", "name"}`.
+   `client=desktop` gets a sync key (`lcs_…`), the others an app key (`lca_…`). Keys are listed and revoked on the
+   Account page like the ones made there.
+
+The desktop app also listens on `GET /sync/v1/events` (with its sync key): a server-sent event `changed` with the ids
+of the chats that changed, at most every 1.5 seconds.
 
 ## Build an installer
 

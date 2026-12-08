@@ -75,7 +75,9 @@ import { configPath, loadConfig } from '../cli/src/config'
 import { Renderer, transcript } from '../cli/src/render'
 import { run as runCli, type Io as CliIo } from '../cli/src/main'
 import { createServer as createHttpServer } from 'node:http'
-import { allowedSyncUrl, httpRemote } from '../src/main/syncController'
+import { allowedSyncUrl, httpRemote, listenForChanges, SyncController } from '../src/main/syncController'
+import { allowedRedirect, ConnectCodes, CONNECT_CODE_MS, handBack, keyName, parseAsk, s256 } from '../src/main/server/connect'
+import { signInWithBrowser } from '../src/main/connectBrowser'
 import { fitToScreens } from '../src/main/windowState'
 import { resolveStyle } from '../src/shared/styles'
 import { DeepSeekSession, cleanDeepSeekKey, displayTool, dshPermissionMode, toolOutput } from '../src/main/deepseek'
@@ -2175,6 +2177,8 @@ async function serverMode(): Promise<void> {
     const t6 = da.createSession(boss.id, true, 'x', 'x', bossDev.id)
     assert.equal(da.check(t6, Date.now() + 11 * 60_000), null, 'shared computers use their own, shorter timeout')
     assert.equal(da.sessionMaxAge(false), 7 * 86_400, 'the cookie lasts as long as a sign-in can')
+    // its sessions are written now, not by a timer after the folder is gone
+    da.flush()
     rmSync(ddir, { recursive: true, force: true })
   }
   assert.equal(describeAgent('Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15').label, 'Safari on macOS')
@@ -3443,6 +3447,7 @@ await remoteControl()
 await integratedTerminal()
 await photonClient()
 await photonCli()
+await liveSyncAndBrowserSignIn()
 await serverMode()
 await chatSync()
 await webPush()
@@ -3997,14 +4002,33 @@ async function chatSync(): Promise<void> {
   r = await pass()
   assert.ok(!desk.metas.has(copy!.id))
   assert.ok(srv.metas.has('d1'), 'changed after the delete: nothing is lost')
-  // a chat Claude is replying in waits for the next sync
+  // a chat Claude is replying in here: what's there so far goes up as it streams in
   desk.say('d1', 'one more')
   desk.busy.add('d1')
   r = await pass()
-  assert.equal(r.waiting, 1)
+  assert.deepEqual([r.live, r.waiting, r.pushed], [1, 0, 0])
+  assert.match(JSON.stringify(srv.hist.get('d1')), /one more/)
+  r = await pass()
+  assert.deepEqual([r.live ?? 0, r.waiting], [0, 1], 'nothing new since: nothing sent')
+  // changed on the server meanwhile: it waits for the reply to finish, then both versions are compared
+  desk.say('d1', 'still streaming')
+  srv.say('d1', 'typed in the browser')
+  r = await pass()
+  assert.deepEqual([r.live ?? 0, r.waiting], [0, 1])
+  assert.doesNotMatch(JSON.stringify(srv.hist.get('d1')), /still streaming/)
   desk.busy.delete('d1')
   r = await pass()
-  assert.equal(r.pushed, 1)
+  assert.equal(r.conflicts, 1)
+  r = await pass()
+  r = await pass()
+  assert.deepEqual([r.pushed, r.pulled, r.conflicts], [0, 0, 0], 'settled')
+  // a new chat started here while Claude replies reaches the server at once
+  desk.add('d9', 'Started on the desk', ['quick question'])
+  desk.busy.add('d9')
+  r = await pass()
+  assert.equal(r.live, 1)
+  assert.ok(srv.metas.has('d9'))
+  desk.busy.delete('d9')
   // a pushed change that names an old version waits (someone changed it meanwhile)
   assert.ok('conflict' in (await remote.put('d1', desk.s.read('d1')!, 'old')))
   assert.ok(sameContent(desk.s.read('d1')!, srv.s.read('d1')!))
@@ -4420,4 +4444,137 @@ async function photonCli(): Promise<void> {
   server.closeAllConnections?.()
   await new Promise<void>((ok) => server.close(() => ok()))
   console.log('✓ photon command line: words and flags, chats by number, id or title; key kept private and checked first; replies streamed with tool lines; permission asked at a terminal and refused with nobody there; delete asks first')
+}
+
+/** Browser sign-in for apps (/connect), the server's stream of changed chats, and the desktop's sign-in. */
+async function liveSyncAndBrowserSignIn(): Promise<void> {
+  // ---- where a sign-in may go back to
+  assert.ok(allowedRedirect('http://127.0.0.1:53111/callback'))
+  assert.ok(allowedRedirect('http://localhost:9/cb'))
+  assert.ok(!allowedRedirect('http://127.0.0.1/callback'), 'a port is needed')
+  assert.ok(!allowedRedirect('http://evil.example:80/cb'))
+  assert.ok(allowedRedirect('vscode://partham20.photon/auth') && allowedRedirect('vscode-insiders://x/y') && allowedRedirect('cursor://x/y'))
+  assert.ok(allowedRedirect('https://vscode.dev/callback') && allowedRedirect('https://abc-123.github.dev/cb'))
+  assert.ok(!allowedRedirect('https://evil.example/cb') && !allowedRedirect('https://vscode.dev.evil.example/cb'))
+  assert.ok(allowedRedirect('https://chat.example.com/x', 'https://chat.example.com') && !allowedRedirect('https://chat.example.com/x'))
+  assert.ok(!allowedRedirect('javascript:alert(1)') && !allowedRedirect('file:///etc/passwd') && !allowedRedirect('http://user:pw@127.0.0.1:9/'))
+
+  const verifier = randomBytes(40).toString('base64url')
+  const q = (o: Record<string, string>) => new URLSearchParams({ client: 'desktop', redirect_uri: 'http://127.0.0.1:5000/callback', state: 'abcdefgh12', code_challenge: s256(verifier), code_challenge_method: 'S256', name: 'Work\u0007 laptop', ...o })
+  const ask = parseAsk(q({}))
+  assert.ok(typeof ask !== 'string')
+  assert.equal(ask.name, 'Work laptop', 'control characters are dropped')
+  assert.equal(keyName(ask), 'Work laptop (Desktop app)')
+  assert.match(parseAsk(q({ client: 'other' })) as string, /which Photon app/)
+  assert.match(parseAsk(q({ redirect_uri: 'https://evil.example/' })) as string, /doesn’t trust/)
+  assert.match(parseAsk(q({ state: 'x' })) as string, /state/)
+  assert.match(parseAsk(q({ code_challenge_method: 'plain' })) as string, /PKCE/)
+  assert.equal(handBack(ask, { code: 'c 1' }), 'http://127.0.0.1:5000/callback?code=c+1&state=abcdefgh12')
+
+  // ---- one-time codes: once, with the right verifier, before they expire
+  let now = 1_000
+  const codes = new ConnectCodes(() => now)
+  const c1 = codes.issue(ask, 'u1')
+  assert.equal(codes.redeem(c1, 'w'.repeat(43)), null, 'a wrong verifier')
+  assert.equal(codes.redeem(c1, verifier), null, 'and the code is used up by it')
+  const c2 = codes.issue(ask, 'u1')
+  assert.equal(codes.redeem(c2, verifier)?.userId, 'u1')
+  assert.equal(codes.redeem(c2, verifier), null, 'only once')
+  const c3 = codes.issue(ask, 'u1')
+  now += CONNECT_CODE_MS + 1
+  assert.equal(codes.redeem(c3, verifier), null, 'expired')
+
+  // ---- the server's stream of changed chats, as the desktop reads it
+  const enc = new TextEncoder()
+  let pushChunk: (s: string) => void = () => {}
+  let endStream: () => void = () => {}
+  let opened = 0
+  const streamFetch = (async (url: string, init: any) => {
+    assert.equal(url, 'https://chat.example.com/sync/v1/events')
+    assert.equal(init.headers.authorization, 'Bearer lcs_k')
+    opened++
+    const body = new ReadableStream<Uint8Array>({
+      start(ctl) {
+        pushChunk = (t) => ctl.enqueue(enc.encode(t))
+        endStream = () => ctl.close()
+      }
+    })
+    return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  }) as unknown as typeof fetch
+  const heard: string[][] = []
+  const states: boolean[] = []
+  const stop = listenForChanges('https://chat.example.com', 'lcs_k', (ids) => heard.push(ids), streamFetch, (l) => states.push(l))
+  const tick = (ms = 20) => new Promise((ok) => setTimeout(ok, ms))
+  await tick()
+  pushChunk('retry: 5000\nevent: hello\ndata: {"user":"sam"}\n\n: ping\n\nevent: chan')
+  pushChunk('ged\ndata: {"ids":["a","b"]}\n\n')
+  await tick()
+  assert.deepEqual(heard, [[], ['a', 'b']], 'once on connecting (to catch up), then each change; split chunks are put together')
+  assert.deepEqual(states, [true])
+  endStream()
+  await tick()
+  assert.deepEqual(states, [true, false])
+  stop()
+  await tick()
+  assert.equal(opened, 1, 'stopped: no reconnect')
+  // an older server has no stream: nothing breaks
+  const old = listenForChanges('https://chat.example.com', 'lcs_k', () => assert.fail('no events'), (async () => new Response('', { status: 404 })) as unknown as typeof fetch)
+  await tick()
+  old()
+
+  // ---- the controller: live while the stream is open, a pass soon after a change there
+  let syncState: any = { url: 'https://chat.example.com', key: 'lcs_k', pairs: {}, deleted: {} }
+  const ctlFetch = (async (url: string, init: any) => (url.endsWith('/events') ? streamFetch(url, init) : new Response(encodeWire({ heads: [], deleted: [] }), { status: 200 }))) as unknown as typeof fetch
+  const statuses: any[] = []
+  const fakeSide = { heads: () => [], isBusy: () => false } as unknown as ChatSyncSide
+  const ctl = new SyncController({ side: fakeSide, get: () => syncState, set: (p) => (syncState = { ...syncState, ...p }), clear: () => (syncState = {}), status: (st) => statuses.push(st), fetchFn: ctlFetch })
+  ctl.start()
+  await tick(50)
+  assert.equal(ctl.status().live, true)
+  await tick(400)
+  assert.ok(syncState.lastAt, 'a pass ran right after the stream opened')
+  ctl.stop()
+  assert.equal(ctl.status().live, false)
+
+  // ---- "Sign in with your browser": the app waits on this computer for the code, then trades it
+  const tokenCalls: any[] = []
+  const tokenFetch = (async (url: string, init: any) => {
+    tokenCalls.push({ url, body: JSON.parse(init.body) })
+    return new Response(JSON.stringify({ key: 'lcs_' + 'k'.repeat(43), kind: 'sync', user: 'sam' }), { status: 200 })
+  }) as unknown as typeof fetch
+  let opened2 = ''
+  const got = await signInWithBrowser('https://chat.example.com', {
+    deviceName: 'Desk',
+    fetchFn: tokenFetch,
+    open: async (href) => {
+      opened2 = href
+      const u = new URL(href)
+      assert.equal(u.pathname, '/connect')
+      assert.equal(u.searchParams.get('client'), 'desktop')
+      assert.equal(u.searchParams.get('name'), 'Desk')
+      const back = new URL(u.searchParams.get('redirect_uri')!)
+      // a stranger's state is refused; the server's answer goes through
+      assert.equal((await fetch(back.href + '?code=x&state=wrong')).status, 400)
+      const ok = await fetch(back.href + '?code=lcc_abc&state=' + u.searchParams.get('state'))
+      assert.match(await ok.text(), /Signed in/)
+    }
+  })
+  assert.deepEqual(got, { key: 'lcs_' + 'k'.repeat(43), user: 'sam' })
+  assert.equal(tokenCalls[0].url, 'https://chat.example.com/connect/token')
+  assert.equal(tokenCalls[0].body.code, 'lcc_abc')
+  assert.equal(s256(tokenCalls[0].body.code_verifier), new URL(opened2).searchParams.get('code_challenge'), 'the verifier matches the challenge sent')
+  // Deny on the server
+  await assert.rejects(
+    signInWithBrowser('https://chat.example.com', {
+      fetchFn: tokenFetch,
+      open: async (href) => {
+        const u = new URL(href)
+        await fetch(u.searchParams.get('redirect_uri') + '?error=access_denied&state=' + u.searchParams.get('state'))
+      }
+    }),
+    /Deny/
+  )
+  // nobody answers
+  await assert.rejects(signInWithBrowser('https://chat.example.com', { fetchFn: tokenFetch, open: () => {}, waitMs: 50 }), /timed out/)
+  console.log('✓ live sync and browser sign-in: only trusted hand-back addresses, codes once with PKCE, the change stream read in pieces, the desktop waits on 127.0.0.1 and checks state')
 }

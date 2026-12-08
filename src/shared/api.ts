@@ -271,6 +271,9 @@ export function makeApi(t: ApiTransport) {
     /** desktop app: chat sync with your server (Settings → Sync) */
     syncStatus: () => inv<SyncStatus>('sync:status'),
     syncConnect: (url: string, key: string) => inv<SyncStatus>('sync:connect', url, key),
+    /** sign in on the server's page in your browser (no key to copy) */
+    syncSignIn: (url: string) => inv<SyncStatus>('sync:signIn', url),
+    syncCancelSignIn: () => inv<void>('sync:cancelSignIn'),
     syncDisconnect: () => inv<SyncStatus>('sync:disconnect'),
     syncNow: () => inv<SyncStatus>('sync:now'),
     onSyncStatus: (cb: (s: SyncStatus) => void) => on<SyncStatus>('sync:status', cb),

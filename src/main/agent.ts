@@ -152,6 +152,8 @@ class AgentSession {
   private queue?: AsyncQueue<SDKUserMessage>
   private abort?: AbortController
   running = false
+  /** the history last saved by flush() */
+  private flushed?: ChatMessage[]
   private interrupted = false
   private startedWithBypass = false
   private restartAfterTurn = false
@@ -421,9 +423,12 @@ class AgentSession {
 
   /** Write any history still waiting for its debounced save. */
   flush(): void {
-    if (!this.saveTimer) return
+    // while a reply streams in, what's in memory is newer than what's saved (its text so far): chat sync
+    // reads the saved chat, so it's saved now too (only when it changed since)
+    if (!this.saveTimer && !(this.running && this.history !== this.flushed)) return
     clearTimeout(this.saveTimer)
     this.saveTimer = undefined
+    this.flushed = this.history
     this.store.saveHistory(this.meta.id, this.history)
   }
 

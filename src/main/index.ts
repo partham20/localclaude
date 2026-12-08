@@ -101,6 +101,7 @@ import { serverConfig } from './server/config'
 import { TerminalManager } from './terminals'
 import { ChatSyncSide } from './chatSync'
 import { SyncController } from './syncController'
+import { cancelBrowserSignIn, signInWithBrowser } from './connectBrowser'
 import { transcriptExists as claudeTranscriptExists } from './transcripts'
 
 // Artifact previews load from artifact://view/<chat>/<artifact>/<version> in a sandboxed frame;
@@ -801,6 +802,8 @@ function registerIpc(): void {
   if (!SERVER) {
     handle('sync:status', () => chatSync?.status() ?? { configured: false, running: false })
     handle('sync:connect', (url: string, key: string) => chatSync!.connect(String(url ?? ''), String(key ?? '')))
+    handle('sync:signIn', (url: string) => chatSync!.signIn(String(url ?? ''), (u) => signInWithBrowser(u, { open: (href) => shell.openExternal(href) })))
+    handle('sync:cancelSignIn', () => cancelBrowserSignIn())
     handle('sync:disconnect', () => chatSync!.disconnect())
     handle('sync:now', () => chatSync!.run())
   }
@@ -1310,6 +1313,8 @@ app.whenReady().then(() => {
       notify(e)
       syncToVault(e)
       if (e.type === 'turn-done') chatSync?.later()
+      // a reply streaming in: your other devices see it as it comes (every few seconds)
+      else if (chatSync && (e.type === 'text-delta' || e.type === 'message-start' || e.type === 'message-final' || e.type === 'tool-result')) chatSync.live()
       if (e.type === 'error') log('warn', `chat ${e.sessionId.slice(0, 8)}: ${e.text.slice(0, 500)}`)
     },
     {

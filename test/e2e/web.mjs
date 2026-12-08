@@ -3,7 +3,8 @@
 // a chat with a streamed reply, an artifact, a permission prompt, a file upload, accounts with roles
 // (an invited member and guest, what each may do), sign-out, wrong-code lockout and sign-in again. Run with `npm run test:web` (after `npm run build`).
 import { spawn } from 'node:child_process'
-import { createHmac } from 'node:crypto'
+import { createHash, createHmac, randomBytes } from 'node:crypto'
+import { createServer } from 'node:http'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -1060,6 +1061,91 @@ try {
     await sy.p.waitForSelector('text=/can no longer sync/')
     if ((await call('GET', '/sync/v1/heads')).status !== 401) throw new Error('a revoked key still works')
     await sy.c.close()
+  })
+
+  await step('browser sign-in for apps: signed out, sign in, Allow with the code, the app trades the code once for a key; its stream hears changed chats', async () => {
+    const cn = await signUp(await invite('member'), 'cn')
+    // the app's side: waits on this computer for the code
+    const hits = []
+    let onHit = () => {}
+    const app = createServer((req, res) => {
+      hits.push(new URL(req.url, 'http://x'))
+      res.end('ok')
+      onHit()
+    })
+    await new Promise((ok) => app.listen(0, '127.0.0.1', ok))
+    const cb = `http://127.0.0.1:${app.address().port}/callback`
+    const verifier = randomBytes(40).toString('base64url')
+    const challenge = createHash('sha256').update(verifier).digest('base64url')
+    const link = (client, redirect = cb) =>
+      `${BASE}/connect?` + new URLSearchParams({ client, redirect_uri: redirect, state: 'state-' + client, code_challenge: challenge, code_challenge_method: 'S256', name: 'E2E desk' })
+    const c2 = await browser.newContext()
+    const p2 = await c2.newPage()
+    p2.setDefaultTimeout(15000)
+    // signed out: sign in first, then back to the approve page
+    await p2.goto(link('desktop'))
+    await p2.waitForURL(/\/login$/)
+    await p2.fill('#user', 'cn')
+    await p2.fill('#pw', PASSWORD + ' cn')
+    await p2.fill('#code', totp(cn.secret, 1))
+    await p2.click('button[type=submit]')
+    await p2.waitForSelector('h1:has-text("Allow Photon desktop app?")')
+    if (!(await p2.textContent('main')).includes('E2E desk')) throw new Error('the device name is missing')
+    await p2.fill('#code', '000000')
+    await p2.click('button[value=allow]')
+    await p2.waitForSelector('text=/authenticator code isn’t right/')
+    // the next 30-second step, so the code is a fresh one
+    const step0 = Math.floor(Date.now() / 30000)
+    while (Math.floor(Date.now() / 30000) === step0) await new Promise((ok) => setTimeout(ok, 250))
+    const got = new Promise((ok) => (onHit = ok))
+    await p2.fill('#code', totp(cn.secret, 1))
+    await p2.click('button[value=allow]')
+    await got
+    const back = hits.at(-1)
+    if (back.searchParams.get('state') !== 'state-desktop' || !/^lcc_/.test(back.searchParams.get('code') ?? '')) throw new Error('hand-back: ' + back)
+    const trade = (code, v = verifier) => fetch(BASE + '/connect/token', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, code_verifier: v }) })
+    const ok = await trade(back.searchParams.get('code'))
+    if (ok.status !== 200) throw new Error('token: ' + ok.status + ' ' + (await ok.text()))
+    const tok = await ok.json()
+    if (!/^lcs_/.test(tok.key) || tok.kind !== 'sync' || tok.user !== 'cn') throw new Error('token: ' + JSON.stringify(tok))
+    if ((await trade(back.searchParams.get('code'))).status !== 400) throw new Error('a code worked twice')
+    const hello = await (await fetch(BASE + '/sync/v1/hello', { headers: { authorization: 'Bearer ' + tok.key } })).json()
+    if (hello.user !== 'cn') throw new Error('hello: ' + JSON.stringify(hello))
+    // listed on the Account page like a pasted key
+    await cn.p.goto(BASE + '/account')
+    await cn.p.waitForSelector('text=E2E desk (Desktop app)')
+    // the stream: a chat started in the browser is heard within seconds
+    const ctl = new AbortController()
+    const stream = await fetch(BASE + '/sync/v1/events', { headers: { authorization: 'Bearer ' + tok.key }, signal: ctl.signal })
+    if (stream.status !== 200) throw new Error('events: ' + stream.status)
+    const reader = stream.body.getReader()
+    const dec = new TextDecoder()
+    let text = ''
+    const made = await cn.p.evaluate(async () => (await (await fetch('/api/invoke', { method: 'POST', headers: { 'x-localclaude': '1' }, body: '{"ch":"sessions:create","args":[]}' })).json()).value)
+    const until = Date.now() + 10000
+    while (!text.includes('event: changed') || !text.includes(made.id)) {
+      if (Date.now() > until) throw new Error('no change heard: ' + text)
+      const { value, done } = await Promise.race([reader.read(), new Promise((ok) => setTimeout(() => ok({ value: undefined, done: false }), 500))])
+      if (done) throw new Error('the stream ended')
+      if (value) text += dec.decode(value, { stream: true })
+    }
+    ctl.abort()
+    // someone else's chats are never heard about
+    if (text.includes(adminChat)) throw new Error('heard about someone else’s chat')
+    // Deny: the app is told, and gets no code
+    const denied = new Promise((ok) => (onHit = ok))
+    await p2.goto(link('vscode'))
+    await p2.waitForSelector('h1:has-text("Allow Photon for VS Code?")')
+    await p2.click('button[value=deny]')
+    await denied
+    if (hits.at(-1).searchParams.get('error') !== 'access_denied' || hits.at(-1).searchParams.get('code')) throw new Error('deny: ' + hits.at(-1))
+    await p2.waitForURL(/\/callback\?/)
+    // a hand-back address Photon doesn’t trust
+    await p2.goto(link('vscode', 'https://evil.example/cb'))
+    await p2.waitForSelector('text=/doesn’t trust/')
+    await c2.close()
+    await cn.c.close()
+    app.close()
   })
 
   await step('an app key: VS Code and the command line use the account like the browser does, until it’s revoked', async () => {

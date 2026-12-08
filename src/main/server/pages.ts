@@ -406,7 +406,7 @@ function mySyncKeys(o: SyncSection, now: number): string {
         .join('')}</table>`
     : ''
   return `<h2 id="sync">Desktop app sync</h2>
-<p>Keep your chats the same in the desktop app and here. Make a key, then paste it in the desktop app's Settings → Sync. It can only reach your own chats, and only for syncing them.</p>
+<p>Keep your chats the same in the desktop app and here. Easiest: in the desktop app, open Settings → Sync and choose <b>Sign in with your browser</b>. Or make a key here and paste it there. A key can only reach your own chats, and only for syncing them.</p>
 ${fresh}${list}
 <form method="post" action="/account/sync-key" class="narrow" autocomplete="off">
 ${hidden('action', 'create')}
@@ -1427,4 +1427,40 @@ ${notice(o.notice)}${err(o.error)}
 <p style="margin-top:24px"><a href="/account">Your account</a> · <a href="/">Back to Photon</a></p>`,
     true
   )
+}
+
+/** Browser sign-in for Photon's apps: which app on which device is asking, and Allow / Deny. */
+export function connectPage(o: { app: string; device: string; to: string; username: string; name: string; kind: 'sync' | 'app'; form: Record<string, string>; error?: string }): string {
+  const hidden = Object.entries(o.form)
+    .map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`)
+    .join('')
+  const what =
+    o.kind === 'sync'
+      ? 'It will keep your chats the same on that computer and here: your chats there are uploaded once, and new ones show up on every device.'
+      : 'It will use your account like this browser does: your chats, sending messages and your settings.'
+  return page(
+    'Allow access',
+    `<div class="mark">Photon</div>
+<h1>Allow ${esc(o.app)}?</h1>
+<p>${o.device ? `<b>${esc(o.device)}</b> is asking` : 'An app is asking'} to sign in as <b>${esc(o.name)}</b> (${esc(o.username)}). ${what}</p>
+<p style="font-size:13px">Your sign-in goes back to <b>${esc(o.to)}</b>. Only allow this if you just asked for it. You can revoke it any time on your Account page.</p>
+<form method="post" action="/connect">${hidden}${codeField(true)}
+${err(o.error)}<button type="submit" name="decision" value="allow">Allow</button><button type="submit" name="decision" value="deny" class="secondary" formnovalidate>Deny</button></form>`
+  )
+}
+
+/** After Allow or Deny: back to the app (a link too, in case the browser asks first or blocks it). */
+export function connectDonePage(o: { to: string; href: string; allowed: boolean; app: string }): string {
+  return page(
+    o.allowed ? 'Signed in' : 'Not allowed',
+    `<meta http-equiv="refresh" content="0;url=${esc(o.href)}">
+<div class="mark">Photon</div>
+<h1>${o.allowed ? `Going back to ${esc(o.to)}` : 'Not allowed'}</h1>
+<p>${o.allowed ? `${esc(o.app)} is signing in. If your browser asks, let it open ${esc(o.to)}. You can close this tab afterwards.` : `${esc(o.app)} wasn’t given access.`}</p>
+<p><a href="${esc(o.href)}">${o.allowed ? 'Open it now' : 'Back to the app'}</a></p>`
+  )
+}
+
+export function connectErrorPage(text: string): string {
+  return page('Can’t sign in', `<div class="mark">Photon</div><h1>Can’t sign in this app</h1>${err(text)}<p style="margin-top:16px">Start again from the app.</p>`)
 }

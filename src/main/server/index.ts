@@ -24,7 +24,7 @@ import { OFFLINE_HTML, OFFLINE_JS, serviceWorker } from './pwa'
 import { LIMITS, RateLimiter } from './ratelimit'
 import { PASSKEY_ALGS, rpIdFor, verifyAssertion, verifyRegistration } from './webauthn'
 import { MIN_COMPRESS, StaticCache, compress, compressible, pickEncoding } from './compress'
-import { newTotpPage, adminFeaturesPage, type FeatureFormView, sharePage, sharedChatPage, type LinkRow, type ShareRow, accountPage, adminActivityPage, type AuditRow, adminDevicesPage, adminPage, adminUsagePage, type QuotaForm, type UsageRow, type DeviceUsageRow, type PlanShareView, type PlanShareRow, invitePage, pendingPage, type DeviceRow, linkGonePage, loginPage, removeUserPage, setupPage, setupTotpPage, type AdminInviteRow, adminServerPage, type HealthInfo } from './pages'
+import { newTotpPage, adminFeaturesPage, type FeatureFormView, sharePage, sharedChatPage, type LinkRow, type ShareRow, accountPage, adminActivityPage, type AuditRow, adminDevicesPage, adminPage, adminUsagePage, type QuotaForm, type UsageRow, type DeviceUsageRow, type PlanShareView, type PlanShareRow, invitePage, pendingPage, type DeviceRow, linkGonePage, loginPage, removeUserPage, setupPage, setupTotpPage, type AdminInviteRow, adminServerPage, type HealthInfo, connectPage, connectDonePage, connectErrorPage } from './pages'
 import { ServerBackups, UpdateCheck, RELEASES_URL, folderSize, metricsText, type Metric } from './ops'
 import { chatIdOf, checkCall, filterResult, GUEST_QUIET, guestArgs, isAdminOnly, isUnattendedMode, maySee, ROLES, type Role, type Scope } from './roles'
 import { Workspaces, type ChatAccess, type ShareLevel } from './workspaces'
@@ -35,6 +35,7 @@ import type { PersonalContext } from '../agent'
 import type { AgentEvent, AppSettings, MemoryItem, PlanUsage, Project } from '../../shared/types'
 import { newTotpSecret, otpauthUrl, verifyTotp } from './totp'
 import { SyncKeys, SyncTombstones } from './sync'
+import { clientKind, clientLabel, ConnectCodes, destination, handBack, keyName, parseAsk, type ConnectAsk } from './connect'
 import { CODEX_FEATURES } from '../../shared/codex'
 import { validChatId, type ChatSyncSide } from '../chatSync'
 import type { SyncChat } from '../../shared/sync'
@@ -174,6 +175,8 @@ const DEVICE_COOKIE = 'lc_device'
 const DEVICE_COOKIE_AGE = 400 * 86_400
 /** a passkey sign-in in progress (its challenge) */
 const PASSKEY_COOKIE = 'lc_pk'
+/** where to go after signing in (an app's approve page), for a few minutes */
+const NEXT_COOKIE = 'lc_next'
 const MAX_UPLOAD = 512 * 1024 * 1024
 
 export class WebServer {
@@ -215,6 +218,8 @@ export class WebServer {
     messages: new RateLimiter(LIMITS.messages.max, LIMITS.messages.windowMs),
     uploads: new RateLimiter(LIMITS.uploads.max, LIMITS.uploads.windowMs),
     sync: new RateLimiter(LIMITS.api.max, LIMITS.api.windowMs),
+    /** apps trading a sign-in code for a key, per address */
+    connect: new RateLimiter(LIMITS.signIn.max, LIMITS.signIn.windowMs),
     typing: new RateLimiter(LIMITS.typing.max, LIMITS.typing.windowMs)
   }
   /** who sent the last message in each chat, so its reply's tokens count for them */
@@ -224,6 +229,10 @@ export class WebServer {
   /** quota warnings already shown today: user + limit + day */
   private warned = new Set<string>()
   private clients = new Map<string, Client>()
+  /** desktop apps listening for changes to their owner's chats (/sync/v1/events) */
+  private syncListeners = new Map<string, { userId: string; keyId: string; res: ServerResponse; ids: Set<string>; timer: NodeJS.Timeout | null; last: number }>()
+  /** browser sign-in for the desktop app, VS Code and the command line: codes waiting to be traded for a key */
+  private connectCodes = new ConnectCodes()
   private picks = new Map<string, { resolve: (paths: string[] | null) => void; clientId?: string }>()
   private downloads = new Map<string, { path: string; name: string; expires: number }>()
   private pendingSetup = new Map<string, PendingSignup>()
@@ -277,7 +286,10 @@ export class WebServer {
 
   // ---------------------------------------------------------------- events to browsers
   broadcast(channel: string, payload: unknown): void {
-    if (channel === 'agent:event') this.track(payload as TrackedEvent)
+    if (channel === 'agent:event') {
+      this.track(payload as TrackedEvent)
+      this.tellSyncListeners(payload as { sessionId?: string; meta?: { id?: string } })
+    }
     const e = (channel === 'agent:event' ? payload : null) as { type?: string; requestId?: string; request?: { requestId: string; sessionId: string }; meta?: { id: string } } | null
     if (e?.type === 'permission' && e.request) this.permChat.set(e.request.requestId, e.request.sessionId)
     // a cancelled prompt goes to whoever could see the prompt
@@ -572,6 +584,7 @@ export class WebServer {
     const user = this.auth.getUser(userId)
     if (!user) return
     this.owners.set(chatId, userId)
+    this.tellSyncListeners({ sessionId: chatId })
     const metas = (await this.o.handlers.get('sessions:list')?.()) as SessionMetaLite[] | undefined
     const meta = metas?.find((m) => m.id === chatId)
     if (meta) await this.applyOwnDefaults(meta, user, deviceId)
@@ -1130,6 +1143,8 @@ export class WebServer {
 
     // ---- chat sync with the desktop app (a sync key, not a session cookie)
     if (path.startsWith('/sync/')) return this.syncRoute(req, res, path, method, url)
+    // ---- browser sign-in for apps: the app trades its one-time code for a key (no cookie: the code is the proof)
+    if (path === '/connect/token') return this.connectToken(req, res, method)
     // ---- the VS Code extension and the command line (an app key, not a session cookie)
     if (path.startsWith('/client/v1/')) return this.clientRoute(req, res, path, method)
 
@@ -1174,6 +1189,8 @@ export class WebServer {
     const signed = this.auth.check(token)
     if (!signed) {
       if (path.startsWith('/api/') || path.startsWith('/proto/')) return send(res, 401, 'application/json', '{"error":"signed out"}')
+      // an app asking to sign in: back to its approve page after signing in
+      if (path === '/connect' && method === 'GET' && url.search.length < 3000) res.setHeader('Set-Cookie', this.cookie(NEXT_COOKIE, encodeURIComponent(path + url.search), 15 * 60))
       return redirect(res, '/login')
     }
     const { session, user } = signed
@@ -1195,6 +1212,7 @@ export class WebServer {
     if (path === '/pending') return redirect(res, '/')
 
     // ---- signed in
+    if (path === '/connect') return this.connectRoute(req, res, method, url, user, deviceId)
     if (path === '/api/session') return json(res, 200, { ok: true, shared: session.shared, version: this.o.version, user: publicUser(user) })
     if (path === '/logout-all' && method === 'POST') {
       if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
@@ -1250,6 +1268,7 @@ export class WebServer {
       if (f.action === 'revoke') {
         const row = this.syncKeys.revoke(user.id, f.id ?? '')
         if (!row) return html(res, 404, this.accountHtml(user, deviceId, undefined, 'That sync key no longer exists.'))
+        this.dropSyncListeners(user.id, row.id)
         this.record('sync.key.revoked', { req, user, deviceId, detail: row.name })
         return html(res, 200, this.accountHtml(user, deviceId, `${row.name} can no longer sync. Disconnect it in its Settings → Sync too.`))
       }
@@ -2048,6 +2067,7 @@ export class WebServer {
             this.push.forgetUser(target.id)
             this.features.forgetUser(target.id)
             this.syncKeys.forgetUser(target.id)
+            this.dropSyncListeners(target.id)
             this.appKeys.forgetUser(target.id)
             this.dropKeyClients(target.id)
             this.syncDeleted.forgetUser(target.id)
@@ -2225,6 +2245,13 @@ export class WebServer {
     if (d.device.status === 'pending') {
       this.toAdmins('web:notice', { text: `${user.name} (${user.username}) is waiting for approval on ${name}.`, link: { href: '/admin/devices', label: 'Review' } })
       return { redirect: '/pending' }
+    }
+    // an app's approve page they were on before signing in
+    const next = safeDecode(parseCookies(req.headers.cookie)[NEXT_COOKIE] ?? '')
+    if (next) {
+      cookies.push(this.cookie(NEXT_COOKIE, '', 0))
+      res.setHeader('Set-Cookie', cookies)
+      if (/^\/connect\?[^\\]*$/.test(next)) return { redirect: next }
     }
     return { redirect: '/' }
   }
@@ -2579,6 +2606,138 @@ export class WebServer {
     }
   }
 
+  // ---------------------------------------------------------------- browser sign-in for apps
+  /**
+   * /connect: an app (the desktop app, VS Code, the command line) asks to sign in as this person. GET shows
+   * which app and where its sign-in goes; POST with the authenticator code and Allow hands a one-time code
+   * back to the app, which trades it at /connect/token (with its PKCE verifier) for a key.
+   */
+  private async connectRoute(req: IncomingMessage, res: ServerResponse, method: string, url: URL, user: WebUser, deviceId: string): Promise<void> {
+    const serverOrigin = this.origin(req)
+    if (method === 'GET') {
+      const ask = parseAsk(url.searchParams, serverOrigin)
+      if (typeof ask === 'string') return html(res, 400, connectErrorPage(ask))
+      const refused = this.connectRefused(user, ask)
+      if (refused) return html(res, 403, connectErrorPage(refused))
+      return html(res, 200, this.connectHtml(ask, user))
+    }
+    if (method !== 'POST') return send(res, 405, 'text/plain', 'Method not allowed')
+    if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
+    const f = await readForm(req)
+    const ask = parseAsk(new URLSearchParams(Object.entries(f).filter((kv): kv is [string, string] => typeof kv[1] === 'string')), serverOrigin)
+    if (typeof ask === 'string') return html(res, 400, connectErrorPage(ask))
+    const app = clientLabel(ask.client)
+    if (f.decision !== 'allow') {
+      log('info', `web: ${user.username} denied ${app}`)
+      return html(res, 200, connectDonePage({ to: destination(ask.redirectUri), href: handBack(ask, { error: 'access_denied' }), allowed: false, app }))
+    }
+    const refused = this.connectRefused(user, ask)
+    if (refused) return html(res, 403, connectErrorPage(refused))
+    const ip = this.ip(req)
+    const wait = this.auth.lockedFor(ip)
+    if (wait) return html(res, 429, this.connectHtml(ask, user, `Too many tries. Wait ${Math.ceil(wait / 60)} minutes.`))
+    if (!this.auth.verifyCode(user.id, (f.code ?? '').replace(/\s/g, ''))) {
+      this.auth.recordFailure(ip)
+      this.record('password.wrong', { req, user, deviceId, detail: `signing in ${app}` })
+      return html(res, 400, this.connectHtml(ask, user, 'That authenticator code isn’t right. Try the current one.'))
+    }
+    const code = this.connectCodes.issue(ask, user.id)
+    log('info', `web: ${user.username} allowed ${app}${ask.name ? ` on ${ask.name}` : ''}`)
+    return html(res, 200, connectDonePage({ to: destination(ask.redirectUri), href: handBack(ask, { code }), allowed: true, app }))
+  }
+
+  private connectHtml(ask: ConnectAsk, user: WebUser, error?: string): string {
+    const form = { client: ask.client, redirect_uri: ask.redirectUri, state: ask.state, code_challenge: ask.challenge, code_challenge_method: 'S256', name: ask.name }
+    return connectPage({ app: clientLabel(ask.client), device: ask.name, to: destination(ask.redirectUri), username: user.username, name: user.name, kind: clientKind(ask.client), form, error })
+  }
+
+  /** Why this person can't sign this app in, if they can't. */
+  private connectRefused(user: WebUser, ask: ConnectAsk): string | null {
+    if (user.role === 'guest') return 'Guest accounts can’t sign in apps.'
+    if (clientKind(ask.client) === 'sync' && !this.o.sync) return 'Chat sync is off on this server.'
+    return null
+  }
+
+  /** POST /connect/token {code, code_verifier}: the key, once. */
+  private async connectToken(req: IncomingMessage, res: ServerResponse, method: string): Promise<void> {
+    if (method !== 'POST') return json(res, 405, { error: 'Method not allowed' })
+    const ip = this.ip(req)
+    const wait = this.limits.connect.hit(ip)
+    if (wait) {
+      res.setHeader('Retry-After', String(wait))
+      return json(res, 429, { error: `Too many requests. Wait ${wait} seconds.` })
+    }
+    const body = await this.readJson(req)
+    const got = this.connectCodes.redeem(String(body.code ?? ''), String(body.code_verifier ?? ''))
+    const user = got ? this.auth.getUser(got.userId) : undefined
+    if (!got || !user) {
+      this.record('app.refused', { req, detail: 'a wrong or used sign-in code', dedupe: `connect|${ip}` })
+      return json(res, 400, { error: 'invalid_grant', error_description: 'This sign-in code is wrong, used or expired. Sign in again.' })
+    }
+    const refused = user.disabled || (user.expiresAt && user.expiresAt < Date.now()) ? 'This account is turned off.' : this.connectRefused(user, got.ask)
+    if (refused) return json(res, 403, { error: 'access_denied', error_description: refused })
+    const kind = clientKind(got.ask.client)
+    let made: { key: string; row: { name: string } }
+    try {
+      made = (kind === 'sync' ? this.syncKeys : this.appKeys).create(user.id, keyName(got.ask))
+    } catch (e) {
+      return json(res, 400, { error: 'too_many_keys', error_description: (e as Error).message })
+    }
+    this.record(kind === 'sync' ? 'sync.key.created' : 'app.key.created', { req, user, detail: `${made.row.name}, by browser sign-in` })
+    return json(res, 200, { key: made.key, kind, user: user.username, name: user.name, version: this.o.version })
+  }
+
+  // ---------------------------------------------------------------- live sync
+  /** A chat changed: desktop apps syncing its owner's chats hear which (at most every second or so). */
+  private tellSyncListeners(e: { sessionId?: string; meta?: { id?: string } } | null, ownerIs?: string): void {
+    if (!this.syncListeners.size || !e) return
+    const id = e.sessionId ?? e.meta?.id
+    if (typeof id !== 'string') return
+    const owner = ownerIs ?? this.chatOwner(id)
+    if (!owner) return
+    for (const l of this.syncListeners.values()) {
+      if (l.userId !== owner) continue
+      l.ids.add(id)
+      if (l.timer) continue
+      const flush = (): void => {
+        l.timer = null
+        if (!l.ids.size) return
+        l.last = Date.now()
+        l.res.write(`event: changed\ndata: ${JSON.stringify({ ids: [...l.ids].slice(0, 200) })}\n\n`)
+        l.ids.clear()
+      }
+      const gap = SYNC_NOTIFY_MS - (Date.now() - l.last)
+      if (gap <= 0) flush()
+      else l.timer = setTimeout(flush, gap)
+    }
+  }
+
+  /** GET /sync/v1/events: a desktop app listens for changes to its owner's chats, to sync them at once. */
+  private syncEvents(req: IncomingMessage, res: ServerResponse, user: WebUser, keyId: string): void {
+    const id = randomBytes(8).toString('hex')
+    res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform', connection: 'keep-alive', 'x-accel-buffering': 'no' })
+    res.write(`retry: 5000\nevent: hello\ndata: ${JSON.stringify({ user: user.username })}\n\n`)
+    const ping = setInterval(() => res.write(': ping\n\n'), 25_000)
+    ping.unref()
+    this.syncListeners.set(id, { userId: user.id, keyId, res, ids: new Set(), timer: null, last: 0 })
+    req.on('close', () => {
+      clearInterval(ping)
+      const l = this.syncListeners.get(id)
+      if (l?.timer) clearTimeout(l.timer)
+      this.syncListeners.delete(id)
+    })
+  }
+
+  /** A sync key was revoked (or its account removed): its listeners stop now. */
+  private dropSyncListeners(userId: string, keyId?: string): void {
+    for (const [id, l] of this.syncListeners) {
+      if (l.userId !== userId || (keyId && l.keyId !== keyId)) continue
+      if (l.timer) clearTimeout(l.timer)
+      l.res.end()
+      this.syncListeners.delete(id)
+    }
+  }
+
   /**
    * Chat sync with the desktop app. The desktop signs in with a sync key (Account → Desktop app sync) and
    * sees only its owner's own chats: the list with fingerprints, one chat at a time, and changes that
@@ -2600,6 +2759,7 @@ export class WebServer {
       this.record('sync.refused', { req, user, detail: 'account turned off, expired or a guest', dedupe: `sync|${user.id}` })
       return json(res, 403, { error: 'This account can’t sync chats.' })
     }
+    if (path === '/sync/v1/events' && method === 'GET') return this.syncEvents(req, res, user, key.id)
     const wait = this.limits.sync.hit(user.id)
     if (wait) {
       res.setHeader('Retry-After', String(wait))
@@ -2813,11 +2973,14 @@ export class WebServer {
         this.owners.set(meta.id, user.id)
         // new chats start with the person's own model and permission mode, when they've picked them
         await this.applyOwnDefaults(meta, user, deviceId)
+        // their synced desktops get it now (it had no owner when it was made)
+        this.tellSyncListeners({ sessionId: meta.id })
       }
     }
     if (ch === 'sessions:delete' && typeof args[0] === 'string') {
       // synced desktops delete it too
       if (this.o.sync) this.syncDeleted.add(args[0], this.chatOwner(args[0]))
+      this.tellSyncListeners({ sessionId: args[0] }, this.chatOwner(args[0]))
       this.owners.forget(args[0])
       this.workspaces.forgetChat(args[0])
     }
@@ -2968,6 +3131,17 @@ function qrSvg(secret: string, host: string, username: string): string {
 function safeEqual(a: string, b: string): boolean {
   const h = (s: string): Buffer => createHash('sha256').update(s).digest()
   return timingSafeEqual(h(a.trim()), h(b))
+}
+
+/** A desktop app hears about changed chats at most this often (a reply streaming in is many changes). */
+const SYNC_NOTIFY_MS = 1500
+
+function safeDecode(v: string): string {
+  try {
+    return decodeURIComponent(v)
+  } catch {
+    return ''
+  }
 }
 
 function parseCookies(header: string | undefined): Record<string, string> {
