@@ -624,6 +624,9 @@ export interface Project {
   /** facts Claude (or you) saved for this project */
   memory?: MemoryItem[]
   pinned?: boolean
+  /** its icon and colour (keys from shared/projectLook.ts) */
+  icon?: string
+  color?: string
   createdAt: number
   updatedAt: number
 }

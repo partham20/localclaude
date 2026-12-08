@@ -1,6 +1,14 @@
 A personal desktop app for Claude on Windows and Linux, powered by Claude Code and your own Claude Pro or Max subscription. See the [README](https://github.com/partham20/localclaude#readme) for everything it does.
 
-## What's new in 1.24.0
+## What's new in 1.25.0
+
+- **A phone layout like the Claude mobile app.** On a phone, an empty chat shows the Photon mark and a greeting by the time of day ("Up late, Partha?"), with just two round buttons at the top: the menu and temporary chat. The reply box is one pill with **+**, the mic and a round send button; **+** opens a sheet with attach, research, response style, model and permissions. Tabs along the bottom go to Chats, Projects, Design and Artifacts.
+- **A new phone drawer.** The app's name at the top, your pinned projects in their colours, then Recents, and a dock with your picture (its menu has Settings and your account), Search and a new chat button.
+- **Projects get an icon and a colour.** Pick from 22 icons and 10 colours when you create a project, or tap its icon later. They show in the sidebar, on the Projects page and at the top of the project.
+- **A project's chats, by what needs you.** The project page groups chats into Waiting on you (a permission prompt), Working and Idle, each with a status mark, when it last changed and chips for its artifacts, and shows the project's artifacts in a row of cards. On a phone, the project's icon sits over its name at the top.
+- **A greeting on the desktop too.** New chats greet you by name on every screen size. On a computer the browser version keeps the desktop app's layout.
+
+## In 1.24.0
 
 - **Every chat, on every device, live.** Your chats are kept on your server and show up on the website, the phone app, VS Code and the desktop app. A chat started on one shows up on the others within seconds, and a reply Claude is writing shows up as it streams in. The desktop app listens to the server instead of checking every few minutes, and sends a chat it's replying in every few seconds.
 - **Sign in with your browser.** In the desktop app, Settings → Sync → **Sign in with your browser**: the server opens in your browser, you choose Allow, and the chats on this computer are uploaded once. No key to copy. The VS Code extension and the command line can sign in the same way (`/connect`, see the README).

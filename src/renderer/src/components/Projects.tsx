@@ -5,8 +5,37 @@ import { api } from '../api'
 import { droppedChats, isChatDrag } from '../dnd'
 import { artifactIcon } from './ArtifactPanel'
 import { Icon } from './Icon'
+import { ProjectIcon, ProjectLookPicker } from './ProjectIcon'
 import { MemoryList } from './Memory'
 import { Menu, type MenuEntry } from './Menu'
+import type { SessionRuntime } from '../App'
+import { PHONE, useMedia } from '../useMedia'
+
+/** "now", "5m", "12h", "3d", then a date: for tight rows. */
+export const shortAgo = (ts: number): string => {
+  const m = Math.floor((Date.now() - ts) / 60000)
+  if (m < 1) return 'now'
+  if (m < 60) return `${m}m`
+  const h = Math.floor(m / 60)
+  if (h < 24) return `${h}h`
+  const d = Math.floor(h / 24)
+  return d < 30 ? `${d}d` : new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+}
+
+type ChatGroup = { key: 'waiting' | 'working' | 'idle'; label: string; chats: SessionMeta[] }
+/** A project's chats by what they need: waiting on you (a permission prompt), working, or idle. */
+export function chatGroups(chats: SessionMeta[], runtime: Record<string, SessionRuntime>, pending: Record<string, number>): ChatGroup[] {
+  const waiting = chats.filter((s) => pending[s.id])
+  const working = chats.filter((s) => !pending[s.id] && (runtime[s.id]?.status === 'running' || runtime[s.id]?.status === 'starting'))
+  const idle = chats.filter((s) => !waiting.includes(s) && !working.includes(s))
+  return (
+    [
+      { key: 'waiting', label: 'Waiting on you', chats: waiting },
+      { key: 'working', label: 'Working', chats: working },
+      { key: 'idle', label: working.length || waiting.length ? 'Idle' : 'Chats', chats: idle }
+    ] as ChatGroup[]
+  ).filter((g) => g.chats.length)
+}
 
 export const ago = (ts: number): string => {
   const m = Math.round((Date.now() - ts) / 60000)
@@ -52,6 +81,7 @@ export function ProjectsView(props: {
   const [dropOn, setDropOn] = useState<string | null>(null)
   const [name, setName] = useState('')
   const [desc, setDesc] = useState('')
+  const [look, setLook] = useState<{ icon?: string; color?: string }>({})
   const [filter, setFilter] = useState('')
   const [sort, setSort] = useState<'activity' | 'name'>('activity')
   const shown = props.projects
@@ -60,10 +90,11 @@ export function ProjectsView(props: {
 
   const create = async (): Promise<void> => {
     if (!name.trim()) return
-    const p = await api.createProject({ name, description: desc, cwd: folder || undefined })
+    const p = await api.createProject({ name, description: desc, cwd: folder || undefined, ...look })
     setCreating(false)
     setName('')
     setDesc('')
+    setLook({})
     setFolder('')
     props.onCreated(p)
   }
@@ -85,6 +116,8 @@ export function ProjectsView(props: {
               <input className="input" autoFocus placeholder="Name your project" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void create()} />
               <label className="small">What are you trying to achieve?</label>
               <textarea className="input" rows={3} placeholder="Describe your project, goals, subject, etc." value={desc} onChange={(e) => setDesc(e.target.value)} />
+              <label className="small">Icon and colour</label>
+              <ProjectLookPicker project={{ id: name || 'new', ...look }} onChange={(patch) => setLook((l) => ({ ...l, ...patch }))} />
               <label className="small">Folder to work in (optional)</label>
               <div className="row gap">
                 <input className="input grow mono project-folder-input" readOnly placeholder="Your default folder" value={folder} title={folder} />
@@ -155,6 +188,7 @@ export function ProjectsView(props: {
                   }}
                 >
                   <div className="project-card-top">
+                    <ProjectIcon project={p} badge size={16} />
                     <span className="project-card-name">{p.name}</span>
                     {p.pinned && (
                       <span className="muted" title="Pinned">
@@ -254,8 +288,13 @@ export function ProjectView(props: {
   onStartChat: (text: string) => void
   onExport: () => void
   onPin: (pinned: boolean) => void
+  /** each chat's live state, and permission prompts waiting per chat, to group chats by what needs you */
+  runtime?: Record<string, SessionRuntime>
+  pending?: Record<string, number>
 }) {
   const p = props.project
+  const phone = useMedia(PHONE)
+  const [lookOpen, setLookOpen] = useState(false)
   const [text, setText] = useState('')
   const [instr, setInstr] = useState(p.instructions)
   const [editingInstr, setEditingInstr] = useState(false)
@@ -306,6 +345,7 @@ export function ProjectView(props: {
   const [artifacts, setArtifacts] = useState<ProjectArtifactRef[]>([])
   const [usage, setUsage] = useState<ProjectContextUsage | null>(null)
   const [chatFilter, setChatFilter] = useState('')
+  const [closed, setClosed] = useState<Record<string, boolean>>({})
   useEffect(() => setInstr(p.instructions), [p.id, p.instructions])
   const chats = props.sessions.filter((s) => s.projectId === p.id)
   const artifactKey = chats.map((s) => `${s.id}:${s.artifactCount ?? 0}`).join(',')
@@ -318,11 +358,12 @@ export function ProjectView(props: {
   const used = p.files.reduce((n, f) => n + f.size, 0)
   const shownChats = chats.filter((s) => !chatFilter.trim() || s.title.toLowerCase().includes(chatFilter.trim().toLowerCase()))
 
-  const update = async (patch: Partial<Pick<Project, 'name' | 'description' | 'instructions' | 'cwd'>>): Promise<void> => props.onChanged(await api.updateProject(p.id, patch))
+  const update = async (patch: Partial<Pick<Project, 'name' | 'description' | 'instructions' | 'cwd' | 'icon' | 'color'>>): Promise<void> => props.onChanged(await api.updateProject(p.id, patch))
 
   const projectMenu: MenuEntry[] = [
     { key: 'pin', label: p.pinned ? 'Unpin from sidebar' : 'Pin to sidebar', onSelect: () => props.onPin(!p.pinned) },
     { key: 'edit', label: 'Edit details', onSelect: () => setRenaming({ name: p.name, description: p.description }) },
+    { key: 'look', label: 'Icon and colour', onSelect: () => setLookOpen(true) },
     { key: 'export', label: 'Export project…', hint: 'Chats, artifacts, knowledge and memory as a ZIP', onSelect: props.onExport },
     'divider',
     {
@@ -337,7 +378,19 @@ export function ProjectView(props: {
   ]
 
   return (
-    <div className="page">
+    <div className={'page project-page' + (phone ? ' ph-project' : '')}>
+      {phone ? (
+        <header className="titlebar ph-proj-bar">
+          <button className="icon-btn ph-round" onClick={props.onBack} title="All projects" aria-label="All projects">
+            <Icon name="chevronLeft" size={20} />
+          </button>
+          <button className="ph-proj-id" onClick={() => setLookOpen((o) => !o)} title="Icon and colour">
+            <ProjectIcon project={p} badge size={30} className="ph-proj-icon" />
+            <span className="ph-proj-name">{p.name}</span>
+          </button>
+          <Menu className="ph-round-menu" align="right" title="Project options" trigger={<Icon name="list" size={19} />} entries={projectMenu} />
+        </header>
+      ) : (
       <TitleBar left={props.headerLeft}>
         <button className="link-btn crumb no-drag" onClick={props.onBack}>
           Projects
@@ -350,6 +403,7 @@ export function ProjectView(props: {
           </span>
         )}
       </TitleBar>
+      )}
       <div className="page-scroll">
         <div className="project-layout">
           <section className="project-main">
@@ -375,7 +429,10 @@ export function ProjectView(props: {
               </div>
             ) : (
               <div className="project-title-row">
-                <div>
+                <button className="project-look-btn" onClick={() => setLookOpen((o) => !o)} title="Change icon and colour">
+                  <ProjectIcon project={p} badge size={22} />
+                </button>
+                <div className="grow">
                   <h1>{p.name}</h1>
                   {p.description && <p className="muted">{p.description}</p>}
                 </div>
@@ -384,6 +441,41 @@ export function ProjectView(props: {
                     <Icon name="download" size={15} /> Export
                   </button>
                   <Menu align="right" title="Project options" trigger={<span className="more-dots">⋯</span>} entries={projectMenu} />
+                </div>
+              </div>
+            )}
+
+            {lookOpen && (
+              <div className="look-panel">
+                <div className="side-card-head">
+                  <span>Icon and colour</span>
+                  <button className="link-btn" onClick={() => setLookOpen(false)}>
+                    Done
+                  </button>
+                </div>
+                <ProjectLookPicker project={p} onChange={(patch) => void update(patch)} />
+              </div>
+            )}
+
+            {artifacts.length > 0 && (
+              <div className="pv-section">
+                <div className="pv-head">
+                  Artifacts <span className="muted">· {artifacts.length}</span>
+                </div>
+                <div className="art-carousel" role="list">
+                  {artifacts.slice(0, 12).map((a) => (
+                    <button key={a.sessionId + a.id} role="listitem" className="art-card" onClick={() => props.onOpenArtifact(a.sessionId, a.id)} title={`Open in “${a.chatTitle}”`}>
+                      <span className="art-card-face">
+                        <Icon name={artifactIcon(a.type)} size={26} />
+                        <span className="art-card-kind">{ARTIFACT_LABEL[a.type]}</span>
+                      </span>
+                      <span className="art-card-title">{a.title}</span>
+                      <span className="muted small art-card-meta">
+                        {a.versions > 1 ? `v${a.versions} · ` : ''}
+                        {shortAgo(a.updatedAt)}
+                      </span>
+                    </button>
+                  ))}
                 </div>
               </div>
             )}
@@ -417,19 +509,51 @@ export function ProjectView(props: {
                 </div>
               )}
               {chats.length === 0 && <div className="muted small">No chats in this project yet.</div>}
-              {shownChats.map((s) => (
-                <button key={s.id} className="project-chat" onClick={() => props.onOpenChat(s.id)}>
-                  <span className="project-chat-title">
-                    {s.title}
-                    {s.artifactCount ? (
-                      <span className="muted" title={`${s.artifactCount} artifact${s.artifactCount === 1 ? '' : 's'}`}>
-                        {' '}
-                        <Icon name="file" size={13} />
-                      </span>
-                    ) : null}
-                  </span>
-                  <span className="muted small">Last message {ago(s.updatedAt)}</span>
-                </button>
+              {chatGroups(shownChats, props.runtime ?? {}, props.pending ?? {}).map((g) => (
+                <div key={g.key} className={'pv-group pv-' + g.key}>
+                  <button className="pv-head pv-toggle" aria-expanded={!closed[g.key]} onClick={() => setClosed((c) => ({ ...c, [g.key]: !c[g.key] }))}>
+                    {g.label} <span className="muted">· {g.chats.length}</span>
+                    <Icon name="chevronDown" size={14} className={'pv-chev' + (closed[g.key] ? ' closed' : '')} />
+                  </button>
+                  {!closed[g.key] &&
+                    g.chats.map((s) => (
+                      <button key={s.id} className="project-chat pv-row" onClick={() => props.onOpenChat(s.id)}>
+                        <span className={'pv-status ' + g.key} aria-hidden />
+                        <span className="pv-main">
+                          <span className="pv-line">
+                            <span className="project-chat-title">{s.title}</span>
+                            <span className="pv-time muted">{shortAgo(s.updatedAt)}</span>
+                          </span>
+                          <span className="muted small pv-sub">
+                            {g.key === 'waiting'
+                              ? `${props.pending?.[s.id]} permission prompt${props.pending?.[s.id] === 1 ? '' : 's'} waiting for you`
+                              : g.key === 'working'
+                                ? 'Working…'
+                                : `Last message ${ago(s.updatedAt)}`}
+                          </span>
+                          {(s.artifactCount || s.pinned || s.shared) && (
+                            <span className="pv-chips">
+                              {s.pinned && (
+                                <span className="pv-chip">
+                                  <Icon name="pin" size={13} /> Pinned
+                                </span>
+                              )}
+                              {s.artifactCount ? (
+                                <span className="pv-chip">
+                                  <Icon name="stack" size={13} /> {s.artifactCount} artifact{s.artifactCount === 1 ? '' : 's'}
+                                </span>
+                              ) : null}
+                              {s.shared && (
+                                <span className="pv-chip accent">
+                                  <Icon name="comment" size={13} /> {s.shared.by}
+                                </span>
+                              )}
+                            </span>
+                          )}
+                        </span>
+                      </button>
+                    ))}
+                </div>
               ))}
             </div>
           </section>

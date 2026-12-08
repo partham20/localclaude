@@ -6,6 +6,8 @@ import { droppedChats, isChatDrag, startChatDrag } from '../dnd'
 import { Avatar, pickAvatar } from './Avatar'
 import { AccountPlan } from './Billing'
 import { Icon } from './Icon'
+import { ProjectIcon } from './ProjectIcon'
+import { PHONE, useMedia } from '../useMedia'
 import { Menu, type MenuEntry } from './Menu'
 import { canManage, useWebUser } from '../web/useWebUser'
 import { useFeatures } from '../web/useFeatures'
@@ -167,6 +169,10 @@ export function Sidebar(props: {
   onSignOut: () => void
 }) {
   const [filter, setFilter] = useState('')
+  /** phones: the drawer is laid out like the Claude app's (title, pinned, recents, a dock with search and new chat) */
+  const phone = useMedia(PHONE) && props.overlay
+  const [searchOpen, setSearchOpen] = useState(false)
+  const searchRef = useRef<HTMLInputElement>(null)
   /** browser version: the Photon account signed in here */
   const webUser = useWebUser()
   const can = useFeatures()
@@ -227,7 +233,10 @@ export function Sidebar(props: {
       .filter((s) => !s.pinned && match(s) && !(prefs.hideProjectChats && s.projectId && !f) && !(s.design && !f))
       .sort((a, b) => b.updatedAt - a.updatedAt)
     const out: Group[] = []
-    if (prefs.groupBy === 'date') {
+    if (phone) {
+      // one list, newest first, like the Claude app
+      if (recent.length) out.push({ key: 'Recents', label: 'Recents', items: recent })
+    } else if (prefs.groupBy === 'date') {
       for (const s of recent) {
         const g = groupLabel(s.updatedAt)
         const last = out[out.length - 1]
@@ -252,7 +261,7 @@ export function Sidebar(props: {
       }
     }
     return { pinnedChats, pinnedProjects, groups: out }
-  }, [props.sessions, props.projects, filter, prefs.hideProjectChats, prefs.groupBy])
+  }, [props.sessions, props.projects, filter, prefs.hideProjectChats, prefs.groupBy, phone])
 
   // chats found only inside their messages (title matches are already listed above)
   const shownIds = new Set([...pinnedChats.map((s) => s.id), ...groups.flatMap((g) => g.items.map((s) => s.id))])
@@ -460,7 +469,7 @@ export function Sidebar(props: {
       {...dropProps(p.id)}
     >
       <span className="item-lead">
-        <Icon name="project" size={15} />
+        <ProjectIcon project={p} size={phone ? 20 : 15} />
       </span>
       <span className="session-title">{p.name}</span>
       <div className="more" onClick={(e) => e.stopPropagation()}>
@@ -497,7 +506,7 @@ export function Sidebar(props: {
 
   return (
     <aside
-      className={'sidebar' + (props.open ? '' : ' collapsed') + (props.overlay ? ' overlay' : '')}
+      className={'sidebar' + (props.open ? '' : ' collapsed') + (props.overlay ? ' overlay' : '') + (phone ? ' ph-drawer' : '') + (phone && (searchOpen || searching) ? ' ph-searching' : '')}
       aria-hidden={!props.open}
       style={!props.overlay && props.open ? { width: props.width } : undefined}
     >
@@ -539,9 +548,10 @@ export function Sidebar(props: {
         </button>
       </div>
 
+      {phone && <h1 className="ph-side-title">Photon</h1>}
       <div className="side-search">
         <Icon name="search" size={15} />
-        <input placeholder="Search" value={filter} onChange={(e) => setFilter(e.target.value)} />
+        <input ref={searchRef} placeholder="Search" value={filter} onChange={(e) => setFilter(e.target.value)} onBlur={() => !filter.trim() && setSearchOpen(false)} />
         {searching && (
           <button className="icon-btn" onClick={() => setFilter('')} title="Clear search">
             <Icon name="x" size={13} />
@@ -786,6 +796,23 @@ export function Sidebar(props: {
         <button className="icon-btn account-settings" onClick={props.onSettings} title="Settings (Ctrl+,)">
           <Icon name="settings" size={18} />
         </button>
+        {phone && (
+          <>
+            <button
+              className="ph-search-pill"
+              onClick={() => {
+                setSearchOpen(true)
+                setTimeout(() => searchRef.current?.focus(), 0)
+              }}
+            >
+              <Icon name="search" size={17} />
+              <span>Search</span>
+            </button>
+            <button className="ph-compose" onClick={props.onNew} title="New chat" aria-label="New chat">
+              <Icon name="compose" size={20} />
+            </button>
+          </>
+        )}
       </div>
     </aside>
   )
