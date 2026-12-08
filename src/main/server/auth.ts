@@ -69,6 +69,8 @@ export interface WebDevice {
   name?: string
   agent: string
   ip: string
+  /** where it was last used from, when the proxy in front says ("Chennai, India") */
+  place?: string
   firstSeen: number
   lastSeen: number
   /** pending: waiting for an admin (when new devices need approval); blocked: sign-in refused */
@@ -702,6 +704,14 @@ export class WebAuth {
     d.name = cleanName(name, '') || undefined
     this.write()
     return null
+  }
+
+  /** Remember where a device is being used from (only written when it changes). */
+  notePlace(id: string, place: string): void {
+    const d = this.getDevice(id)
+    if (!d || !place || d.place === place) return
+    d.place = place.slice(0, 80)
+    this.write()
   }
 
   /** An admin lets a waiting device in, or blocks a device (its sessions end and it can't sign in again). */

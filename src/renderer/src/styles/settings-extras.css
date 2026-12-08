@@ -66,3 +66,68 @@
 .usage-bar span.danger {
   background: var(--danger);
 }
+
+/* browser version: usage by device */
+.device-usage {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 28px;
+}
+.device-usage h3 {
+  margin: 0;
+  font-size: 15px;
+}
+.device-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.device-list > li {
+  padding: 12px 0;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.device-list > li:last-child {
+  border-bottom: 1px solid var(--border);
+}
+.device-head {
+  align-items: flex-start;
+  gap: 12px;
+}
+.device-name {
+  font-weight: 500;
+}
+.device-nums {
+  text-align: right;
+  white-space: nowrap;
+}
+.device-share {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--hover);
+  overflow: hidden;
+}
+.device-share span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  opacity: 0.55;
+}
+.device-limit {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.online-dot::before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #2e9d5b;
+  margin-right: 6px;
+  vertical-align: 1px;
+}

@@ -1,6 +1,12 @@
 A personal desktop app for Claude on Windows and Linux, powered by Claude Code and your own Claude Pro or Max subscription. See the [README](https://github.com/partham20/localclaude#readme) for everything it does.
 
-## What's new in 1.21.0
+## What's new in 1.22.0
+
+- **Usage by device, on your server.** See what each phone, computer and app key used: its name, browser, where it was used from (city and country, when Cloudflare says), when it was last used, and its messages, tokens and estimated cost. It's in Settings → Usage (**Where you use Photon**, for today, 7 or 30 days), on your account page, and for admins under Accounts → Usage → **By device**.
+- **Limits per device.** Admins can give each device its own daily token, daily spending and monthly spending limits, or one default for every device. They count alongside the account's limits: a device warns at 80% and stops at 100%, while your other devices carry on.
+- **Device places in the device lists**, and a way for a Cloudflare Worker in front of the server to pass the visitor's real address and place (`LOCALCLAUDE_PROXY_SECRET`, see the self-hosting guide).
+
+## In 1.21.0
 
 - **New chats start on Claude, Sonnet, medium effort, for everyone.** An install whose new chats ran on OpenCode or another harness moves to Claude Sonnet at medium effort once, the first time it starts signed in to Claude. Pick Opus (or another harness) from a chat's model menu whenever you like, and change the defaults in Settings. On your server, a person's own default model still applies to their Claude chats.
 

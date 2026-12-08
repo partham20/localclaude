@@ -620,6 +620,52 @@ try {
     await lee.c.close()
   })
 
+  // ---- usage by device: each device's own limit, checked alongside its owner's
+  await step('usage by device: a device limit warns, then stops that device; By device lists show it', async () => {
+    const ann = await signUp(await invite('member'), 'ann')
+    const p = ann.p
+    const mine = (await call(p, 'web:usage')).value
+    const dev = mine.devices.find((d) => d.current)
+    if (!dev || dev.place !== 'This computer' || mine.manage !== '/account#by-device') throw new Error('web:usage: ' + JSON.stringify(mine))
+    // the admin sets 20 tokens a day on that one device
+    await page.goto(BASE + '/admin/usage')
+    await page.waitForSelector(`li[data-device-usage="${dev.id}"]:has-text("ann")`)
+    const form = `li[data-device-usage="${dev.id}"] form:has(input[name=scope][value="device:${dev.id}"])`
+    await page.click(`li[data-device-usage="${dev.id}"] summary`)
+    await page.fill(`${form} input[name=dailyTokens]`, '20')
+    await page.click(`${form} button:has-text("Save")`)
+    await page.waitForSelector('.ok:has-text("Limits saved for")')
+    await p.goto(BASE + '/')
+    await p.click('.side-new')
+    const say = async (text) => {
+      await p.waitForSelector('.composer-input')
+      await p.fill('.composer-input', text)
+      await p.press('.composer-input', 'Enter')
+    }
+    await say('first')
+    await p.waitForFunction(() => [...document.querySelectorAll('.turn')].some((t) => t.innerText.includes('Echo: first')) && !document.querySelector('.send.stop'))
+    await say('second')
+    await p.waitForSelector('text=/used 90% of this device’s token limit for today/')
+    await p.waitForFunction(() => [...document.querySelectorAll('.turn')].some((t) => t.innerText.includes('Echo: second')) && !document.querySelector('.send.stop'))
+    const sid = (await call(p, 'sessions:list')).value[0].id
+    const r = await call(p, 'chat:send', { sessionId: sid, text: 'third', attachments: [] })
+    if (r.ok || !/This device has reached its token limit for today/.test(r.error)) throw new Error('over the device limit: ' + JSON.stringify(r))
+    // Settings → Usage in the app lists the device with its limit
+    const after = (await call(p, 'web:usage')).value.devices.find((d) => d.id === dev.id)
+    if (after.today.tokens !== 36 || after.limits[0]?.limit !== 20) throw new Error('web:usage after: ' + JSON.stringify(after))
+    // their account page: By device, with the bar
+    await p.goto(BASE + '/account')
+    await p.waitForSelector(`li[data-device-usage="${dev.id}"]:has-text("This computer") .qbar:has-text("36 of 20")`)
+    // the dashboard: the device's row, then back to the default (none), and messages go again
+    await page.goto(BASE + '/admin/usage?days=7')
+    await page.waitForSelector(`li[data-device-usage="${dev.id}"]:has-text("36")`)
+    await page.click(`${form} button:has-text("Use default")`)
+    await page.waitForSelector('.ok:has-text("Limits saved for")')
+    const again = await call(p, 'chat:send', { sessionId: sid, text: 'fourth', attachments: [] })
+    if (!again.ok) throw new Error('after the device limit was lifted: ' + JSON.stringify(again))
+    await ann.c.close()
+  })
+
   // ---- activity: the audit log of sign-ins, admin actions and refused calls
   await step('the activity log records sign-ins, admin actions and refused calls; wrong sign-ins are told to the owner', async () => {
     await page.goto(BASE + '/admin/activity?days=1')

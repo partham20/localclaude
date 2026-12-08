@@ -24,6 +24,7 @@ import { claudeModelMenu } from '../../../shared/models'
 import { PHONE, useMedia } from '../useMedia'
 import { canManage, useWebUser } from '../web/useWebUser'
 import { DeviceSettings } from '../web/DeviceSettings'
+import { DeviceUsage } from '../web/DeviceUsage'
 
 /** Browser version, for members and guests: sections about the server's setup are the admin's. */
 const MEMBER_TABS = new Set(['general', 'appearance', 'keyboard', 'agent', 'memory', 'usage', 'account', 'about'])
@@ -352,6 +353,7 @@ export function SettingsDialog(props: {
             <>
               <h2>Usage</h2>
               <UsagePanel consoleKey={consoleKey} />
+              {api.isWeb && <DeviceUsage />}
             </>
           )}
 
