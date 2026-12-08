@@ -49,6 +49,7 @@ import { importedContext } from './exporter'
 import { PROJECT_KNOWLEDGE_LIMIT_CHARS } from './limits'
 import { removeTranscript, transcriptExists } from './transcripts'
 import { fetchUsage } from './usage'
+import { turnUsage, type UsageBase } from './turnUsage'
 import { resolveStyle } from '../shared/styles'
 import { researchPrompt } from '../shared/research'
 import { log } from './log'
@@ -169,6 +170,8 @@ class AgentSession {
   /** whether this turn showed anything (assistant text, tools or command output) */
   private turnHadOutput = false
   private titleAttempts = 0
+  /** Claude Code's running usage totals at the last reply of this process (undefined: not known) */
+  private usageBase?: UsageBase
   /** earlier versions removed by a retry or edit: the next message you send keeps them */
   private keptEarlier?: ChatMessage[][]
 
@@ -390,6 +393,9 @@ class AgentSession {
     this.queue = new AsyncQueue<SDKUserMessage>()
     this.streaming.clear()
     if (!quiet) this.setStatus('starting')
+    // A new chat starts its running totals at zero; a resumed one continues from what its transcript
+    // saved, which is what we kept at its last reply (unless a rewind moves it back to an earlier point).
+    this.usageBase = !this.meta.sdkSessionId ? { models: {} } : this.meta.resumeAt ? undefined : this.meta.usageBase
     const q = query({ prompt: this.queue, options: this.buildOptions() })
     this.q = q
     void this.consume(q)
@@ -1084,7 +1090,9 @@ class AgentSession {
           })
         }
         this.turnHadOutput = false
-        const usage = msg.usage as { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number }
+        // Claude Code reports running totals: this reply's own share is the change since the last one
+        const { turn, base } = turnUsage(msg, this.usageBase)
+        this.usageBase = base
         this.emit({
           type: 'turn-done',
           sessionId: sid,
@@ -1092,15 +1100,20 @@ class AgentSession {
           errorText,
           stats: {
             costUsd: msg.total_cost_usd,
-            inputTokens: (usage?.input_tokens ?? 0) + (usage?.cache_read_input_tokens ?? 0) + (usage?.cache_creation_input_tokens ?? 0),
-            outputTokens: usage?.output_tokens ?? 0,
+            inputTokens: turn.input + turn.cacheRead + turn.cacheWrite,
+            outputTokens: turn.output,
             durationMs: msg.duration_ms,
-            numTurns: msg.num_turns
+            numTurns: msg.num_turns,
+            freshInputTokens: turn.input,
+            cacheReadTokens: turn.cacheRead,
+            cacheWriteTokens: turn.cacheWrite,
+            turnCostUsd: turn.cost,
+            exact: turn.exact
           }
         })
         this.streaming.clear()
         this.setStatus('idle')
-        this.touchMeta(this.lastEntry ? { tip: this.lastEntry } : {})
+        this.touchMeta({ ...(this.lastEntry ? { tip: this.lastEntry } : {}), usageBase: base })
         this.refreshContext()
         this.refreshMcp()
         if (!isError) this.maybeNameChat()

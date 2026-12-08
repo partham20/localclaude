@@ -1,6 +1,12 @@
 A personal desktop app for Claude on Windows and Linux, powered by Claude Code and your own Claude Pro or Max subscription. See the [README](https://github.com/partham20/localclaude#readme) for everything it does.
 
-## What's new in 1.22.0
+## What's new in 1.23.0
+
+- **Each person's and device's share of your Claude plan, on your server.** Claude only tells you how much of the plan's 5-hour and weekly limits the whole account has used. Photon now splits that by what each person's and device's replies cost, for example "Laptop used 40% of the 62% spent this week". See it under Accounts → Usage → **Share of plan**, on your account page and in Settings → Usage.
+- **Limits as a share of the plan.** Admins can cap a role, a person or a device at a % of the plan's 5-hour or weekly limit, next to the token and dollar limits.
+- **Exact usage per reply.** Each reply now records its own fresh input, output, cache-write and cache-read tokens (subagents included) and its own cost. Before, a reply in a long chat counted the chat's running cost so far, so costs in Accounts → Usage were too high; replies from before this update keep the old figures.
+
+## In 1.22.0
 
 - **Usage by device, on your server.** See what each phone, computer and app key used: its name, browser, where it was used from (city and country, when Cloudflare says), when it was last used, and its messages, tokens and estimated cost. It's in Settings → Usage (**Where you use Photon**, for today, 7 or 30 days), on your account page, and for admins under Accounts → Usage → **By device**.
 - **Limits per device.** Admins can give each device its own daily token, daily spending and monthly spending limits, or one default for every device. They count alongside the account's limits: a device warns at 80% and stops at 100%, while your other devices carry on.

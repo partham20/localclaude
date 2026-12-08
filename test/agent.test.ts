@@ -49,7 +49,9 @@ import { WebAuth, checkPassword, hashPassword, passwordProblem, usernameProblem 
 import { checkCall, filterResult, guestArgs, maySee, type Scope } from '../src/main/server/roles'
 import { Workspaces } from '../src/main/server/workspaces'
 import { ServerBackups, UpdateCheck, isNewer, metricsText } from '../src/main/server/ops'
-import { markdownHtml } from '../src/main/server/pages'
+import { markdownHtml, planShare } from '../src/main/server/pages'
+import { PlanMeter, shares } from '../src/main/server/planShare'
+import { turnUsage } from '../src/main/turnUsage'
 import { ChatOwners } from '../src/main/server/owners'
 import { FeaturePolicy, accessKey, emptyWhenOff, featureArgs, featureOfCall, featureOffText, settingsOverlay } from '../src/main/server/features'
 import { FEATURES, FEATURE_KEYS } from '../src/shared/features'
@@ -2249,9 +2251,78 @@ async function serverMode(): Promise<void> {
     assert.equal(new UsageLog(join(udir, 'usage.jsonl')).settings.users.u1.monthlyCost, 0.6)
     // CSV: one row per event; values that a spreadsheet would run as formulas are quoted
     const csv = toCsv([ev({ in: 1, out: 2, cost: 0.1 })], { user: () => '=HYPERLINK("x")', device: () => 'Chrome, laptop' })
-    assert.match(csv, /^time_utc,kind,user,device,chat,engine,model,input_tokens,output_tokens,estimated_cost_usd\r\n/)
-    assert.ok(csv.includes(`"'=HYPERLINK(""x"")","Chrome, laptop",c1,claude,opus,1,2,0.100000`), csv)
+    assert.match(csv, /^time_utc,kind,user,device,chat,engine,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,estimated_cost_usd\r\n/)
+    assert.ok(csv.includes(`"'=HYPERLINK(""x"")","Chrome, laptop",c1,claude,opus,1,2,,,0.100000`), csv)
+    assert.ok(toCsv([ev({ in: 10, out: 2, cr: 7, cw: 1, cost: 0.1 })], { user: () => 'a', device: () => 'b' }).includes(',10,2,7,1,0.100000'))
+
+    // a share of the Claude plan: each one's part of the cost in the window × the account's % used
+    const plan = new PlanMeter(async () => ({
+      available: true,
+      subscription: 'max',
+      windows: [
+        { key: 'five_hour', label: '', utilization: 20, resetsAt: new Date(now + 3_600_000).toISOString() },
+        { key: 'seven_day', label: '', utilization: 62, resetsAt: new Date(now + 2 * 86_400_000).toISOString() }
+      ],
+      extra: null,
+      fetchedAt: now
+    }))
+    await plan.fresh(1000, now)
+    const [five, week] = plan.windows(now)
+    assert.deepEqual([five.utilization, week.utilization, week.start], [20, 62, now + 2 * 86_400_000 - 7 * 86_400_000])
+    const pe = [ev({ cost: 0.4 }), ev({ deviceId: 'd2', cost: 0.6 }), ev({ engine: 'deepseek', cost: 5 }), ev({ kind: 'message', cost: 0 })]
+    const sh = shares(pe, (e) => e.deviceId!, week.utilization)
+    assert.equal(sh.total, 1, 'other engines and messages are not on the plan')
+    assert.ok(Math.abs(sh.by.get('d1')!.share - 0.4) < 1e-9 && Math.abs(sh.by.get('d1')!.planPct! - 24.8) < 1e-9, '40% of the 62% spent')
+    // a rate-limit note newer than the last read wins; a window past its reset starts again at 0
+    plan.note({ rateLimitType: 'five_hour', utilization: 0.5, resetsAt: Math.floor((now + 1_800_000) / 1000) }, now + 1)
+    assert.equal(plan.windows(now + 2)[0].utilization, 50)
+    assert.equal(plan.windows(now + 3_600_000)[0].utilization, 0)
+    // a broken read: no plan %, shares still work
+    const broken = new PlanMeter(async () => Promise.reject(new Error('nope')))
+    await broken.fresh(1000, now)
+    assert.deepEqual([broken.status().available, broken.status().error, broken.windows(now)[1].utilization], [false, 'nope', null])
+    // limits as a share of the plan
+    const pl = new UsageLog(join(udir, 'plan.jsonl'))
+    pl.planWindow = (k) => plan.windows(now).find((w) => w.key === k)
+    pl.add(ev({ cost: 0.4 }))
+    pl.add(ev({ userId: 'u2', deviceId: 'd2', cost: 0.6 }))
+    pl.settings.users.u1 = { weeklyPlanPct: 25 }
+    assert.equal(pl.check('u1', 'member', now).state, 'warn', '24.8 of 25')
+    pl.settings.users.u1 = { weeklyPlanPct: 20 }
+    assert.deepEqual(pl.check('u1', 'member', now), { state: 'blocked', what: 'the share of the Claude plan’s weekly limit' })
+    pl.settings.devices.d2 = { sessionPlanPct: 10 }
+    assert.equal(pl.check('u2', 'member', now, 'd2').state, 'blocked', '60% of the 5-hour 20% is 12')
+    pl.planWindow = () => undefined
+    assert.equal(pl.check('u2', 'member', now, 'd2').state, 'ok', 'not checked while the plan % is unknown')
+    const html = planShare(
+      {
+        available: true,
+        windows: [{ key: 'seven_day', label: 'Weekly limit', utilization: 62, resetsAt: null, total: 1 }],
+        devices: [{ key: 'd1', label: 'Laptop', by: { seven_day: { cost: 0.4, share: 0.4, planPct: 24.8 } } }],
+        you: { seven_day: { cost: 0.4, share: 0.4, planPct: 24.8 } }
+      },
+      { now, mine: true }
+    )
+    assert.ok(html.includes('You used <b>40%</b> of the 62% spent this week (about 25% of the plan).'), html)
+    assert.ok(html.includes('data-plan-share="d1"'))
     rmSync(udir, { recursive: true, force: true })
+  }
+
+  // a reply's own tokens and cost from Claude Code's running totals
+  {
+    const m = (i: number, o: number, cr: number, cw: number, cost: number) => ({ inputTokens: i, outputTokens: o, cacheReadInputTokens: cr, cacheCreationInputTokens: cw, costUSD: cost })
+    const first = turnUsage({ usage: { input_tokens: 10, output_tokens: 5 }, modelUsage: { opus: m(100, 50, 1000, 200, 1), haiku: m(10, 1, 0, 0, 0.01) } }, { models: {} })
+    assert.deepEqual(first.turn, { input: 110, output: 51, cacheRead: 1000, cacheWrite: 200, cost: 1.01, exact: true }, 'a new chat: everything so far is this reply, subagents included')
+    const second = turnUsage({ modelUsage: { opus: m(130, 60, 3000, 250, 1.5), haiku: m(10, 1, 0, 0, 0.01) } }, first.base)
+    assert.deepEqual(second.turn, { input: 30, output: 10, cacheRead: 2000, cacheWrite: 50, cost: 0.5, exact: true }, 'the change since the last reply')
+    // resumed without known totals, or totals that went back (/clear, a rewind): the main loop's own tokens, priced at the model's rate
+    const unknown = turnUsage({ usage: { input_tokens: 10, output_tokens: 2, cache_read_input_tokens: 100, cache_creation_input_tokens: 4 }, modelUsage: { opus: m(100, 0, 0, 0, 1) } }, undefined)
+    assert.equal(unknown.turn.exact, false)
+    assert.deepEqual([unknown.turn.input, unknown.turn.cacheRead, unknown.turn.cacheWrite], [10, 100, 4])
+    assert.ok(Math.abs(unknown.turn.cost - (10 + 10 + 5 + 10) / 100) < 1e-9, 'weighted tokens × $0.01 per input token')
+    assert.equal(turnUsage({ usage: { input_tokens: 1 }, modelUsage: { opus: m(5, 0, 0, 0, 0.05) } }, second.base).turn.exact, false, 'went back')
+    const crash = turnUsage({ usage: {}, modelUsage: {} }, second.base)
+    assert.deepEqual([crash.turn.cost, crash.base], [0, second.base], 'zeroed totals keep the old ones')
   }
 
   // what each role may call: every chat and project has an owner, and others only reach what's shared with them

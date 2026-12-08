@@ -16,14 +16,15 @@ import { ChatOwners } from './owners'
 import { AuditLog, auditCsv, CATEGORY_LABEL, describe, describeCall, type AuditCategory, type AuditEntry, type AuditTarget } from './audit'
 import { dayStart, emptyTotals, limitFromForm, monthStart, toCsv, UsageLog, type Quota, type UsageEvent } from './usage'
 import { describeAgent, placeFromHeaders, placeOfIp } from './devices'
-import type { WebDeviceUsage, WebUsagePeriod } from '../../shared/webUsage'
+import type { WebDeviceUsage, WebPlanShare, WebUsagePeriod } from '../../shared/webUsage'
+import { PLAN_LABEL, PLAN_WINDOWS, PlanMeter, shares, type PlanWindowKey, type Share } from './planShare'
 import { PASSKEY_SCRIPT } from './passkeyScript'
 import { deviceName, PushStore, type PushSubscriptionJSON } from './push'
 import { OFFLINE_HTML, OFFLINE_JS, serviceWorker } from './pwa'
 import { LIMITS, RateLimiter } from './ratelimit'
 import { PASSKEY_ALGS, rpIdFor, verifyAssertion, verifyRegistration } from './webauthn'
 import { MIN_COMPRESS, StaticCache, compress, compressible, pickEncoding } from './compress'
-import { adminFeaturesPage, type FeatureFormView, sharePage, sharedChatPage, type LinkRow, type ShareRow, accountPage, adminActivityPage, type AuditRow, adminDevicesPage, adminPage, adminUsagePage, type QuotaForm, type UsageRow, type DeviceUsageRow, invitePage, pendingPage, type DeviceRow, linkGonePage, loginPage, removeUserPage, setupPage, setupTotpPage, type AdminInviteRow, adminServerPage, type HealthInfo } from './pages'
+import { adminFeaturesPage, type FeatureFormView, sharePage, sharedChatPage, type LinkRow, type ShareRow, accountPage, adminActivityPage, type AuditRow, adminDevicesPage, adminPage, adminUsagePage, type QuotaForm, type UsageRow, type DeviceUsageRow, type PlanShareView, type PlanShareRow, invitePage, pendingPage, type DeviceRow, linkGonePage, loginPage, removeUserPage, setupPage, setupTotpPage, type AdminInviteRow, adminServerPage, type HealthInfo } from './pages'
 import { ServerBackups, UpdateCheck, RELEASES_URL, folderSize, metricsText, type Metric } from './ops'
 import { chatIdOf, checkCall, filterResult, GUEST_QUIET, guestArgs, isAdminOnly, isUnattendedMode, maySee, ROLES, type Role, type Scope } from './roles'
 import { Workspaces, type ChatAccess, type ShareLevel } from './workspaces'
@@ -31,7 +32,7 @@ import { accessKey, emptyWhenOff, engineFeature, FeaturePolicy, featureArgs, fea
 import { FEATURE_KEYS, type FeatureAccess, type FeatureKey, type GuardOverride } from '../../shared/features'
 import { addMemory, editMemory, removeMemory, setMemory } from '../memory'
 import type { PersonalContext } from '../agent'
-import type { AgentEvent, AppSettings, MemoryItem, Project } from '../../shared/types'
+import type { AgentEvent, AppSettings, MemoryItem, PlanUsage, Project } from '../../shared/types'
 import { newTotpSecret, otpauthUrl, verifyTotp } from './totp'
 import { SyncKeys, SyncTombstones } from './sync'
 import { CODEX_FEATURES } from '../../shared/codex'
@@ -97,6 +98,14 @@ export interface WebServerOptions {
   publicUrl?: string
   /** chat sync with the desktop app (/sync/v1/…, signed in with a sync key from the Account page) */
   sync?: { side: ChatSyncSide; settings(): AppSettings }
+}
+
+/** What track() reads from the app's chat events. */
+interface TrackedEvent {
+  type?: string
+  sessionId?: string
+  info?: { model?: string; rateLimitType?: string; utilization?: number; resetsAt?: number }
+  stats?: { costUsd?: number; inputTokens?: number; outputTokens?: number; turnCostUsd?: number; cacheReadTokens?: number; cacheWriteTokens?: number }
 }
 
 interface CallContext {
@@ -171,6 +180,8 @@ export class WebServer {
   readonly auth: WebAuth
   readonly owners: ChatOwners
   readonly usage: UsageLog
+  /** the Claude plan's 5-hour and weekly % used, for each person's and device's share of it */
+  readonly plan: PlanMeter
   readonly auditLog: AuditLog
   readonly workspaces: Workspaces
   /** which features each role, person and device may use (Admin → Features) */
@@ -225,6 +236,9 @@ export class WebServer {
     this.auth = new WebAuth(join(o.dataDir, 'web'), o.secret)
     this.owners = new ChatOwners(join(o.dataDir, 'web', 'owners.json'))
     this.usage = new UsageLog(join(o.dataDir, 'web', 'usage.jsonl'))
+    const readPlan = o.handlers.get('usage:get')
+    this.plan = new PlanMeter(readPlan ? () => Promise.resolve(readPlan() as Promise<PlanUsage>) : undefined)
+    this.usage.planWindow = (k) => this.plan.windows().find((w) => w.key === k)
     this.auditLog = new AuditLog(join(o.dataDir, 'web', 'audit.jsonl'), o.secret)
     this.workspaces = new Workspaces(join(o.dataDir, 'web', 'shares.json'))
     this.features = new FeaturePolicy(join(o.dataDir, 'web', 'features.json'))
@@ -261,7 +275,7 @@ export class WebServer {
 
   // ---------------------------------------------------------------- events to browsers
   broadcast(channel: string, payload: unknown): void {
-    if (channel === 'agent:event') this.track(payload as { type?: string; sessionId?: string; info?: { model?: string }; stats?: { costUsd?: number; inputTokens?: number; outputTokens?: number } })
+    if (channel === 'agent:event') this.track(payload as TrackedEvent)
     const e = (channel === 'agent:event' ? payload : null) as { type?: string; requestId?: string; request?: { requestId: string; sessionId: string }; meta?: { id: string } } | null
     if (e?.type === 'permission' && e.request) this.permChat.set(e.request.requestId, e.request.sessionId)
     // a cancelled prompt goes to whoever could see the prompt
@@ -299,9 +313,11 @@ export class WebServer {
   }
 
   /** Count a finished reply for whoever sent the message; remember each chat's model. */
-  private track(e: { type?: string; sessionId?: string; info?: { model?: string }; stats?: { costUsd?: number; inputTokens?: number; outputTokens?: number } }): void {
+  private track(e: TrackedEvent): void {
     if (!e?.sessionId) return
     if (e.type === 'init' && e.info?.model) this.chatModel.set(e.sessionId, e.info.model)
+    // Claude Code's note on the plan's limits, sent with replies: keeps the plan's % current between reads
+    if (e.type === 'rate-limit') return this.plan.note(e.info)
     if (e.type !== 'turn-done' || !e.stats) return
     const sender = this.lastSender.get(e.sessionId)
     const userId = sender?.userId ?? this.owners.owner(e.sessionId)
@@ -309,6 +325,11 @@ export class WebServer {
     const engine = sender?.engine ?? 'claude'
     const inTok = Math.max(0, Number(e.stats.inputTokens) || 0)
     const outTok = Math.max(0, Number(e.stats.outputTokens) || 0)
+    const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined)
+    // this reply's own cost; costUsd is Claude Code's running total for the chat (other engines report per reply)
+    const reported = num(e.stats.turnCostUsd) ?? Math.max(0, Number(e.stats.costUsd) || 0)
+    const cr = num(e.stats.cacheReadTokens)
+    const cw = num(e.stats.cacheWriteTokens)
     this.usage.add({
       t: Date.now(),
       kind: 'turn',
@@ -319,20 +340,80 @@ export class WebServer {
       model: this.chatModel.get(e.sessionId) || sender?.model || 'default',
       in: inTok,
       out: outTok,
-      cost: this.usage.cost(engine, Math.max(0, Number(e.stats.costUsd) || 0), inTok, outTok)
+      ...(cr !== undefined ? { cr } : {}),
+      ...(cw !== undefined ? { cw } : {}),
+      cost: this.usage.cost(engine, reported, inTok, outTok)
     })
+  }
+
+  /** Whether any limit is set as a share of the Claude plan. */
+  private hasPlanLimits(): boolean {
+    const st = this.usage.settings
+    return [...Object.values(st.roles), ...Object.values(st.users), st.deviceDefault, ...Object.values(st.devices)].some((q) => !!(q?.sessionPlanPct || q?.weeklyPlanPct))
+  }
+
+  /**
+   * Each person's (admins) and device's share of the Claude plan's 5-hour and weekly windows: their part
+   * of what replies here cost in the window, and that part of the account's % used. With `userId`, only
+   * that person's devices (their share is still of everyone's use, since everyone shares the plan).
+   */
+  private planView(o: { userId?: string; currentDevice?: string }): PlanShareView {
+    const now = Date.now()
+    const status = this.plan.status()
+    const wins = this.plan.windows(now)
+    const per = Object.fromEntries(
+      wins.map((w) => {
+        const ev = this.usage.since(w.start)
+        return [w.key, { total: shares(ev, () => '', w.utilization).total, people: shares(ev, (e) => e.userId, w.utilization).by, devices: shares(ev, (e) => e.deviceId ?? '', w.utilization).by }]
+      })
+    ) as Record<PlanWindowKey, { total: number; people: Map<string, Share>; devices: Map<string, Share> }>
+    const row = (key: string, label: string, detail: string | undefined, pick: 'people' | 'devices', current?: boolean): PlanShareRow => ({
+      key,
+      label,
+      detail,
+      current,
+      by: Object.fromEntries(PLAN_WINDOWS.map((k) => [k, per[k][pick].get(key)])) as PlanShareRow['by']
+    })
+    const used = (r: PlanShareRow): number => PLAN_WINDOWS.reduce((n, k) => n + (r.by[k]?.cost ?? 0), 0)
+    const people = o.userId ? undefined : this.auth.listUsers().map((u) => row(u.id, u.name, u.username, 'people')).filter((r) => used(r) > 0)
+    const deviceKeys = new Set<string>()
+    for (const k of PLAN_WINDOWS) for (const d of per[k].devices.keys()) deviceKeys.add(d)
+    const mine = o.userId ? new Set(this.usage.since(Math.min(...wins.map((w) => w.start)), o.userId).map((e) => e.deviceId ?? '')) : undefined
+    const devices = [...deviceKeys]
+      .filter((k) => !mine || mine.has(k))
+      .map((k) => {
+        const owner = k && !k.startsWith('key:') ? this.auth.getDevice(k)?.userId : k.startsWith('key:') ? this.appKeys.byId(k.slice(4))?.userId : undefined
+        const ownerName = !o.userId && owner ? this.auth.getUser(owner)?.username : undefined
+        return row(k, k ? this.deviceLabel(k) : 'Before devices were counted', ownerName, 'devices', k === o.currentDevice)
+      })
+    const byWeek = (a: PlanShareRow, b: PlanShareRow): number => (b.by.seven_day?.cost ?? 0) - (a.by.seven_day?.cost ?? 0) || (b.by.five_hour?.cost ?? 0) - (a.by.five_hour?.cost ?? 0)
+    return {
+      ...status,
+      windows: wins.map((w) => ({ key: w.key, label: PLAN_LABEL[w.key], utilization: w.utilization, resetsAt: w.resetsAt, total: per[w.key].total })),
+      people: people?.sort(byWeek),
+      devices: devices.sort(byWeek),
+      you: o.userId ? row(o.userId, 'You', undefined, 'people').by : undefined
+    }
   }
 
   /** Before a message is sent: refuse it over a limit, warn once a day near one, and count it. */
   private async beforeSend(user: WebUser, deviceId: string, args: unknown[]): Promise<string | null> {
     const chatId = (args[0] as { sessionId?: string } | undefined)?.sessionId
     if (typeof chatId !== 'string') return null
+    // limits set as a share of the plan need the plan's % used: read it again if it's old
+    if (this.hasPlanLimits()) await this.plan.fresh(4000)
     const q = this.usage.check(user.id, user.role, Date.now(), deviceId)
     if (q.state === 'blocked') {
       const dev = q.device ? this.deviceLabel(deviceId) : ''
       log('info', `web: ${user.username} reached ${q.what}${dev ? ` (${dev})` : ''}`)
       this.record('limit.reached', { user, deviceId, detail: q.what + (dev ? ` (${dev})` : ''), dedupe: `limit|${user.id}|${q.device ? deviceId : ''}|${q.what}` })
-      const later = q.what.includes('month') ? 'next month (months start on the 1st, UTC)' : 'tomorrow (days start at midnight UTC)'
+      const later = q.what.includes('5-hour')
+        ? 'once the plan’s 5-hour window resets'
+        : q.what.includes('weekly')
+          ? 'once the plan’s weekly limit resets'
+          : q.what.includes('month')
+            ? 'next month (months start on the 1st, UTC)'
+            : 'tomorrow (days start at midnight UTC)'
       return q.device
         ? `This device has reached ${q.what.replace('this device’s', 'its')}. Use another device, ask an admin to raise it, or try again ${later}.`
         : `You've reached ${q.what}. Ask an admin to raise it, or try again ${later}.`
@@ -552,7 +633,10 @@ export class WebServer {
       while (a.length < n) a.push(undefined)
       return { value: await fn(...a, user.id) }
     }
-    if (ch === 'web:usage') return { value: this.myDeviceUsage(user, deviceId) }
+    if (ch === 'web:usage') {
+      await this.plan.fresh()
+      return { value: this.myDeviceUsage(user, deviceId) }
+    }
     const p = this.o.personal
     if (!p) return undefined
     if (ch === 'web:push') return { value: await this.pushCall(user, String(args[0]), args[1], args[2]) }
@@ -1116,6 +1200,7 @@ export class WebServer {
       res.setHeader('Set-Cookie', this.cookie(COOKIE, '', 0))
       return redirect(res, '/login')
     }
+    if (path === '/account' && method === 'GET') await this.plan.fresh()
     if (path === '/account' && method === 'GET') return html(res, 200, this.accountHtml(user, deviceId, url.searchParams.get('passkey') === 'added' ? 'Passkey added. Next time you can use “Sign in with a passkey”.' : undefined))
     if (path === '/account/passkey/options' && method === 'POST') return this.passkeyRegisterOptions(req, res, user, signed.hash)
     if (path === '/account/passkey/register' && method === 'POST') return this.passkeyRegister(req, res, user, deviceId, signed.hash)
@@ -1305,7 +1390,8 @@ export class WebServer {
       month: this.usage.totals(this.usage.since(monthStart(now), user.id)),
       bars: this.usage.progress(user.id, user.role, now),
       devices: this.deviceUsageRows(monthStart(now), { userId: user.id, currentDevice }),
-      admin: user.role === 'admin'
+      admin: user.role === 'admin',
+      plan: this.planView({ userId: user.id, currentDevice })
     }
     return accountPage({ user, devices: this.deviceRows(user.id, currentDevice), usage, activity: this.auditRows(this.auditLog.forUser(user.id)), passkeys: this.auth.listPasskeys(user.id), backup: { ...this.auth.backupCodesLeft(user.id), fresh: freshBackupCodes }, sync: this.o.sync && user.role !== 'guest' ? { keys: this.syncKeys.list(user.id), fresh: freshSyncKey, address: this.o.publicUrl || this.lastOrigin } : undefined, apps: user.role !== 'guest' ? { keys: this.appKeys.list(user.id), fresh: freshAppKey, address: this.o.publicUrl || this.lastOrigin } : undefined, notice, error })
   }
@@ -1392,6 +1478,8 @@ export class WebServer {
     )
     const all = this.usage.totals(events)
     const allTokens = all.in + all.out
+    // a device's share is of the estimated cost (cache reads are most tokens but cost a tenth as much); tokens when nothing has a cost
+    const shareOf = (t: { in: number; out: number; cost: number }): number => (all.cost > 0 ? t.cost / all.cost : allTokens ? (t.in + t.out) / allTokens : 0)
     const online = new Set([...this.clients.values()].map((c) => c.deviceId))
     const rows: DeviceUsageRow[] = []
     const seen = new Set<string>()
@@ -1407,7 +1495,7 @@ export class WebServer {
         ...r,
         totals,
         today: todayBy.get(r.key) ?? emptyTotals(),
-        share: allTokens ? (totals.in + totals.out) / allTokens : 0,
+        share: shareOf(totals),
         bars: r.key ? this.usage.deviceProgress(r.key, now) : [],
         quota: r.key ? form(r.key, r.name) : undefined
       })
@@ -1457,7 +1545,25 @@ export class WebServer {
         month: t(r),
         limits: r.bars
       })),
-      manage: user.role === 'admin' ? '/admin/usage#by-device' : '/account#by-device'
+      manage: user.role === 'admin' ? '/admin/usage#by-device' : '/account#by-device',
+      plan: this.webPlan(user, deviceId)
+    }
+  }
+
+  /** Settings → Usage: your and each of your devices' share of the Claude plan. */
+  private webPlan(user: WebUser, deviceId?: string): WebPlanShare {
+    const v = this.planView({ userId: user.id, currentDevice: deviceId })
+    return {
+      available: v.available,
+      error: v.error,
+      windows: v.windows.map((w) => ({
+        key: w.key,
+        label: w.label,
+        utilization: w.utilization,
+        resetsAt: w.resetsAt,
+        you: v.you?.[w.key] ?? null,
+        devices: v.devices.map((d) => ({ id: d.key, share: d.by[w.key] ?? null }))
+      }))
     }
   }
 
@@ -1640,6 +1746,7 @@ export class WebServer {
       models,
       roleQuotas,
       deviceDefault: { scope: 'devices', label: 'Every device (default)', quota: this.usage.settings.deviceDefault ?? {} },
+      plan: this.planView({ currentDevice }),
       rates,
       ...extra
     })
@@ -1651,6 +1758,7 @@ export class WebServer {
       if (path === '/admin') return html(res, 200, this.adminHtml(user))
       if (path === '/admin/devices') return html(res, 200, this.devicesHtml(user, currentDevice))
       const days = [7, 30, 90].includes(Number(url.searchParams.get('days'))) ? Number(url.searchParams.get('days')) : 30
+      if (path === '/admin/usage') await this.plan.fresh()
       if (path === '/admin/usage') return html(res, 200, this.usageHtml(days, {}, currentDevice))
       if (path === '/admin/activity') return html(res, 200, this.activityHtml(url))
       if (path === '/admin/server') return html(res, 200, await this.serverHtml())
@@ -1807,7 +1915,11 @@ export class WebServer {
     }
     if (path === '/admin/usage/quota') {
       const scope = f.scope ?? ''
-      const q: Quota = { dailyTokens: limitFromForm(f.dailyTokens), dailyCost: limitFromForm(f.dailyCost), monthlyCost: limitFromForm(f.monthlyCost) }
+      const pctOf = (v: string | undefined): number | undefined => {
+        const n = limitFromForm(String(v ?? '').replace('%', ''))
+        return n === undefined ? undefined : Math.min(100, n)
+      }
+      const q: Quota = { dailyTokens: limitFromForm(f.dailyTokens), dailyCost: limitFromForm(f.dailyCost), monthlyCost: limitFromForm(f.monthlyCost), sessionPlanPct: pctOf(f.sessionPlanPct), weeklyPlanPct: pctOf(f.weeklyPlanPct) }
       for (const k of Object.keys(q) as (keyof Quota)[]) if (q[k] === undefined) delete q[k]
       const role = /^role:(admin|member|guest)$/.exec(scope)?.[1] as Role | undefined
       const target = scope.startsWith('user:') ? this.auth.getUser(scope.slice(5)) : undefined
@@ -1819,7 +1931,15 @@ export class WebServer {
         ? devKey
           ? 'uses the default for every device'
           : 'uses the role’s limits'
-        : [q.dailyTokens ? `${q.dailyTokens} tokens a day` : '', q.dailyCost ? `$${q.dailyCost} a day` : '', q.monthlyCost ? `$${q.monthlyCost} a month` : ''].filter(Boolean).join(', ') || 'no limits'
+        : [
+            q.dailyTokens ? `${q.dailyTokens} tokens a day` : '',
+            q.dailyCost ? `$${q.dailyCost} a day` : '',
+            q.monthlyCost ? `$${q.monthlyCost} a month` : '',
+            q.sessionPlanPct ? `${q.sessionPlanPct}% of the plan’s 5-hour limit` : '',
+            q.weeklyPlanPct ? `${q.weeklyPlanPct}% of the plan’s weekly limit` : ''
+          ]
+            .filter(Boolean)
+            .join(', ') || 'no limits'
       let who: string
       let auditTarget: AuditTarget
       if (role) {
