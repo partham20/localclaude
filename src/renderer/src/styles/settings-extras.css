@@ -131,3 +131,21 @@
   margin-right: 6px;
   vertical-align: 1px;
 }
+
+/* Settings → Usage (browser version): your and your devices' share of the Claude plan */
+.plan-share {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 4px 0 12px;
+}
+.plan-share h4 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.plan-window {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}

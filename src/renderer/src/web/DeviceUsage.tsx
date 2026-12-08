@@ -1,7 +1,7 @@
 // Browser version, Settings → Usage: "Where you use Photon", by device. Each browser you've signed in
 // from (and each app key), where it is, when it was last used, what it used, and its own limits.
 import { useEffect, useState } from 'react'
-import type { WebDeviceUsage, WebUsageLimit } from '../../../shared/webUsage'
+import type { WebDeviceUsage, WebPlanShare, WebShare, WebUsageLimit } from '../../../shared/webUsage'
 import { webInvoke } from './client'
 
 type Period = 'today' | 'week' | 'month'
@@ -23,12 +23,69 @@ function ago(t: number | undefined): string {
   return `${Math.round(s / 86_400)} days ago`
 }
 
+const pctText = (n: number): string => (n > 0 && n < 1 ? n.toFixed(1) : String(Math.round(n))) + '%'
+
+function until(t: number): string {
+  const m = Math.max(0, Math.round((t - Date.now()) / 60_000))
+  if (m < 60) return `${m} min`
+  const h = Math.round(m / 60)
+  return h < 48 ? `${h} hour${h === 1 ? '' : 's'}` : `${Math.round(h / 24)} days`
+}
+
+/** "Laptop used 40% of the 62% spent this week (about 25% of the plan)." */
+function shareLine(who: string, s: WebShare | null, utilization: number | null, when: string): string {
+  if (!s || !(s.share > 0)) return `${who}: nothing ${when}`
+  const p = Math.round(s.share * 100)
+  return utilization !== null && s.planPct !== null
+    ? `${who} used ${p}% of the ${pctText(utilization)} spent ${when} (about ${pctText(s.planPct)} of the plan)`
+    : `${who} used ${p}% of what was spent here ${when}`
+}
+
+/** Your and your devices' share of the Claude plan everyone here signs in with. */
+function PlanShare({ plan, names }: { plan: WebPlanShare; names: Map<string, string> }) {
+  return (
+    <div className="plan-share" aria-label="Share of the Claude plan">
+      <h4>Share of the Claude plan</h4>
+      {!plan.available && <div className="muted small">Couldn’t read how much of the plan is used{plan.error ? ` (${plan.error})` : ''}, so only shares of the use here are shown.</div>}
+      {plan.windows.map((w) => {
+        const when = w.key === 'five_hour' ? 'in the current 5 hours' : 'this week'
+        const util = w.utilization === null ? null : Math.max(0, Math.min(100, w.utilization))
+        return (
+          <div key={w.key} className="plan-window" data-plan-window={w.key}>
+            <div className="row">
+              <span className="grow small">{w.label}</span>
+              <span className="small muted">
+                {util === null ? 'unknown' : `${pctText(util)} used`}
+                {w.resetsAt ? ` · resets in ${until(w.resetsAt)}` : ''}
+              </span>
+            </div>
+            {util !== null && (
+              <div className="usage-bar">
+                <span className={util >= 90 ? 'danger' : util >= 70 ? 'warn' : ''} style={{ width: `${util}%` }} />
+              </div>
+            )}
+            <div className="small">{shareLine('You', w.you, w.utilization, when)}.</div>
+            {w.devices
+              .filter((d) => d.share && d.share.share > 0)
+              .map((d) => (
+                <div key={d.id || 'none'} className="muted small">
+                  {shareLine(names.get(d.id) ?? 'A device', d.share, w.utilization, when)}.
+                </div>
+              ))}
+          </div>
+        )
+      })}
+      <div className="muted small">Shares are of what replies here cost at API prices. The plan’s % also counts Claude used outside Photon, so “of the plan” is an upper estimate.</div>
+    </div>
+  )
+}
+
 function LimitBars({ limits }: { limits: WebUsageLimit[] }) {
   return (
     <>
       {limits.map((l) => {
         const pct = Math.min(100, Math.round((l.used / l.limit) * 100))
-        const f = l.unit === 'usd' ? usd : tokens
+        const f = l.unit === 'usd' ? usd : l.unit === 'pct' ? pctText : tokens
         return (
           <div key={l.label} className="device-limit">
             <div className="row">
@@ -71,6 +128,7 @@ export function DeviceUsage() {
       {error && <div className="notice small">Couldn’t read usage by device: {error}</div>}
       {!data && !error && <div className="muted small">Checking your devices…</div>}
       {data && !data.devices.length && <div className="muted small">No devices yet.</div>}
+      {data?.plan && <PlanShare plan={data.plan} names={new Map(data.devices.map((d) => [d.id, d.name]))} />}
       {data && (
         <ul className="device-list">
           {data.devices.map((d) => {
@@ -96,7 +154,7 @@ export function DeviceUsage() {
                     </div>
                   </div>
                 </div>
-                <div className="device-share" title={`${Math.round(u.share * 100)}% of your tokens`}>
+                <div className="device-share" title={`${Math.round(u.share * 100)}% of your use (by estimated cost)`}>
                   <span style={{ width: `${Math.round(Math.min(1, u.share) * 100)}%` }} />
                 </div>
                 {d.limits.length > 0 && <LimitBars limits={d.limits} />}

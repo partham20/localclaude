@@ -268,7 +268,7 @@ export function linkGonePage(): string {
 export function accountPage(o: {
   user: { username: string; name: string; role: RoleName; expiresAt?: number }
   devices: DeviceRow[]
-  usage?: { today: UsageTotalsView; month: UsageTotalsView; bars: QuotaBar[]; devices: DeviceUsageRow[]; admin: boolean }
+  usage?: { today: UsageTotalsView; month: UsageTotalsView; bars: QuotaBar[]; devices: DeviceUsageRow[]; admin: boolean; plan?: PlanShareView }
   activity?: AuditRow[]
   passkeys?: PasskeyRow[]
   backup?: { left: number; madeAt?: number; fresh?: string[] }
@@ -744,8 +744,10 @@ export interface QuotaBar {
   label: string
   used: number
   limit: number
-  unit: 'tokens' | 'usd'
+  unit: 'tokens' | 'usd' | 'pct'
 }
+
+const fmtPct = (n: number): string => (n > 0 && n < 1 ? n.toFixed(1) : String(Math.round(n))) + '%'
 
 export const fmtTokens = (n: number): string => (n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(n >= 1e4 ? 0 : 1) + 'k' : String(Math.round(n)))
 export const fmtUsd = (n: number): string => (n === 0 ? '$0' : n < 0.01 ? '<$0.01' : Number.isInteger(n) ? '$' + n : '$' + n.toFixed(n < 10 ? 2 : n < 1000 ? 1 : 0))
@@ -755,7 +757,7 @@ function bars(list: QuotaBar[]): string {
   return `<div class="bars">${list
     .map((b) => {
       const pct = Math.min(100, Math.round((b.used / b.limit) * 100))
-      const f = b.unit === 'usd' ? fmtUsd : fmtTokens
+      const f = b.unit === 'usd' ? fmtUsd : b.unit === 'pct' ? fmtPct : fmtTokens
       return `<div class="qbar"><div class="qrow"><span>${esc(b.label)}</span><span class="${pct >= 100 ? 'over' : pct >= 80 ? 'near' : 'muted'}">${f(b.used)} of ${f(b.limit)} · ${pct}%</span></div><div class="track"><div class="fill${pct >= 100 ? ' over' : pct >= 80 ? ' near' : ''}" style="width:${pct}%"></div></div></div>`
     })
     .join('')}</div>`
@@ -765,11 +767,90 @@ function cards(t: UsageTotalsView, label: string): string {
   return `<div class="card"><div class="card-label">${esc(label)}</div><div class="card-num">${t.messages}</div><div class="muted small">messages · ${fmtTokens(t.in + t.out)} tokens · ${fmtUsd(t.cost)}</div></div>`
 }
 
+// ---------------------------------------------------------------- share of the Claude plan
+export interface PlanShareCell {
+  cost: number
+  share: number
+  planPct: number | null
+}
+
+export interface PlanShareRow {
+  key: string
+  label: string
+  detail?: string
+  current?: boolean
+  by: { five_hour?: PlanShareCell; seven_day?: PlanShareCell }
+}
+
+export interface PlanShareView {
+  /** false: the account's % used couldn't be read */
+  available: boolean
+  error?: string
+  fetchedAt?: number
+  subscription?: string | null
+  windows: { key: 'five_hour' | 'seven_day'; label: string; utilization: number | null; resetsAt: number | null; total: number }[]
+  /** admins: everyone who used the plan in either window */
+  people?: PlanShareRow[]
+  devices: PlanShareRow[]
+  /** the account page: your own share */
+  you?: PlanShareRow['by']
+}
+
+function untilText(t: number, now: number): string {
+  const m = Math.max(0, Math.round((t - now) / 60_000))
+  if (m < 60) return `${m} min`
+  const h = Math.round(m / 60)
+  return h < 48 ? `${h} hour${h === 1 ? '' : 's'}` : `${Math.round(h / 24)} days`
+}
+
+/** "40% of use · ≈25% of the plan" for one window. */
+function shareCell(c: PlanShareCell | undefined): string {
+  if (!c || !(c.share > 0)) return '<span class="muted">—</span>'
+  const s = Math.round(c.share * 100)
+  return `<b>${s}%</b> of use${c.planPct !== null ? `<br><small class="muted">≈${esc(fmtPct(c.planPct))} of the plan</small>` : ''}<div class="share" title="${s}% of what replies here cost in this window"><span style="width:${Math.min(100, s)}%"></span></div>`
+}
+
+/** One sentence: "This device used 40% of the 62% spent this week." */
+function shareSentence(who: string, c: PlanShareCell | undefined, w: PlanShareView['windows'][number]): string {
+  const when = w.key === 'five_hour' ? 'in the current 5 hours' : 'this week'
+  if (!c || !(c.share > 0)) return `${who} haven’t used the plan ${when}.`
+  return w.utilization !== null
+    ? `${who} used <b>${Math.round(c.share * 100)}%</b> of the ${esc(fmtPct(w.utilization))} spent ${when} (about ${esc(fmtPct(c.planPct ?? 0))} of the plan).`
+    : `${who} used <b>${Math.round(c.share * 100)}%</b> of what was spent here ${when}.`
+}
+
+/** "Share of the Claude plan": the account's 5-hour and weekly % used, and each person's and device's part of it. */
+export function planShare(v: PlanShareView, o: { now: number; heading?: string; mine?: boolean }): string {
+  const now = o.now
+  const card = (w: PlanShareView['windows'][number]): string =>
+    `<div class="card"><div class="card-label">${esc(w.label)}</div><div class="card-num">${w.utilization === null ? '—' : esc(fmtPct(w.utilization))}</div><div class="muted small">${w.utilization === null ? 'of the plan used: unknown' : 'of the plan used'}${w.resetsAt ? ` · resets in ${esc(untilText(w.resetsAt, now))}` : ''}<br>${fmtUsd(w.total)} here at API prices</div></div>`
+  const table = (rows: PlanShareRow[], first: string): string =>
+    rows.length
+      ? `<table class="plan-share"><tr><th>${first}</th>${v.windows.map((w) => `<th>${esc(w.label)}</th>`).join('')}</tr>${rows
+          .map(
+            (r) =>
+              `<tr data-plan-share="${esc(r.key || 'none')}"><td><b>${esc(r.label)}</b>${r.current ? ' <span class="muted small">(this one)</span>' : ''}${r.detail ? `<br><small class="muted">${esc(r.detail)}</small>` : ''}</td>${v.windows.map((w) => `<td>${shareCell(r.by[w.key])}</td>`).join('')}</tr>`
+          )
+          .join('')}</table>`
+      : '<p class="muted">Nothing used the plan in these windows.</p>'
+  const why = v.available
+    ? ''
+    : `<p class="warn small" role="status">Couldn’t read how much of the plan is used${v.error ? ` (${esc(v.error)})` : ''}, so only shares of the use here are shown. Claude reports it through a request it marks experimental.</p>`
+  return `<h2 id="plan">${esc(o.heading ?? 'Share of the Claude plan')}</h2>
+<p class="small muted" style="margin-top:0">Everyone here uses one Claude subscription. Claude only says how much of its limits the whole account has used; each share below is that part of what replies here cost at API prices, which follows the limits far better than token counts.</p>
+${why}<div class="cards">${v.windows.map(card).join('')}</div>
+${o.mine && v.you ? `<p>${v.windows.map((w) => shareSentence('You', v.you![w.key], w)).join('<br>')}</p>` : ''}
+${v.people ? `<h3>By person</h3>${table(v.people, 'Person')}` : ''}
+<h3>By device</h3>${table(v.devices, 'Device')}
+<p class="muted small">The account’s % also counts Claude used outside Photon (claude.ai, Claude Code on your own computers), so “of the plan” figures are an upper estimate. Other engines (DeepSeek, OpenCode, Gemini, Codex) don’t use the plan and aren’t counted.</p>`
+}
+
 /** "Your usage" on the account page. */
-export function myUsage(o: { today: UsageTotalsView; month: UsageTotalsView; bars: QuotaBar[]; devices?: DeviceUsageRow[]; admin?: boolean }, now = Date.now()): string {
+export function myUsage(o: { today: UsageTotalsView; month: UsageTotalsView; bars: QuotaBar[]; devices?: DeviceUsageRow[]; admin?: boolean; plan?: PlanShareView }, now = Date.now()): string {
   return `<h2>Your usage</h2>
 <div class="cards">${cards(o.today, 'Today')}${cards(o.month, 'This month')}</div>
 ${o.bars.length ? bars(o.bars) : '<p class="muted small">No limits are set for your account.</p>'}
+${o.plan ? planShare(o.plan, { now, heading: 'Your share of the Claude plan', mine: true }) : ''}
 ${
   o.devices
     ? `<h3 id="by-device">By device</h3>
@@ -808,7 +889,7 @@ export interface UsageRow {
 export interface QuotaForm {
   scope: string
   label: string
-  quota: { dailyTokens?: number; dailyCost?: number; monthlyCost?: number }
+  quota: { dailyTokens?: number; dailyCost?: number; monthlyCost?: number; sessionPlanPct?: number; weeklyPlanPct?: number }
   inherited?: boolean
 }
 
@@ -819,6 +900,8 @@ function quotaForm(f: QuotaForm): string {
 <div><label>Tokens a day</label><input type="text" inputmode="numeric" name="dailyTokens" class="plain" placeholder="No limit" value="${v(f.quota.dailyTokens)}" aria-label="Tokens a day for ${esc(f.label)}"></div>
 <div><label>$ a day</label><input type="text" inputmode="decimal" name="dailyCost" class="plain" placeholder="No limit" value="${v(f.quota.dailyCost)}" aria-label="Dollars a day for ${esc(f.label)}"></div>
 <div><label>$ a month</label><input type="text" inputmode="decimal" name="monthlyCost" class="plain" placeholder="No limit" value="${v(f.quota.monthlyCost)}" aria-label="Dollars a month for ${esc(f.label)}"></div>
+<div><label>% of plan, 5 hours</label><input type="text" inputmode="decimal" name="sessionPlanPct" class="plain" placeholder="No limit" value="${v(f.quota.sessionPlanPct)}" aria-label="Percent of the plan's 5-hour limit for ${esc(f.label)}"></div>
+<div><label>% of plan, week</label><input type="text" inputmode="decimal" name="weeklyPlanPct" class="plain" placeholder="No limit" value="${v(f.quota.weeklyPlanPct)}" aria-label="Percent of the plan's weekly limit for ${esc(f.label)}"></div>
 <div class="row" style="align-items:flex-end"><button type="submit" class="secondary btn-sm">Save</button>${(f.scope.startsWith('user:') || f.scope.startsWith('device:')) && !f.inherited ? `<button type="submit" name="inherit" value="1" class="secondary btn-sm">${f.scope.startsWith('device:') ? 'Use default' : 'Use role’s'}</button>` : ''}</div>
 </div></form>`
 }
@@ -855,7 +938,7 @@ export function deviceUsageList(rows: DeviceUsageRow[], o: { period: string; now
       const t = r.totals
       return `<li data-device-usage="${esc(r.key || 'none')}"><div class="dhead"><div><div class="dname">${esc(r.name)}${r.current ? ' <span class="muted small">(this one)</span>' : ''}</div>${where ? `<div class="muted small">${where}</div>` : ''}<div class="muted small">${seen}</div></div>
 <div class="dnums"><b>${fmtTokens(t.in + t.out)}</b> tokens<br><span class="muted small">${t.messages} message${t.messages === 1 ? '' : 's'} · ${fmtUsd(t.cost)} ${esc(o.period)}</span>${r.today.messages || r.today.in + r.today.out ? `<br><span class="muted small">today ${fmtTokens(r.today.in + r.today.out)} · ${fmtUsd(r.today.cost)}</span>` : ''}</div></div>
-<div class="share" title="${Math.round(r.share * 100)}% of all tokens ${esc(o.period)}"><span style="width:${Math.round(Math.min(1, r.share) * 100)}%"></span></div>
+<div class="share" title="${Math.round(r.share * 100)}% of the estimated cost ${esc(o.period)}"><span style="width:${Math.round(Math.min(1, r.share) * 100)}%"></span></div>
 ${r.bars.length ? bars(r.bars) : ''}
 ${r.quota ? `<details${r.quota.inherited ? '' : ' open'}><summary>${r.quota.inherited ? (r.bars.length ? 'Limits for this device (uses the default for every device)' : 'Set limits for this device') : r.bars.length ? 'Limits for this device (own)' : 'No limits on this device (its own setting)'}</summary>${quotaForm(r.quota)}</details>` : ''}
 </li>`
@@ -873,6 +956,7 @@ export function adminUsagePage(o: {
   models: UsageRow[]
   roleQuotas: QuotaForm[]
   deviceDefault: QuotaForm
+  plan?: PlanShareView
   now?: number
   rates: { engine: string; label: string; in: number; out: number }[]
   notice?: string
@@ -898,7 +982,8 @@ ${notice(o.notice)}${err(o.error)}
 ${dayChart(o.chart)}
 <p class="muted small">Costs are estimates: Claude Code reports what a reply would cost at API prices (on a subscription you don't pay that per reply), and DeepSeek and OpenCode use the rates below. Days are in UTC.</p>
 
-<nav class="pills" aria-label="On this page" style="margin:14px 0 0"><a href="#by-person">By person</a><a href="#by-device">By device</a><a href="#models">Models</a><a href="#limits">Limits</a></nav>
+<nav class="pills" aria-label="On this page" style="margin:14px 0 0">${o.plan ? '<a href="#plan">Share of plan</a>' : ''}<a href="#by-person">By person</a><a href="#by-device">By device</a><a href="#models">Models</a><a href="#limits">Limits</a></nav>
+${o.plan ? planShare(o.plan, { now: o.now ?? Date.now() }) : ''}
 
 <h2 id="by-person">By person</h2>
 ${table(o.people, 'Person')}
@@ -911,7 +996,7 @@ ${deviceUsageList(o.devices, { period: `in ${o.days} days`, now: o.now ?? Date.n
 ${table(o.models, 'Model')}
 
 <h2 id="limits">Limits</h2>
-<p>A message is refused once someone reaches a limit, and they get a warning at 80%. Leave a box empty for no limit. Limits for a person replace their role's.</p>
+<p>A message is refused once someone reaches a limit, and they get a warning at 80%. Leave a box empty for no limit. Limits for a person replace their role's. A “% of plan” limit is their share of the plan’s 5-hour or weekly limit, worked out as under Share of the Claude plan; it isn’t checked while the plan’s % can’t be read.</p>
 ${o.roleQuotas.map((f) => `<h3>${esc(f.label)}</h3>${quotaForm(f)}`).join('')}
 <h3 id="device-default">${esc(o.deviceDefault.label)}</h3>
 <p class="small muted" style="margin:0">Applies to each device on its own, on top of its owner's limits. A device's own limits (under By device) replace this.</p>

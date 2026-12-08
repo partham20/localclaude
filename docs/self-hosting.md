@@ -294,13 +294,26 @@ and out, and an estimated cost, per person, per device and per engine and model,
 **Download CSV** gives one row per message and reply for a spreadsheet. Everyone sees their own
 usage on their account page.
 
-- **Limits:** tokens a day, dollars a day and dollars a month. Set defaults for each role, and give
+- **Limits:** tokens a day, dollars a day, dollars a month, and a share of the plan (below). Set defaults for each role, and give
   someone their own limits (which replace the role's). At 80% of a limit the person gets a notice; at
   100% their messages are refused with the reason (their text stays in the box) until the next day or
   month (UTC).
 - **Costs are estimates.** Claude Code reports what a reply would cost at API prices, even on a
   subscription. DeepSeek and OpenCode don't report a cost, so set their rates (dollars per million
   tokens) on the Usage page.
+- **Each reply's own tokens and cost.** Claude Code reports running totals for a chat, so Photon keeps
+  the change since the chat's last reply: fresh input, output, cache writes and cache reads (the CSV
+  has a column for each), subagents included.
+- **Share of the Claude plan.** Everyone on the server uses one subscription, and Claude only says how
+  much of its 5-hour and weekly limits the whole account has used (what `/usage` shows in Claude Code).
+  Photon splits that by what each person's and device's replies cost at API prices in the window: for
+  example "Laptop used 40% of the 62% spent this week". It's on Accounts → Usage (**Share of plan**),
+  the account page and Settings → Usage. The account's % comes from a request Claude Code marks
+  experimental: when it can't be read, shares are still shown without it. It also counts Claude used
+  outside Photon, so "of the plan" figures are an upper estimate.
+- **Limits as a share of the plan:** "% of plan, 5 hours" and "% of plan, week" stop someone (or a
+  device) once their estimated part of the plan's limit reaches it. They aren't checked while the
+  plan's % can't be read.
 - Usage is kept in `./data/web/usage.jsonl` for 400 days.
 
 ### Passkeys
