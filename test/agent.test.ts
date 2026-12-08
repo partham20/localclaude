@@ -4231,7 +4231,9 @@ async function photonClient(): Promise<void> {
   assert.ok(html.includes('<b>bold</b>') && html.includes('<code>&lt;i&gt;</code>'))
   assert.ok(!html.includes('javascript:alert(1)"') && !/href="javascript/.test(html), 'no script links')
   assert.ok(html.includes('<a href="https://e.com">y</a>'))
-  assert.ok(html.includes('if (a &lt; b) {}') && html.includes('<ul><li>one</li><li>two</li></ul>'))
+  // code blocks are highlighted (in spans) and still escaped
+  assert.ok(html.replace(/<\/?span[^>]*>/g, '').includes('if (a &lt; b) {}') && html.includes('<span class="tok-k">if</span>') && !html.includes('a < b'))
+  assert.ok(html.includes('<ul><li>one</li><li>two</li></ul>'))
   console.log('✓ Photon client (VS Code, command line): addresses and keys checked, bearer calls with undefined kept, events streamed, app keys separate from sync keys; tool lines and safe Markdown')
 }
 
