@@ -24,7 +24,7 @@ import { OFFLINE_HTML, OFFLINE_JS, serviceWorker } from './pwa'
 import { LIMITS, RateLimiter } from './ratelimit'
 import { PASSKEY_ALGS, rpIdFor, verifyAssertion, verifyRegistration } from './webauthn'
 import { MIN_COMPRESS, StaticCache, compress, compressible, pickEncoding } from './compress'
-import { adminFeaturesPage, type FeatureFormView, sharePage, sharedChatPage, type LinkRow, type ShareRow, accountPage, adminActivityPage, type AuditRow, adminDevicesPage, adminPage, adminUsagePage, type QuotaForm, type UsageRow, type DeviceUsageRow, type PlanShareView, type PlanShareRow, invitePage, pendingPage, type DeviceRow, linkGonePage, loginPage, removeUserPage, setupPage, setupTotpPage, type AdminInviteRow, adminServerPage, type HealthInfo } from './pages'
+import { newTotpPage, adminFeaturesPage, type FeatureFormView, sharePage, sharedChatPage, type LinkRow, type ShareRow, accountPage, adminActivityPage, type AuditRow, adminDevicesPage, adminPage, adminUsagePage, type QuotaForm, type UsageRow, type DeviceUsageRow, type PlanShareView, type PlanShareRow, invitePage, pendingPage, type DeviceRow, linkGonePage, loginPage, removeUserPage, setupPage, setupTotpPage, type AdminInviteRow, adminServerPage, type HealthInfo } from './pages'
 import { ServerBackups, UpdateCheck, RELEASES_URL, folderSize, metricsText, type Metric } from './ops'
 import { chatIdOf, checkCall, filterResult, GUEST_QUIET, guestArgs, isAdminOnly, isUnattendedMode, maySee, ROLES, type Role, type Scope } from './roles'
 import { Workspaces, type ChatAccess, type ShareLevel } from './workspaces'
@@ -227,6 +227,8 @@ export class WebServer {
   private picks = new Map<string, { resolve: (paths: string[] | null) => void; clientId?: string }>()
   private downloads = new Map<string, { path: string; name: string; expires: number }>()
   private pendingSetup = new Map<string, PendingSignup>()
+  /** "Set up authenticator again": the new secret, per session, after the password or a passkey checked out */
+  private totpResets = new Map<string, { secret: string; expires: number; via: 'password' | 'passkey'; tries: number }>()
   private setupCode: string
   private uploadsDir: string
   readonly downloadsDir: string
@@ -1009,6 +1011,7 @@ export class WebServer {
       for (const [t, d] of this.downloads) if (d.expires < now) this.downloads.delete(t)
       for (const [t, s] of this.pendingSetup) if (s.expires < now) this.pendingSetup.delete(t)
       for (const [t, c] of this.pkChallenges) if (c.expires < now) this.pkChallenges.delete(t)
+      for (const [t, r] of this.totpResets) if (r.expires < now) this.totpResets.delete(t)
     }, 25_000).unref()
     // once an hour: the daily server backup and the daily check for a newer release
     const hourly = (): void => {
@@ -1221,6 +1224,10 @@ export class WebServer {
       }
       return redirect(res, '/account')
     }
+    if (path.startsWith('/account/totp')) {
+      const done = await this.totpResetRoute(req, res, path, method, user, deviceId, signed.hash)
+      if (done !== false) return
+    }
     if (path === '/account/backup-codes' && method === 'POST') {
       if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
       const f = await readForm(req)
@@ -1393,7 +1400,7 @@ export class WebServer {
       admin: user.role === 'admin',
       plan: this.planView({ userId: user.id, currentDevice })
     }
-    return accountPage({ user, devices: this.deviceRows(user.id, currentDevice), usage, activity: this.auditRows(this.auditLog.forUser(user.id)), passkeys: this.auth.listPasskeys(user.id), backup: { ...this.auth.backupCodesLeft(user.id), fresh: freshBackupCodes }, sync: this.o.sync && user.role !== 'guest' ? { keys: this.syncKeys.list(user.id), fresh: freshSyncKey, address: this.o.publicUrl || this.lastOrigin } : undefined, apps: user.role !== 'guest' ? { keys: this.appKeys.list(user.id), fresh: freshAppKey, address: this.o.publicUrl || this.lastOrigin } : undefined, notice, error })
+    return accountPage({ user, devices: this.deviceRows(user.id, currentDevice), usage, activity: this.auditRows(this.auditLog.forUser(user.id)), passkeys: this.auth.listPasskeys(user.id), authenticator: { passkey: this.auth.listPasskeys(user.id).length > 0 }, backup: { ...this.auth.backupCodesLeft(user.id), fresh: freshBackupCodes }, sync: this.o.sync && user.role !== 'guest' ? { keys: this.syncKeys.list(user.id), fresh: freshSyncKey, address: this.o.publicUrl || this.lastOrigin } : undefined, apps: user.role !== 'guest' ? { keys: this.appKeys.list(user.id), fresh: freshAppKey, address: this.o.publicUrl || this.lastOrigin } : undefined, notice, error })
   }
 
   private auditRows(entries: AuditEntry[]): AuditRow[] {
@@ -2334,6 +2341,117 @@ export class WebServer {
     this.record('passkey.added', { req, user, deviceId, detail: added.name })
     log('info', `web: ${user.username} added a passkey (${added.name})`)
     return json(res, 200, { ok: true })
+  }
+
+  // ---------------------------------------------------------------- set up the authenticator again
+  /**
+   * A signed-in person whose authenticator phone is lost (or replaced) sets up a new one without a code
+   * from the old one. In its place: the password (or one of their passkeys) right now, so an unattended
+   * open browser isn't enough; then a code from the new app before anything changes. Afterwards the old
+   * app's codes stop working, the backup codes are made again, it's in the activity log, and their other
+   * browsers and phones are told. Returns false for paths it doesn't handle.
+   */
+  private async totpResetRoute(req: IncomingMessage, res: ServerResponse, path: string, method: string, user: WebUser, deviceId: string, session: string): Promise<void | false> {
+    const TTL = 10 * 60_000
+    const ip = this.ip(req)
+    const begin = (via: 'password' | 'passkey'): void => {
+      this.totpResets.set(session, { secret: newTotpSecret(), expires: Date.now() + TTL, via, tries: 0 })
+    }
+    const qrPage = (status: number, error?: string): void => {
+      const r = this.totpResets.get(session)!
+      res.setHeader('Cache-Control', 'no-store')
+      return html(res, status, newTotpPage(qrSvg(r.secret, req.headers.host ?? 'Photon', user.username), r.secret, Math.max(1, Math.ceil((r.expires - Date.now()) / 60_000)), error))
+    }
+    const live = (): boolean => {
+      const r = this.totpResets.get(session)
+      if (r && r.expires >= Date.now()) return true
+      this.totpResets.delete(session)
+      return false
+    }
+
+    // step 1, with the password
+    if (path === '/account/totp/start' && method === 'POST') {
+      if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
+      const f = await readForm(req)
+      const wait = this.auth.lockedFor(ip)
+      if (wait) return html(res, 429, this.accountHtml(user, deviceId, undefined, `Too many tries. Wait ${Math.ceil(wait / 60)} minutes.`))
+      if (!this.auth.checkPasswordOf(user.id, f.password ?? '')) {
+        this.auth.recordFailure(ip)
+        this.record('password.wrong', { req, user, deviceId, detail: 'setting up the authenticator again' })
+        return html(res, 400, this.accountHtml(user, deviceId, undefined, 'That password is wrong.'))
+      }
+      begin('password')
+      return qrPage(200)
+    }
+    // step 1, with a passkey (from the account page's script)
+    if (path === '/account/totp/passkey/options' && method === 'POST') {
+      if (!this.scriptPost(req)) return send(res, 403, 'text/plain', 'Forbidden')
+      const allow = this.auth.listPasskeys(user.id).map((k) => k.id)
+      if (!allow.length) return json(res, 400, { error: 'You have no passkeys. Use your password.' })
+      const { challenge, rpId } = this.newChallenge(req, 'totp:' + session, user.id)
+      return json(res, 200, { challenge, rpId, timeout: 300_000, allow })
+    }
+    if (path === '/account/totp/passkey' && method === 'POST') {
+      if (!this.scriptPost(req)) return send(res, 403, 'text/plain', 'Forbidden')
+      const wait = this.auth.lockedFor(ip)
+      if (wait) return json(res, 429, { error: `Too many tries. Wait ${Math.ceil(wait / 60)} minutes.` })
+      const body = await this.readJson(req)
+      const c = this.pkChallenges.get('totp:' + session)
+      this.pkChallenges.delete('totp:' + session)
+      if (!c || c.expires < Date.now() || c.userId !== user.id) return json(res, 400, { error: 'This request has expired. Try again.' })
+      const str = (k: string): string => (typeof body[k] === 'string' ? (body[k] as string).slice(0, 16_384) : '')
+      const key = this.auth.findPasskey(str('id'))
+      if (!key || key.userId !== user.id) {
+        this.auth.recordFailure(ip)
+        return json(res, 401, { error: 'That passkey isn’t one of yours on this Photon.' })
+      }
+      let count: number
+      try {
+        count = verifyAssertion({ clientDataJSON: str('clientDataJSON'), authenticatorData: str('authenticatorData'), signature: str('signature'), challenge: c.challenge, origin: c.origin, rpId: c.rpId, key })
+      } catch (e) {
+        this.auth.recordFailure(ip)
+        return json(res, 401, { error: (e as Error).message })
+      }
+      this.auth.notePasskeyUse(key.id, count)
+      begin('passkey')
+      return json(res, 200, { redirect: '/account/totp' })
+    }
+    // step 2: the QR code, then a code from the new app
+    if (path === '/account/totp' && method === 'GET') {
+      if (!live()) return redirect(res, '/account')
+      return qrPage(200)
+    }
+    if (path === '/account/totp' && method === 'POST') {
+      if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
+      const f = await readForm(req)
+      if (!live()) return html(res, 400, this.accountHtml(user, deviceId, undefined, 'That took too long. Start setting up the authenticator again.'))
+      const r = this.totpResets.get(session)!
+      const step = verifyTotp(r.secret, f.code ?? '')
+      if (step === null) {
+        // a few typos are fine; after that, start again (and confirm it's you again)
+        if (++r.tries >= 5) {
+          this.totpResets.delete(session)
+          return html(res, 400, this.accountHtml(user, deviceId, undefined, 'Too many wrong codes. Start setting up the authenticator again.'))
+        }
+        return qrPage(400, 'That code is wrong. Check the time on your phone and try the newest code.')
+      }
+      this.totpResets.delete(session)
+      this.auth.replaceTotp(user.id, r.secret, step)
+      const codes = this.auth.newBackupCodes(user.id)
+      const d = this.auth.getDevice(deviceId)
+      const where = d ? this.auth.deviceName(d) : 'a browser'
+      this.record('totp.changed', { req, user, deviceId, detail: `confirmed with ${r.via === 'passkey' ? 'a passkey' : 'the password'}; new backup codes made` })
+      log('info', `web: ${user.username} set up a new authenticator (confirmed with ${r.via})`)
+      // their other open pages and phones hear about it
+      const notice = `data: ${encodeWire({ ch: 'web:notice', payload: { text: `Your authenticator app was changed from ${where}. If this wasn’t you, change your password and sign out everywhere.`, link: { href: '/account', label: 'Account' } } })}\n\n`
+      for (const c of this.clients.values()) if (c.userId === user.id && c.session !== session) c.res.write(notice)
+      void this.push
+        .notify([user.id], { title: 'Photon: authenticator changed', body: `Your authenticator app was changed from ${where}. Not you? Change your password.`, url: '/account', tag: 'security-totp' })
+        .catch((err) => log('warn', 'push:', String(err)))
+      res.setHeader('Cache-Control', 'no-store')
+      return html(res, 200, this.accountHtml(user, deviceId, 'Your new authenticator is set up. The old one no longer works.', undefined, codes))
+    }
+    return false
   }
 
   /**

@@ -272,6 +272,8 @@ export function accountPage(o: {
   activity?: AuditRow[]
   passkeys?: PasskeyRow[]
   backup?: { left: number; madeAt?: number; fresh?: string[] }
+  /** "Set up your authenticator again": offered to everyone; with a passkey too when they have one */
+  authenticator?: { passkey: boolean }
   sync?: SyncSection
   apps?: SyncSection
   notice?: string
@@ -290,6 +292,7 @@ ${u.role === 'admin' ? '<p><a href="/admin">Accounts and invite links</a></p>' :
 <p>Browsers you've signed in from. Name them so you can tell them apart, and sign out any you don't use.</p>
 ${myDevices(o.devices, now)}
 ${o.passkeys ? myPasskeys(o.passkeys, now) : ''}
+${o.authenticator ? myAuthenticator(o.authenticator) : ''}
 ${o.backup ? myBackupCodes(o.backup, now) : ''}
 ${o.sync ? mySyncKeys(o.sync, now) : ''}
 ${o.apps ? myAppKeys(o.apps, now) : ''}
@@ -323,6 +326,37 @@ ${err(o.error)}
 </div>
 <p style="margin-top:20px"><a href="/">Back to Photon</a></p>`,
     true
+  )
+}
+
+// ---------------------------------------------------------------- the authenticator app
+function myAuthenticator(a: { passkey: boolean }): string {
+  return `<h2>Authenticator app</h2>
+<p>Lost your phone, or moved to a new one? Set up your authenticator again here without a code from the old one. Confirm it's you with your password${a.passkey ? ' or a passkey' : ''}, then scan a new QR code. The old app stops working, you get new backup codes, and your other browsers are told.</p>
+<form method="post" action="/account/totp/start" class="narrow" id="totp-reset" autocomplete="off">
+<label for="ta-pw">Password</label>
+<input id="ta-pw" name="password" type="password" autocomplete="current-password" required>
+<button type="submit" class="secondary">Set up authenticator again</button>
+</form>
+${a.passkey ? '<div id="totp-pk-box" class="narrow" hidden><div class="or">or</div><button type="button" class="secondary" id="totp-pk">Confirm with a passkey</button><div class="err" id="totp-pk-err" role="alert"></div></div>' : ''}`
+}
+
+/** The new authenticator's QR code, while signed in (the old one is lost or replaced). */
+export function newTotpPage(qrSvg: string, secret: string, minutesLeft: number, error?: string): string {
+  return page(
+    'New authenticator',
+    `<h1>Add your new authenticator</h1>
+<p>Scan this with the authenticator app on your new phone, then type the code it shows. Until you do, your old authenticator keeps working.</p>
+<div class="qr">${qrSvg}</div>
+<p>Can't scan? Enter this key:</p>
+<div class="secret">${esc(secret.replace(/(.{4})/g, '$1 ').trim())}</div>
+<form method="post" action="/account/totp" autocomplete="off">
+<label for="code">Code from the new app</label>
+<input id="code" class="code" name="code" type="text" inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7" autocomplete="one-time-code" required autofocus>
+${err(error)}
+<button type="submit">Use this authenticator</button>
+</form>
+<p class="muted small" style="margin-top:14px">This page works for ${minutesLeft} more minute${minutesLeft === 1 ? '' : 's'}. <a href="/account">Cancel</a></p>`
   )
 }
 

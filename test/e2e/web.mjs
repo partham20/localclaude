@@ -800,6 +800,106 @@ try {
     await pat.c.close()
   })
 
+  await step('lost phone: the authenticator is set up again from the account page with the password, no old code; the old app stops working, backup codes are new, other browsers are told', async () => {
+    const lo = await signUp(await invite('member'), 'lo')
+    // backup codes from before
+    await lo.p.goto(BASE + '/account')
+    await lo.p.fill('#bc-pw', PASSWORD + ' lo')
+    await lo.p.fill('#bc-code', totp(lo.secret, 1))
+    await lo.p.click('form[action="/account/backup-codes"] button')
+    await lo.p.waitForSelector('#backup-codes ol.codes li')
+    const oldCodes = await lo.p.$$eval('#backup-codes ol.codes code', (els) => els.map((e) => e.textContent))
+    // a second browser of theirs (signed in with a backup code: the phone is gone), with the app open, hears about it
+    const other = await browser.newContext()
+    const op = await other.newPage()
+    await op.goto(BASE + '/login')
+    await op.fill('#user', 'lo')
+    await op.fill('#pw', PASSWORD + ' lo')
+    await op.fill('#code', oldCodes[0])
+    await op.click('button[type=submit]')
+    await op.waitForSelector('.side-new', { timeout: 20000 })
+    // the password is needed: a wrong one is refused and logged
+    await lo.p.fill('#ta-pw', 'not my password at all')
+    await lo.p.click('#totp-reset button')
+    await lo.p.waitForSelector('.err:has-text("That password is wrong")')
+    await lo.p.fill('#ta-pw', PASSWORD + ' lo')
+    await lo.p.click('#totp-reset button')
+    await lo.p.waitForSelector('.qr svg')
+    const fresh = (await lo.p.textContent('.secret')).replace(/\s/g, '')
+    if (fresh === lo.secret) throw new Error('the same secret again')
+    // a code from the old app doesn't finish it
+    await lo.p.fill('#code', totp(lo.secret))
+    await lo.p.click('button[type=submit]')
+    await lo.p.waitForSelector('.err:has-text("That code is wrong")')
+    await lo.p.fill('#code', totp(fresh))
+    await lo.p.click('button[type=submit]')
+    await lo.p.waitForSelector('.ok:has-text("Your new authenticator is set up")')
+    await lo.p.waitForSelector('#backup-codes ol.codes li')
+    const newCodes = await lo.p.$$eval('#backup-codes ol.codes code', (els) => els.map((e) => e.textContent))
+    if (newCodes.length !== 10 || newCodes.some((c) => oldCodes.includes(c))) throw new Error('backup codes were not made again')
+    // this browser stays signed in; the page can't be opened again
+    const again = await lo.p.evaluate(async () => (await fetch('/account/totp', { redirect: 'manual' })).status)
+    if (again !== 302 && again !== 303 && again !== 0) throw new Error('the QR page is still there: ' + again)
+    await op.waitForSelector('text=/authenticator app was changed/i', { timeout: 10000 })
+    await lo.p.goto(BASE + '/account')
+    await lo.p.waitForSelector('table.activity td:has-text("Set up a new authenticator app")')
+    await lo.p.waitForSelector('table.activity td:has-text("setting up the authenticator again")')
+    // signing in: the old app's code and the old backup codes fail, the new app's code works
+    const signIn = async (code) => {
+      const c = await browser.newContext()
+      const p = await c.newPage()
+      await p.goto(BASE + '/login')
+      await p.fill('#user', 'lo')
+      await p.fill('#pw', PASSWORD + ' lo')
+      await p.fill('#code', code)
+      await p.click('button[type=submit]')
+      return { c, p }
+    }
+    for (const code of [totp(lo.secret, 1), oldCodes[1]]) {
+      const x = await signIn(code)
+      await x.p.waitForSelector('text=The username, password or code is wrong.')
+      await x.c.close()
+    }
+    const ok = await signIn(totp(fresh, 1))
+    await ok.p.waitForSelector('.side-new', { timeout: 20000 })
+    await ok.c.close()
+    await other.close()
+    await lo.c.close()
+    // the admin sees it in the activity log
+    await page.goto(BASE + '/admin/activity?days=1')
+    await page.waitForSelector('td:has-text("Set up a new authenticator app")')
+  })
+
+  await step('the authenticator can be set up again with a passkey instead of the password; the passkey route needs a fresh challenge', async () => {
+    const LOCAL = `http://localhost:${PORT}`
+    const link = (await invite('member')).replace(BASE, LOCAL)
+    const pk = await signUp(link, 'pk')
+    const p = pk.p
+    const cdp = await pk.c.newCDPSession(p)
+    await cdp.send('WebAuthn.enable')
+    await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } })
+    await p.goto(LOCAL + '/account')
+    // no passkey yet: only the password way
+    if (await p.$('#totp-pk')) throw new Error('passkey button without a passkey')
+    await p.fill('#pk-name', 'Phone key')
+    await p.fill('#pk-code', totp(pk.secret, 1))
+    await p.click('#pk-add button')
+    await p.waitForSelector('.ok:has-text("Passkey added")')
+    await p.click('#totp-pk')
+    await p.waitForURL(/\/account\/totp$/)
+    await p.waitForSelector('.qr svg')
+    const fresh = (await p.textContent('.secret')).replace(/\s/g, '')
+    await p.fill('#code', totp(fresh))
+    await p.click('button[type=submit]')
+    await p.waitForSelector('.ok:has-text("Your new authenticator is set up")')
+    await p.goto(LOCAL + '/account')
+    await p.waitForSelector('table.activity td:has-text("confirmed with a passkey")')
+    // the passkey route can't be used without a fresh challenge, or by a script from elsewhere
+    const r = await p.evaluate(async () => (await fetch('/account/totp/passkey', { method: 'POST', headers: { 'content-type': 'application/json', 'x-localclaude': '1' }, body: '{}' })).status)
+    if (r !== 400) throw new Error('passkey confirm with no challenge: ' + r)
+    await pk.c.close()
+  })
+
   await step('as a phone app: icons and the service worker load before sign-in, the app works offline-aware, a notification link opens its chat', async () => {
     for (const f of ['/icon-192.png', '/icon-maskable-512.png', '/apple-touch-icon.png', '/badge-96.png']) {
       const r = await fetch(BASE + f)

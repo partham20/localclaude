@@ -457,6 +457,35 @@ export class WebAuth {
     return true
   }
 
+  /** The password alone (to set the authenticator up again when the old one is lost). */
+  checkPasswordOf(userId: string, password: string): boolean {
+    const u = this.getUser(userId)
+    // same work whether or not the account exists
+    const ok = checkPassword(password, u?.password ?? DUMMY_HASH)
+    return ok && !!u
+  }
+
+  /**
+   * A new authenticator in place of the old one (lost or replaced phone). The caller has checked the
+   * password or a passkey and a code from the new app; the old app's codes stop working at once.
+   */
+  replaceTotp(userId: string, secret: string, step: number): void {
+    const u = this.getUser(userId)
+    if (!u) throw new Error('That account no longer exists.')
+    u.totp = this.seal(secret)
+    u.totpLastStep = step
+    this.write()
+  }
+
+  /** A passkey just proved who someone is while signed in: note its use. */
+  notePasskeyUse(id: string, signCount: number, now = Date.now()): void {
+    const k = this.findPasskey(id)
+    if (!k) return
+    k.signCount = signCount
+    k.lastUsedAt = now
+    this.write()
+  }
+
   changePassword(userId: string, current: string, code: string, next: string): string | null {
     const u = this.getUser(userId)
     if (!u || !this.reverify(u, current, code)) return 'The current password or code is wrong.'

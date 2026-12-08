@@ -39,6 +39,7 @@ export const ACTIONS: Record<string, { label: string; cat: AuditCategory; bad?: 
   'account.created': { label: 'Joined with an invite link', cat: 'account' },
   'account.reset': { label: 'Reset password and authenticator', cat: 'account' },
   'password.changed': { label: 'Changed password', cat: 'account' },
+  'totp.changed': { label: 'Set up a new authenticator app', cat: 'account', bad: true },
   'password.wrong': { label: 'Wrong current password', cat: 'account', bad: true },
   'name.changed': { label: 'Changed name', cat: 'account' },
   'passkey.added': { label: 'Added a passkey', cat: 'account' },
