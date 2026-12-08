@@ -969,7 +969,10 @@ try {
     // Settings from the open sidebar: the sidebar closes instead of staying over the page
     await page.click('.header-actions .icon-btn[title^="Show sidebar"]')
     await page.waitForSelector('.sidebar.overlay:not(.collapsed)')
-    await page.click('.sidebar .account-settings')
+    // phones: the drawer is laid out like the Claude app's: a dock with your picture (its menu has Settings), Search and new chat
+    for (const sel of ['.ph-drawer .ph-side-title', '.ph-drawer .ph-search-pill', '.ph-drawer .ph-compose', '.ph-tabbar .ph-tab.on']) await page.waitForSelector(sel)
+    await page.click('.ph-drawer .account-menu > .menu-trigger')
+    await page.click('.menu-pop .menu-item:has-text("Settings")')
     await page.waitForSelector('.settings-modal')
     await page.waitForSelector('.sidebar.overlay.collapsed', { state: 'attached' })
     if (await page.$('.sidebar-backdrop')) throw new Error('the sidebar backdrop stayed over Settings')

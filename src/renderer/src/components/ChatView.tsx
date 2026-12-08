@@ -33,6 +33,7 @@ import { PermissionDialog } from './PermissionDialog'
 import { PromptDialog } from './PromptDialog'
 import { RewindDialog } from './RewindDialog'
 import { Spark } from './Spark'
+import { greeting } from '../greeting'
 import { ContextRing, McpButton, Working } from './StatusWidgets'
 import { TaskBar, type Todo } from './TaskBar'
 import { useVoiceTyping, voiceSupported } from '../voice'
@@ -690,6 +691,24 @@ export function ChatView(props: {
         ...EFFORTS.map((e) => ({ key: 'e:' + e.value, label: e.label, checked: props.settings.effort === e.value, onSelect: () => void props.onSettings({ effort: e.value }) }))
       ]
 
+  const attach = async (): Promise<void> => {
+    const paths = await api.pickFiles()
+    if (paths.length) void addPaths(paths)
+  }
+  const micButton = can.voice && voiceSupported() && (
+    <button
+      className={'icon-btn mic-btn' + (voice.state !== 'idle' ? ' on ' + voice.state : '')}
+      title={voice.state === 'recording' ? 'Stop and write it out' : voice.state === 'transcribing' ? 'Writing out what you said…' : 'Voice typing: talk, then click again'}
+      aria-pressed={voice.state === 'recording'}
+      disabled={voice.state === 'transcribing'}
+      onClick={() => (voice.state === 'recording' ? voice.stop() : void voice.start())}
+    >
+      <Icon name={voice.state === 'recording' ? 'stop' : 'mic'} size={phone ? 20 : 17} />
+      {voice.state === 'recording' && <span className="small">{Math.floor(voice.seconds / 60)}:{String(voice.seconds % 60).padStart(2, '0')}</span>}
+      {voice.state === 'transcribing' && <span className="small">Writing…</span>}
+    </button>
+  )
+
   const modeMenu: MenuEntry[] = MODES.filter((m) => can.fullAccess || (m.value !== 'auto' && m.value !== 'bypassPermissions')).map((m) => ({
     key: m.value,
     label: m.label,
@@ -699,9 +718,25 @@ export function ChatView(props: {
     onSelect: () => setMode(m.value)
   }))
 
+  // Phones: the + in the reply box holds what sits under it on a computer (attach, research, style, model, mode).
+  const plusMenu: MenuEntry[] = [
+    { key: 'attach', label: 'Attach files or photos', onSelect: () => void attach() },
+    ...(can.research && !design ? [{ key: 'research', label: 'Research', hint: 'Many searches, then a cited report', checked: researchOn, onSelect: () => setResearch((r) => !r) }] : []),
+    ...(triesOn ? [1, 2, 3, 4].map((n) => ({ key: 'tries' + n, label: n === 1 ? 'One try' : `${n} tries at once`, checked: tries === n, onSelect: () => setTries(n) })) : []),
+    'divider',
+    { section: 'Response style' },
+    { key: 'style-default', label: 'Normal', checked: !currentStyle, onSelect: () => void api.setStyle(meta.id, 'default') },
+    ...allStyles(props.settings.customStyles).map((st) => ({ key: 'style-' + st.id, label: st.name, checked: currentStyle?.id === st.id, onSelect: () => void api.setStyle(meta.id, st.id) })),
+    'divider',
+    ...modelMenu,
+    'divider',
+    { section: 'Permissions' },
+    ...modeMenu
+  ]
+
   return (
     // Like the Claude app: the top bar spans the window, and the artifact panel opens below it, beside the chat.
-    <div className="chat-shell">
+    <div className={'chat-shell' + (started ? '' : ' empty')}>
       <header className="titlebar">
         {props.headerLeft}
         {design ? (
@@ -925,9 +960,9 @@ export function ChatView(props: {
                     </div>
                   ) : (
                     <div className="chat-empty">
-                      <Spark size={40} className="welcome-spark" />
-                      <h2>How can I help you today?</h2>
-                      <p className="muted small">
+                      <Spark size={phone ? 52 : 40} className="welcome-spark" />
+                      <h2 className="greeting">{greeting(props.settings.userName ?? '')}</h2>
+                      <p className="muted small phone-hide">
                         Working in <code>{baseName(meta.cwd)}</code> · <code>/</code> commands · <code>@</code> files · <code>Shift+Tab</code> modes
                         {props.settings.computerUse ? ' · computer use on' : ''}
                       </p>
@@ -1075,11 +1110,14 @@ export function ChatView(props: {
                 </div>
               )}
               <div className="prompt-row">
+                {phone && (
+                  <Menu className="ph-plus" direction="up" title="Add and options" trigger={<Icon name="plus" size={20} />} entries={plusMenu} />
+                )}
                 <textarea
                   ref={taRef}
                   className="composer-input"
                   placeholder={
-                    busy ? (canQueue ? 'Claude is working… type your next message (Esc to stop)' : 'Claude is working… (Esc to stop)') : design ? (top.length ? 'Describe a change' : designKind(design.kind).placeholder) : top.length ? 'Reply' : 'How can I help you today?'
+                    busy ? (phone ? 'Working… (tap ■ to stop)' : canQueue ? 'Claude is working… type your next message (Esc to stop)' : 'Claude is working… (Esc to stop)') : phone && !design ? (top.length ? 'Reply to Photon' : 'Ask Photon') : design ? (top.length ? 'Describe a change' : designKind(design.kind).placeholder) : top.length ? 'Reply' : 'How can I help you today?'
                   }
                   value={text}
                   rows={1}
@@ -1144,6 +1182,7 @@ export function ChatView(props: {
                     }
                   }}
                 />
+                {phone && micButton}
                 {busy && canQueue && (text.trim() || attachments.length > 0) && (
                   <button className="send queue" onClick={() => void send()} title="Send when Claude finishes (Enter)">
                     <Icon name="enter" size={18} />
@@ -1155,36 +1194,17 @@ export function ChatView(props: {
                   </button>
                 ) : (
                   <button className="send" disabled={!text.trim() && !attachments.length} onClick={() => void send()} title="Send (Enter)">
-                    <Icon name="enter" size={18} />
+                    <Icon name={phone ? 'arrowUp' : 'enter'} size={phone ? 20 : 18} />
                   </button>
                 )}
               </div>
             </div>
 
             <div className="composer-below">
-              <button
-                className="icon-btn"
-                title="Attach files or images"
-                onClick={async () => {
-                  const paths = await api.pickFiles()
-                  if (paths.length) void addPaths(paths)
-                }}
-              >
+              <button className="icon-btn" title="Attach files or images" onClick={() => void attach()}>
                 <Icon name="plus" size={18} />
               </button>
-              {can.voice && voiceSupported() && (
-                <button
-                  className={'icon-btn mic-btn' + (voice.state !== 'idle' ? ' on ' + voice.state : '')}
-                  title={voice.state === 'recording' ? 'Stop and write it out' : voice.state === 'transcribing' ? 'Writing out what you said…' : 'Voice typing: talk, then click again'}
-                  aria-pressed={voice.state === 'recording'}
-                  disabled={voice.state === 'transcribing'}
-                  onClick={() => (voice.state === 'recording' ? voice.stop() : void voice.start())}
-                >
-                  <Icon name={voice.state === 'recording' ? 'stop' : 'mic'} size={17} />
-                  {voice.state === 'recording' && <span className="small">{Math.floor(voice.seconds / 60)}:{String(voice.seconds % 60).padStart(2, '0')}</span>}
-                  {voice.state === 'transcribing' && <span className="small">Writing…</span>}
-                </button>
-              )}
+              {!phone && micButton}
               {triesOn && (
                 <Menu
                   className={'below-menu tries-menu' + (tries > 1 ? ' on' : '')}

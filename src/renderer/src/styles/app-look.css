@@ -1,0 +1,286 @@
+/* Pieces shared by every screen size: project icons and colours, the icon picker, the project page's
+   artifacts carousel and its chats grouped by what they need. Phone-only layout is in responsive.css. */
+
+.project-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.project-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 1.9em;
+  height: 1.9em;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--pc) 16%, transparent);
+  font-size: 16px;
+}
+.project-card-top .project-badge {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+}
+.project-look-btn {
+  border: 0;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+  border-radius: 14px;
+  align-self: flex-start;
+}
+.project-look-btn .project-badge {
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+}
+.project-look-btn:hover .project-badge {
+  background: color-mix(in srgb, var(--pc) 26%, transparent);
+}
+.project-title-row {
+  gap: 14px;
+}
+
+/* the icon and colour picker */
+.look-panel {
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  padding: 12px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.look-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.look-colors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.look-color {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  box-shadow: 0 0 0 2px transparent;
+  transition: box-shadow 120ms ease, transform 120ms ease;
+}
+.look-color:hover {
+  transform: scale(1.08);
+}
+.look-color.on {
+  box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--text);
+}
+.look-icons {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(40px, 1fr));
+  gap: 6px;
+}
+.look-icon {
+  height: 40px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: var(--hover);
+  color: var(--side-text, var(--text));
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.look-icon:hover {
+  color: var(--text);
+}
+.look-icon.on {
+  background: transparent;
+}
+
+/* the project page: artifacts carousel */
+.pv-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.pv-head {
+  font-size: 13.5px;
+  color: var(--muted);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.art-carousel {
+  display: flex;
+  gap: 12px;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  padding-bottom: 4px;
+  scrollbar-width: thin;
+}
+.art-card {
+  flex: 0 0 200px;
+  scroll-snap-align: start;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  border: 0;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+  color: inherit;
+}
+.art-card-face {
+  height: 118px;
+  border-radius: 16px;
+  border: 1px solid var(--border-strong);
+  background: linear-gradient(160deg, color-mix(in srgb, var(--accent) 10%, var(--input-bg, var(--bg))), var(--input-bg, var(--bg)));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--accent);
+  transition: border-color 120ms ease, transform 120ms ease;
+}
+.art-card:hover .art-card-face {
+  border-color: var(--accent);
+}
+.art-card-kind {
+  font-size: 11.5px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.art-card-title {
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 2px;
+}
+.art-card-meta {
+  padding: 0 2px;
+}
+
+/* the project page: chats by what they need */
+.pv-group {
+  display: flex;
+  flex-direction: column;
+}
+.pv-group + .pv-group {
+  margin-top: 14px;
+}
+.pv-toggle {
+  border: 0;
+  background: none;
+  padding: 6px 4px;
+  cursor: pointer;
+  align-self: flex-start;
+}
+.pv-chev {
+  transition: transform 140ms ease;
+}
+.pv-chev.closed {
+  transform: rotate(-90deg);
+}
+.project-chat.pv-row {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 12px;
+  border-top: 0;
+  border-radius: 12px;
+  padding: 10px 8px;
+}
+.pv-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.pv-line {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.pv-line .project-chat-title {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pv-time {
+  font-size: 13px;
+  flex-shrink: 0;
+}
+.pv-sub {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pv-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+.pv-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--hover);
+  color: var(--side-text, var(--text));
+}
+.pv-chip.accent {
+  background: color-mix(in srgb, #6f7cf0 22%, transparent);
+  color: color-mix(in srgb, #8f9bff 80%, var(--text));
+}
+/* status marks: half-filled for waiting, a turning ring for working, a dotted ring for idle */
+.pv-status {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  border-radius: 50%;
+  box-sizing: border-box;
+}
+.pv-status.waiting {
+  border: 2px solid #e0a52e;
+  background: conic-gradient(#e0a52e 0 50%, transparent 50% 100%);
+  background-clip: content-box;
+  padding: 2px;
+}
+.pv-status.working {
+  border: 2px solid color-mix(in srgb, var(--text) 25%, transparent);
+  border-top-color: var(--text);
+  animation: pv-spin 900ms linear infinite;
+}
+.pv-status.idle {
+  border: 2px dotted color-mix(in srgb, var(--muted) 80%, transparent);
+}
+@keyframes pv-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pv-status.working {
+    animation: none;
+  }
+}
+
+/* the welcome line on an empty chat */
+.chat-empty h2.greeting {
+  letter-spacing: -0.01em;
+}

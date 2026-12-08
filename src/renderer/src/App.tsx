@@ -35,6 +35,8 @@ import type { ModInfo } from '../../shared/types'
 import { ChatView } from './components/ChatView'
 import { ArtifactsView, DesignsView, ExportDialog, ProjectView, ProjectsView, SchedulesView, SettingsDialog, SetupScreen, TerminalPanel } from './lazy'
 import { useFeatures } from './web/useFeatures'
+import { greeting } from './greeting'
+import { PHONE, useMedia } from './useMedia'
 import { canManage, useWebUser } from './web/useWebUser'
 import { LockScreen } from './components/LockScreen'
 import { PasswordDialog } from './components/PasswordDialog'
@@ -645,6 +647,7 @@ export default function App() {
   // the integrated terminal: on the desktop, or for an admin in the browser version (a shell on the server)
   const can = useFeatures()
   const webUser = useWebUser()
+  const phone = useMedia(PHONE)
   const terminalAllowed = can.terminal && canManage(webUser)
   // a newer Gemini CLI or Codex than the one Photon installed: offered once a session, one click to update
   const offeredUpdates = useRef(false)
@@ -923,7 +926,7 @@ export default function App() {
   const headerLeft = !sidebar.open && (
     <div className="header-actions no-drag">
       <button className="icon-btn" onClick={sidebar.toggle} title="Show sidebar (Ctrl+B)">
-        <Icon name="sidebar" size={18} />
+        <Icon name={phone ? 'menu' : 'sidebar'} size={phone ? 20 : 18} />
       </button>
       <button className="icon-btn nav-step" disabled={!canBack} onClick={() => stepNav(-1)} title="Back (Alt+←)">
         <Icon name="back" size={18} />
@@ -931,10 +934,34 @@ export default function App() {
       <button className="icon-btn nav-step" disabled={!canForward} onClick={() => stepNav(1)} title="Forward (Alt+→)">
         <Icon name="forward" size={18} />
       </button>
-      <button className="icon-btn" onClick={() => void newChat()} title="New chat (Ctrl+N)">
+      <button className="icon-btn phone-hide" onClick={() => void newChat()} title="New chat (Ctrl+N)">
         <Icon name="compose" size={17} />
       </button>
     </div>
+  )
+
+  // Phones: tabs along the bottom, like the Claude app (chats, projects, design or scheduled, artifacts).
+  const chatStarted = page.kind === 'chat' && !!active && (histories[active.id] ?? []).length > 0
+  const tabs = phone
+    ? [
+        { key: 'chat', label: 'Chats', icon: 'chat', on: page.kind === 'chat', go: () => (chatStarted ? void newChat() : setPage({ kind: 'chat' })) },
+        ...(can.projects ? [{ key: 'projects', label: 'Projects', icon: 'project', on: page.kind === 'projects' || page.kind === 'project', go: () => setPage({ kind: 'projects' }) }] : []),
+        ...(can.design
+          ? [{ key: 'designs', label: 'Design', icon: 'penTool', on: page.kind === 'designs', go: () => setPage({ kind: 'designs' }) }]
+          : can.scheduled && webUser?.role !== 'guest'
+            ? [{ key: 'schedules', label: 'Scheduled', icon: 'clock', on: page.kind === 'schedules', go: () => setPage({ kind: 'schedules' }) }]
+            : []),
+        { key: 'artifacts', label: 'Artifacts', icon: 'stack', on: page.kind === 'artifacts', go: () => setPage({ kind: 'artifacts' }) }
+      ]
+    : []
+  const tabBar = tabs.length > 1 && (
+    <nav className="ph-tabbar" aria-label="Sections">
+      {tabs.map((t) => (
+        <button key={t.key} className={'ph-tab' + (t.on ? ' on' : '')} aria-current={t.on ? 'page' : undefined} aria-label={t.label} title={t.label} onClick={t.go}>
+          <Icon name={t.icon} size={21} />
+        </button>
+      ))}
+    </nav>
   )
 
   return (
@@ -1108,6 +1135,8 @@ export default function App() {
             onOpenArtifact={openArtifact}
             onExport={() => setExportReq({ scope: 'project', projectId: page.id })}
             onPin={(p) => void pinProject(page.id, p)}
+            runtime={runtime}
+            pending={pendingBySession}
             onStartChat={(text) =>
               void newChat(undefined, page.id).then((meta) => api.send({ sessionId: meta.id, text, attachments: [] }))
             }
@@ -1160,7 +1189,7 @@ export default function App() {
             <div className="titlebar floating">{headerLeft}</div>
             <div className="empty-main">
               <Spark size={44} className="welcome-spark" />
-              <h1>What should we work on?</h1>
+              <h1>{phone ? greeting(settings.userName ?? '') : 'What should we work on?'}</h1>
               <p>Claude can read and edit your files, run commands, browse and use your tools — all on this machine.</p>
               <button className="btn primary" onClick={() => void newChat()}>
                 Start a new chat
@@ -1169,6 +1198,7 @@ export default function App() {
           </>
         )}
         </Suspense>
+        {tabBar}
         {terminalAllowed && terminalOpen && (
           <Suspense fallback={null}>
             <TerminalPanel cwd={active?.cwd ?? settings.defaultCwd} onClose={() => setTerminalOpen(false)} passKey={passTerminalKey} />

@@ -585,10 +585,10 @@ function registerIpc(): void {
     return p
   }
   handle('projects:list', () => store.listProjects())
-  handle('projects:create', (input: { name: string; description?: string; cwd?: string }) => createProject(store, input))
-  handle('projects:update', (id: string, patch: Partial<Pick<Project, 'name' | 'description' | 'instructions' | 'cwd' | 'pinned'>>) => {
+  handle('projects:create', (input: { name: string; description?: string; cwd?: string; icon?: string; color?: string }) => createProject(store, input))
+  handle('projects:update', (id: string, patch: Partial<Pick<Project, 'name' | 'description' | 'instructions' | 'cwd' | 'pinned' | 'icon' | 'color'>>) => {
     const p = updateProject(store, id, patch)
-    return Object.keys(patch).every((k) => k === 'pinned') ? p : projectChanged(p)
+    return Object.keys(patch).every((k) => k === 'pinned' || k === 'icon' || k === 'color') ? p : projectChanged(p)
   })
   // Artifacts from every chat (or a project's chats), newest first.
   const artifactRefs = (projectId?: string): ProjectArtifactRef[] =>

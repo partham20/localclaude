@@ -26,7 +26,7 @@ import { testMcpServer } from '../src/main/mcpCheck'
 import { claudeCodeMcpServers, enabledPluginMcpServers, importSkill, installedPlugins, listSkills, saveSkill, skillOverrides, skillsForChat, skillsPreamble } from '../src/main/extensions'
 import { withMcpAuth } from '../src/main/mcpAuth'
 import { formatSkillMd, parseSkillMd, skillNameError } from '../src/shared/extensions'
-import { addProjectDir, createProject, removeProjectDir, setProjectMainDir } from '../src/main/projects'
+import { addProjectDir, createProject, removeProjectDir, setProjectMainDir, updateProject } from '../src/main/projects'
 import { RemoteControl, isFolderTrusted, readRemoteOutput, trustFolder } from '../src/main/remoteControl'
 import { fakeRemoteCommand } from '../src/main/fakeRemote'
 import type { RemoteState } from '../src/shared/types'
@@ -1201,8 +1201,17 @@ function projectFolders() {
   p = removeProjectDir(st, 'pf', app)
   assert.ok(!('cwd' in p), 'no folders left: chats use the default folder')
   assert.equal(createProject(st, { name: 'Gadgets', cwd: docs }).cwd, docs, 'a project can start from a folder')
+  // a project's look: only a known icon and colour, and it doesn't count as an edit
+  const looked = createProject(st, { name: 'Look', icon: 'atom', color: 'amber' })
+  assert.deepEqual([looked.icon, looked.color], ['atom', 'amber'])
+  const before = looked.updatedAt
+  const re = updateProject(st, looked.id, { icon: 'rocket', color: 'teal' })
+  assert.deepEqual([re.icon, re.color, re.updatedAt], ['rocket', 'teal', before], 'a new look keeps the sort order')
+  const bad = updateProject(st, looked.id, { icon: '<script>', color: 'red; background:url(x)' } as never)
+  assert.deepEqual([bad.icon, bad.color], [undefined, undefined], 'unknown icons and colours are dropped')
+  assert.ok(Array.isArray(updateProject(st, looked.id, { files: 'x' } as never).files), 'only a project\'s own fields change')
   rmSync(dir, { recursive: true, force: true })
-  console.log('✓ project folders: main folder, more folders, every chat in the project gets them, removing and replacing')
+  console.log('✓ project folders: main folder, more folders, every chat in the project gets them, removing and replacing; icon and colour')
 }
 
 /** DeepSeek Harness: dsh's tools shown like Claude Code's, its sandbox modes, the key check, switching a chat's harness, and a real ACP exchange with the scripted dsh. */
