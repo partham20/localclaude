@@ -53,7 +53,7 @@ import { markdownHtml } from '../src/main/server/pages'
 import { ChatOwners } from '../src/main/server/owners'
 import { FeaturePolicy, accessKey, emptyWhenOff, featureArgs, featureOfCall, featureOffText, settingsOverlay } from '../src/main/server/features'
 import { FEATURES, FEATURE_KEYS } from '../src/shared/features'
-import { describeAgent } from '../src/main/server/devices'
+import { describeAgent, placeFromHeaders, placeName, placeOfIp } from '../src/main/server/devices'
 import { UsageLog, dayStart, limitFromForm, toCsv, type UsageEvent } from '../src/main/server/usage'
 import { AuditLog, auditCsv, describeCall } from '../src/main/server/audit'
 import { cborDecode, coseToJwk, rpIdFor, verifyAssertion, verifyRegistration } from '../src/main/server/webauthn'
@@ -2179,6 +2179,19 @@ async function serverMode(): Promise<void> {
   assert.equal(describeAgent('Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Mobile Safari/537.36 EdgA/140.0').label, 'Edge on Android')
   assert.equal(describeAgent('Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0').label, 'Firefox on Linux')
   assert.equal(describeAgent('').label, 'Unknown browser')
+  // where a device is: from the proxy's headers (Cloudflare's, or our Worker's with the shared secret)
+  assert.equal(placeName('Chennai', 'Tamil Nadu', 'IN'), 'Chennai, India')
+  assert.equal(placeName('', 'Karnataka', 'in'), 'Karnataka, India')
+  assert.equal(placeName('', '', 'XX'), '')
+  assert.equal(placeFromHeaders({ 'cf-ipcity': 'Bengaluru', 'cf-ipcountry': 'IN' }, { trustProxy: false }), '', 'not without trusting the proxy')
+  assert.equal(placeFromHeaders({ 'cf-ipcity': 'Bengaluru', 'cf-ipcountry': 'IN' }, { trustProxy: true }), 'Bengaluru, India')
+  const proxySecret = 's'.repeat(20)
+  assert.equal(placeFromHeaders({ 'x-photon-proxy-secret': proxySecret, 'x-photon-city': 'S%C3%A3o%20Paulo', 'x-photon-country': 'BR' }, { trustProxy: false, proxySecret }), 'São Paulo, Brazil')
+  assert.equal(placeFromHeaders({ 'x-photon-proxy-secret': 'wrong', 'x-photon-city': 'Fake', 'x-photon-country': 'US' }, { trustProxy: false, proxySecret }), '', 'the secret has to match')
+  assert.equal(placeOfIp('100.101.102.103'), 'Tailscale')
+  assert.equal(placeOfIp('192.168.1.20'), 'Local network')
+  assert.equal(placeOfIp('::1'), 'This computer')
+  assert.equal(placeOfIp('49.37.1.2'), '')
 
   // usage: per person, device and model; limits with a warning at 80%; CSV
   {
@@ -2209,6 +2222,26 @@ async function serverMode(): Promise<void> {
     log.settings.users.u1 = { monthlyCost: 0.6 }
     assert.equal(log.check('u1', 'member', now).state, 'warn')
     assert.deepEqual(log.progress('u1', 'member', now), [{ label: 'Spent this month', used: 0.5, limit: 0.6, unit: 'usd' }])
+    // a device's own limits, checked alongside its owner's
+    log.settings.users.u1 = {}
+    assert.deepEqual(log.check('u1', 'member', now, 'd1'), { state: 'ok' })
+    log.settings.deviceDefault = { dailyTokens: 900 }
+    assert.deepEqual(log.check('u1', 'member', now, 'd1'), { state: 'warn', what: 'this device’s token limit for today', pct: 800 / 900, device: true }, 'the default for every device')
+    assert.deepEqual(log.check('u1', 'member', now), { state: 'ok' }, 'without a device only the account counts')
+    log.settings.devices.d1 = { dailyTokens: 500 }
+    assert.deepEqual(log.check('u1', 'member', now, 'd1'), { state: 'blocked', what: 'this device’s token limit for today', device: true }, "a device's own replace the default")
+    assert.equal(log.check('u2', 'guest', now, 'd2').state, 'blocked', 'd2 used 1000 of the default 900')
+    log.settings.devices.d2 = {}
+    assert.equal(log.check('u2', 'guest', now, 'd2').state, 'ok', 'an empty own limit means none')
+    log.settings.users.u1 = { dailyTokens: 700 }
+    assert.deepEqual(log.check('u1', 'member', now, 'd1'), { state: 'blocked', what: 'today’s token limit' }, 'the account is checked first')
+    assert.deepEqual(log.deviceProgress('d1', now), [{ label: 'Tokens today', used: 800, limit: 500, unit: 'tokens' }])
+    assert.equal(log.onDevice(dayStart(now), 'd1').length, 2)
+    log.forgetDevice('d1')
+    assert.equal(log.settings.devices.d1, undefined)
+    log.settings.users.u1 = { monthlyCost: 0.6 }
+    log.settings.deviceDefault = {}
+    log.settings.devices = {}
     assert.equal(limitFromForm(''), undefined)
     assert.equal(limitFromForm('0'), undefined)
     assert.equal(limitFromForm('$1,000'), 1000)

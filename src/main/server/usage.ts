@@ -1,7 +1,8 @@
 // Usage in the browser version: who sent how many messages, how many tokens the replies took, an
 // estimated cost, and on which engine and model, per person and per device. Kept as one JSON line per
 // event in the server's data folder (web/usage.jsonl); quotas are checked against it before a message
-// is sent.
+// is sent. A device can have its own limits too, checked alongside its owner's: whichever is reached first
+// stops the message.
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import type { Role } from './roles'
 
@@ -33,6 +34,10 @@ export interface UsageSettings {
   roles: Partial<Record<Role, Quota>>
   /** per user id: replaces the role's limits */
   users: Record<string, Quota>
+  /** every device (browser or app key) gets these unless it has its own */
+  deviceDefault: Quota
+  /** per device id (or key:<app key id>): replaces the device default */
+  devices: Record<string, Quota>
   /** USD per million tokens, for engines that don't report a cost (DeepSeek, OpenCode) */
   rates: Record<string, { in: number; out: number }>
 }
@@ -59,19 +64,28 @@ export const monthStart = (t: number): number => {
 
 export type QuotaCheck =
   | { state: 'ok' }
-  | { state: 'warn'; what: string; pct: number }
-  | { state: 'blocked'; what: string }
+  | { state: 'warn'; what: string; pct: number; device?: boolean }
+  | { state: 'blocked'; what: string; device?: boolean }
+
+export interface QuotaBar {
+  label: string
+  used: number
+  limit: number
+  unit: 'tokens' | 'usd'
+}
+
+const defaults = (): UsageSettings => ({ roles: {}, users: {}, deviceDefault: {}, devices: {}, rates: {} })
 
 export class UsageLog {
   private events: UsageEvent[] = []
   private settingsFile: string
-  settings: UsageSettings = { roles: {}, users: {}, rates: {} }
+  settings: UsageSettings = defaults()
 
   constructor(private file: string) {
     this.settingsFile = file.replace(/\.jsonl$/, '') + '-settings.json'
     if (existsSync(this.settingsFile)) {
       try {
-        this.settings = { roles: {}, users: {}, rates: {}, ...JSON.parse(readFileSync(this.settingsFile, 'utf8')) }
+        this.settings = { ...defaults(), ...JSON.parse(readFileSync(this.settingsFile, 'utf8')) }
       } catch {
         /* defaults */
       }
@@ -144,35 +158,60 @@ export class UsageLog {
     return this.settings.users[userId] ?? this.settings.roles[role] ?? {}
   }
 
-  /** Before a message: over a limit (blocked), close to one (warn at 80%), or fine. */
-  check(userId: string, role: Role, now = Date.now()): QuotaCheck {
-    const q = this.quotaFor(userId, role)
-    const today = this.totals(this.since(dayStart(now), userId))
-    const month = q.monthlyCost ? this.totals(this.since(monthStart(now), userId)) : emptyTotals()
-    const checks: [string, number, number | undefined][] = [
-      ['today’s token limit', today.in + today.out, q.dailyTokens],
-      ['today’s spending limit', today.cost, q.dailyCost],
-      ['this month’s spending limit', month.cost, q.monthlyCost]
+  /** The limits on a device: its own, else the default for every device. */
+  quotaForDevice(deviceId: string): Quota {
+    return this.settings.devices[deviceId] ?? this.settings.deviceDefault ?? {}
+  }
+
+  /** Events on one device since `from`. */
+  onDevice(from: number, deviceId: string): UsageEvent[] {
+    return this.events.filter((e) => e.t >= from && e.deviceId === deviceId)
+  }
+
+  /** How much of each limit in `q` the events picked by `pick` have used. */
+  private used(q: Quota, pick: (from: number) => UsageEvent[], now: number, device: boolean): (QuotaBar & { what: string })[] {
+    const out: (QuotaBar & { what: string })[] = []
+    const today = q.dailyTokens || q.dailyCost ? this.totals(pick(dayStart(now))) : emptyTotals()
+    const own = device ? 'this device’s' : ''
+    if (q.dailyTokens) out.push({ label: 'Tokens today', what: device ? `${own} token limit for today` : 'today’s token limit', used: today.in + today.out, limit: q.dailyTokens, unit: 'tokens' })
+    if (q.dailyCost) out.push({ label: 'Spent today', what: device ? `${own} spending limit for today` : 'today’s spending limit', used: today.cost, limit: q.dailyCost, unit: 'usd' })
+    if (q.monthlyCost) out.push({ label: 'Spent this month', what: device ? `${own} spending limit for this month` : 'this month’s spending limit', used: this.totals(pick(monthStart(now))).cost, limit: q.monthlyCost, unit: 'usd' })
+    return out
+  }
+
+  /**
+   * Before a message: over a limit (blocked), close to one (warn at 80%), or fine. With a device, its
+   * own limits count too; the account's are checked first.
+   */
+  check(userId: string, role: Role, now = Date.now(), deviceId?: string): QuotaCheck {
+    const all = [
+      ...this.used(this.quotaFor(userId, role), (from) => this.since(from, userId), now, false).map((b) => ({ ...b, device: false })),
+      ...(deviceId ? this.used(this.quotaForDevice(deviceId), (from) => this.onDevice(from, deviceId), now, true).map((b) => ({ ...b, device: true })) : [])
     ]
     let warn: QuotaCheck = { state: 'ok' }
-    for (const [what, used, limit] of checks) {
-      if (!limit || limit <= 0) continue
-      const pct = used / limit
-      if (pct >= 1) return { state: 'blocked', what }
-      if (pct >= 0.8 && (warn.state !== 'warn' || pct > warn.pct)) warn = { state: 'warn', what, pct }
+    for (const b of all) {
+      if (!(b.limit > 0)) continue
+      const pct = b.used / b.limit
+      if (pct >= 1) return b.device ? { state: 'blocked', what: b.what, device: true } : { state: 'blocked', what: b.what }
+      if (pct >= 0.8 && (warn.state !== 'warn' || pct > warn.pct)) warn = b.device ? { state: 'warn', what: b.what, pct, device: true } : { state: 'warn', what: b.what, pct }
     }
     return warn
   }
 
   /** How much of each limit someone has used (for their account page and the dashboard). */
-  progress(userId: string, role: Role, now = Date.now()): { label: string; used: number; limit: number; unit: 'tokens' | 'usd' }[] {
-    const q = this.quotaFor(userId, role)
-    const today = this.totals(this.since(dayStart(now), userId))
-    const out: { label: string; used: number; limit: number; unit: 'tokens' | 'usd' }[] = []
-    if (q.dailyTokens) out.push({ label: 'Tokens today', used: today.in + today.out, limit: q.dailyTokens, unit: 'tokens' })
-    if (q.dailyCost) out.push({ label: 'Spent today', used: today.cost, limit: q.dailyCost, unit: 'usd' })
-    if (q.monthlyCost) out.push({ label: 'Spent this month', used: this.totals(this.since(monthStart(now), userId)).cost, limit: q.monthlyCost, unit: 'usd' })
-    return out
+  progress(userId: string, role: Role, now = Date.now()): QuotaBar[] {
+    return this.used(this.quotaFor(userId, role), (from) => this.since(from, userId), now, false).map(({ what: _w, ...b }) => b)
+  }
+
+  /** How much of each of a device's own limits it has used. */
+  deviceProgress(deviceId: string, now = Date.now()): QuotaBar[] {
+    return this.used(this.quotaForDevice(deviceId), (from) => this.onDevice(from, deviceId), now, true).map(({ what: _w, ...b }) => b)
+  }
+
+  forgetDevice(deviceId: string): void {
+    if (!(deviceId in this.settings.devices)) return
+    delete this.settings.devices[deviceId]
+    this.saveSettings()
   }
 
   forgetUser(userId: string): void {

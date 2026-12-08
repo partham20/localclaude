@@ -13,6 +13,8 @@ export interface ServerConfig {
   /** stands in for the OS machine id the desktop app binds its data to */
   machineId: string
   trustProxy: boolean
+  /** a proxy in front (a Cloudflare Worker) that sends this secret is believed about the visitor's address and place */
+  proxySecret?: string
   insecureCookies: boolean
   /** /metrics answers only with this bearer token (off when unset) */
   metricsToken?: string
@@ -64,6 +66,7 @@ export function serverConfig(): ServerConfig | null {
     secret,
     machineId: 'server:' + createHash('sha256').update('localclaude-machine:' + secret).digest('hex'),
     trustProxy: on(env.LOCALCLAUDE_TRUST_PROXY),
+    proxySecret: env.LOCALCLAUDE_PROXY_SECRET && env.LOCALCLAUDE_PROXY_SECRET.trim().length >= 16 ? env.LOCALCLAUDE_PROXY_SECRET.trim() : undefined,
     insecureCookies: on(env.LOCALCLAUDE_INSECURE_COOKIES),
     metricsToken: env.LOCALCLAUDE_METRICS_TOKEN?.trim() || undefined,
     updateCheck: env.LOCALCLAUDE_UPDATE_CHECK === undefined ? !on(env.LOCALCLAUDE_TEST_MODE) || !!env.LOCALCLAUDE_UPDATE_URL : on(env.LOCALCLAUDE_UPDATE_CHECK),

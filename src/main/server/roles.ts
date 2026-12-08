@@ -126,7 +126,8 @@ const GUEST_ALLOWED = new Set([
   'window:theme',
   'web:pickResult',
   'web:session',
-  'web:push'
+  'web:push',
+  'web:usage'
 ])
 
 /** Calls a guest's page makes on its own that would tell them about the server: answered with nothing. */

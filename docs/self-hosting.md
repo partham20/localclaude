@@ -419,7 +419,8 @@ proper icon and a **New chat** shortcut on a long press.
 | `LOCALCLAUDE_DATA` | `/data` | Where everything is kept. |
 | `LOCALCLAUDE_WORKSPACE` | `/workspace` | The folder Claude starts in, and where the folder browser opens. |
 | `LOCALCLAUDE_PORT` / `LOCALCLAUDE_HOST` | `8080` / `0.0.0.0` in Docker | Where it listens. Outside Docker the host defaults to `127.0.0.1`. |
-| `LOCALCLAUDE_TRUST_PROXY` | `1` in compose | Use Cloudflare's `CF-Connecting-IP` (or `X-Forwarded-For`) as the visitor's address for lockouts. Only set it behind a proxy. |
+| `LOCALCLAUDE_TRUST_PROXY` | `1` in compose | Use Cloudflare's `CF-Connecting-IP` (or `X-Forwarded-For`) as the visitor's address for lockouts, and Cloudflare's visitor location headers (`CF-IPCountry`, and `CF-IPCity`/`CF-Region` when *Add visitor location headers* is on) as each device's place. Only set it behind a proxy. |
+| `LOCALCLAUDE_PROXY_SECRET` | unset | 16+ characters shared with a Cloudflare Worker in front of the server. A request carrying it in `x-photon-proxy-secret` is believed about the visitor's address (`x-photon-ip`) and place (`x-photon-city`, `x-photon-region`, `x-photon-country`, URL-encoded). See *Usage by device* below. |
 | `LOCALCLAUDE_SETUP_CODE` | random | Fixes the first-time setup code instead of a random one. |
 | `LOCALCLAUDE_INSECURE_COOKIES` | off | Cookies without `Secure`, only for testing over plain HTTP on a LAN (not localhost, which works anyway). |
 | `LOCALCLAUDE_METRICS_TOKEN` | unset | Turns on `/metrics` for Prometheus, answered only with `Authorization: Bearer <token>`. |
@@ -438,3 +439,22 @@ LOCALCLAUDE_SECRET=... npx electron --no-sandbox --ozone-platform=headless --dis
 
 It listens on `http://127.0.0.1:8080`. Put a tunnel or a reverse proxy with HTTPS in front of it. Never
 expose it over plain HTTP.
+
+## Usage by device
+
+Settings → Usage, your account page and Accounts → Usage list each device with what it used and where it was used from. Admins can set limits per device (or a default for every device) under Accounts → Usage → By device; they're checked alongside the account's own limits.
+
+The place comes from the proxy in front. Behind Cloudflare with `LOCALCLAUDE_TRUST_PROXY=1`, the country always shows, and the city too once *Rules → Managed Transforms → Add visitor location headers* is on. Addresses that say where on their own show as *This computer*, *Local network* or *Tailscale*.
+
+When a Cloudflare Worker forwards to the server (for example through Tailscale Funnel), Cloudflare's headers don't reach it. Have the Worker send them, with a shared secret:
+
+```js
+// in the Worker's fetch(), before forwarding
+headers.set('x-photon-proxy-secret', env.PHOTON_PROXY_SECRET)
+headers.set('x-photon-ip', req.headers.get('cf-connecting-ip') ?? '')
+headers.set('x-photon-city', encodeURIComponent(req.cf?.city ?? ''))
+headers.set('x-photon-region', encodeURIComponent(req.cf?.region ?? ''))
+headers.set('x-photon-country', req.cf?.country ?? '')
+```
+
+Then set the same value as `LOCALCLAUDE_PROXY_SECRET` in the server's `.env` (`openssl rand -base64 32`) and as the Worker secret `PHOTON_PROXY_SECRET`. Sign-in lockouts then also see each visitor's own address instead of the Worker's.

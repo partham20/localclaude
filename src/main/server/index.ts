@@ -14,15 +14,16 @@ import { log } from '../log'
 import { cleanUsername, passwordProblem, publicUser, SETTING_CHOICES, usernameProblem, WebAuth, type WebUser } from './auth'
 import { ChatOwners } from './owners'
 import { AuditLog, auditCsv, CATEGORY_LABEL, describe, describeCall, type AuditCategory, type AuditEntry, type AuditTarget } from './audit'
-import { dayStart, limitFromForm, monthStart, toCsv, UsageLog, type Quota } from './usage'
-import { describeAgent } from './devices'
+import { dayStart, emptyTotals, limitFromForm, monthStart, toCsv, UsageLog, type Quota, type UsageEvent } from './usage'
+import { describeAgent, placeFromHeaders, placeOfIp } from './devices'
+import type { WebDeviceUsage, WebUsagePeriod } from '../../shared/webUsage'
 import { PASSKEY_SCRIPT } from './passkeyScript'
 import { deviceName, PushStore, type PushSubscriptionJSON } from './push'
 import { OFFLINE_HTML, OFFLINE_JS, serviceWorker } from './pwa'
 import { LIMITS, RateLimiter } from './ratelimit'
 import { PASSKEY_ALGS, rpIdFor, verifyAssertion, verifyRegistration } from './webauthn'
 import { MIN_COMPRESS, StaticCache, compress, compressible, pickEncoding } from './compress'
-import { adminFeaturesPage, type FeatureFormView, sharePage, sharedChatPage, type LinkRow, type ShareRow, accountPage, adminActivityPage, type AuditRow, adminDevicesPage, adminPage, adminUsagePage, type QuotaForm, type UsageRow, invitePage, pendingPage, type DeviceRow, linkGonePage, loginPage, removeUserPage, setupPage, setupTotpPage, type AdminInviteRow, adminServerPage, type HealthInfo } from './pages'
+import { adminFeaturesPage, type FeatureFormView, sharePage, sharedChatPage, type LinkRow, type ShareRow, accountPage, adminActivityPage, type AuditRow, adminDevicesPage, adminPage, adminUsagePage, type QuotaForm, type UsageRow, type DeviceUsageRow, invitePage, pendingPage, type DeviceRow, linkGonePage, loginPage, removeUserPage, setupPage, setupTotpPage, type AdminInviteRow, adminServerPage, type HealthInfo } from './pages'
 import { ServerBackups, UpdateCheck, RELEASES_URL, folderSize, metricsText, type Metric } from './ops'
 import { chatIdOf, checkCall, filterResult, GUEST_QUIET, guestArgs, isAdminOnly, isUnattendedMode, maySee, ROLES, type Role, type Scope } from './roles'
 import { Workspaces, type ChatAccess, type ShareLevel } from './workspaces'
@@ -81,6 +82,8 @@ export interface WebServerOptions {
   host: string
   /** trust Cloudflare / reverse-proxy headers for the visitor's address */
   trustProxy: boolean
+  /** a proxy that sends this (x-photon-proxy-secret) is believed about the visitor's address and place */
+  proxySecret?: string
   /** cookies without the Secure flag (only for plain-http testing on a LAN) */
   insecureCookies: boolean
   version: string
@@ -324,17 +327,21 @@ export class WebServer {
   private async beforeSend(user: WebUser, deviceId: string, args: unknown[]): Promise<string | null> {
     const chatId = (args[0] as { sessionId?: string } | undefined)?.sessionId
     if (typeof chatId !== 'string') return null
-    const q = this.usage.check(user.id, user.role)
+    const q = this.usage.check(user.id, user.role, Date.now(), deviceId)
     if (q.state === 'blocked') {
-      log('info', `web: ${user.username} reached ${q.what}`)
-      this.record('limit.reached', { user, deviceId, detail: q.what, dedupe: `limit|${user.id}|${q.what}` })
-      return `You've reached ${q.what}. Ask an admin to raise it, or try again ${q.what.includes('month') ? 'next month (months start on the 1st, UTC)' : 'tomorrow (days start at midnight UTC)'}.`
+      const dev = q.device ? this.deviceLabel(deviceId) : ''
+      log('info', `web: ${user.username} reached ${q.what}${dev ? ` (${dev})` : ''}`)
+      this.record('limit.reached', { user, deviceId, detail: q.what + (dev ? ` (${dev})` : ''), dedupe: `limit|${user.id}|${q.device ? deviceId : ''}|${q.what}` })
+      const later = q.what.includes('month') ? 'next month (months start on the 1st, UTC)' : 'tomorrow (days start at midnight UTC)'
+      return q.device
+        ? `This device has reached ${q.what.replace('this device’s', 'its')}. Use another device, ask an admin to raise it, or try again ${later}.`
+        : `You've reached ${q.what}. Ask an admin to raise it, or try again ${later}.`
     }
     if (q.state === 'warn') {
-      const key = `${user.id}|${q.what}|${dayStart(Date.now())}`
+      const key = `${user.id}|${q.device ? deviceId : ''}|${q.what}|${dayStart(Date.now())}`
       if (!this.warned.has(key)) {
         this.warned.add(key)
-        this.toCaller('web:notice', { text: `You've used ${Math.floor(q.pct * 100)}% of ${q.what}.`, link: { href: '/account', label: 'See usage' } })
+        this.toCaller('web:notice', { text: `You've used ${Math.floor(q.pct * 100)}% of ${q.what}.`, link: { href: '/account#by-device', label: 'See usage' } })
       }
     }
     const metas = (await this.o.handlers.get('sessions:list')?.()) as { id: string; engine?: string; model?: string; permissionMode?: string }[] | undefined
@@ -469,8 +476,8 @@ export class WebServer {
     const access = this.accessFor(user, deviceId)
     if (!access.features.scheduled) return featureOffText('scheduled', this.offByDevice(user, deviceId, 'scheduled'))
     if (research && !access.features.research) return featureOffText('research', this.offByDevice(user, deviceId, 'research'))
-    const q = this.usage.check(user.id, user.role)
-    if (q.state === 'blocked') return `Its owner has reached ${q.what}.`
+    const q = this.usage.check(user.id, user.role, Date.now(), deviceId)
+    if (q.state === 'blocked') return q.device ? `The device it was set up on has reached ${q.what.replace('this device’s', 'its')}.` : `Its owner has reached ${q.what}.`
     return null
   }
 
@@ -545,6 +552,7 @@ export class WebServer {
       while (a.length < n) a.push(undefined)
       return { value: await fn(...a, user.id) }
     }
+    if (ch === 'web:usage') return { value: this.myDeviceUsage(user, deviceId) }
     const p = this.o.personal
     if (!p) return undefined
     if (ch === 'web:push') return { value: await this.pushCall(user, String(args[0]), args[1], args[2]) }
@@ -889,6 +897,7 @@ export class WebServer {
     })
     // answered for each person in personalCall; registered so the call is known
     h.set('web:push', () => null)
+    h.set('web:usage', () => null)
     h.set('web:listDir', (p) => listDir(typeof p === 'string' && p ? p : workspaceDir()))
     h.set('web:mkdir', (parent, name) => {
       const n = String(name)
@@ -940,6 +949,10 @@ export class WebServer {
   }
 
   private ip(req: IncomingMessage): string {
+    if (this.fromOwnProxy(req)) {
+      const v = req.headers['x-photon-ip']
+      if (typeof v === 'string' && /^[0-9a-f:.]{2,45}$/i.test(v.trim())) return v.trim()
+    }
     if (this.o.trustProxy) {
       const cf = req.headers['cf-connecting-ip']
       if (typeof cf === 'string' && cf) return cf
@@ -947,6 +960,18 @@ export class WebServer {
       if (typeof xff === 'string' && xff) return xff.split(',')[0].trim()
     }
     return req.socket.remoteAddress ?? 'unknown'
+  }
+
+  /** The request came through our own Worker (it sent the shared proxy secret). */
+  private fromOwnProxy(req: IncomingMessage): boolean {
+    const v = req.headers['x-photon-proxy-secret']
+    if (!this.o.proxySecret || typeof v !== 'string' || v.length !== this.o.proxySecret.length) return false
+    return timingSafeEqual(Buffer.from(v), Buffer.from(this.o.proxySecret))
+  }
+
+  /** Where a request came from, when the proxy in front says ("Chennai, India"). */
+  private place(req: IncomingMessage): string {
+    return placeFromHeaders(req.headers, { trustProxy: this.o.trustProxy, proxySecret: this.fromOwnProxy(req) ? this.o.proxySecret : undefined })
   }
 
   private cookie(name: string, value: string, maxAge: number | null): string {
@@ -1072,6 +1097,7 @@ export class WebServer {
       if (d.token) res.setHeader('Set-Cookie', this.cookie(DEVICE_COOKIE, d.token, DEVICE_COOKIE_AGE))
     }
     const deviceId = session.deviceId!
+    this.auth.notePlace(deviceId, this.place(req))
 
     // ---- a new device waiting for an admin: only the waiting page
     if (signed.pending) {
@@ -1277,7 +1303,9 @@ export class WebServer {
     const usage = {
       today: this.usage.totals(this.usage.since(dayStart(now), user.id)),
       month: this.usage.totals(this.usage.since(monthStart(now), user.id)),
-      bars: this.usage.progress(user.id, user.role, now)
+      bars: this.usage.progress(user.id, user.role, now),
+      devices: this.deviceUsageRows(monthStart(now), { userId: user.id, currentDevice }),
+      admin: user.role === 'admin'
     }
     return accountPage({ user, devices: this.deviceRows(user.id, currentDevice), usage, activity: this.auditRows(this.auditLog.forUser(user.id)), passkeys: this.auth.listPasskeys(user.id), backup: { ...this.auth.backupCodesLeft(user.id), fresh: freshBackupCodes }, sync: this.o.sync && user.role !== 'guest' ? { keys: this.syncKeys.list(user.id), fresh: freshSyncKey, address: this.o.publicUrl || this.lastOrigin } : undefined, apps: user.role !== 'guest' ? { keys: this.appKeys.list(user.id), fresh: freshAppKey, address: this.o.publicUrl || this.lastOrigin } : undefined, notice, error })
   }
@@ -1328,6 +1356,7 @@ export class WebServer {
       name: this.auth.deviceName(d),
       detail: describeAgent(d.agent).label,
       ip: d.ip,
+      place: d.place || placeOfIp(d.ip),
       firstSeen: d.firstSeen,
       lastSeen: d.lastSeen,
       status: d.status,
@@ -1336,6 +1365,105 @@ export class WebServer {
       current: d.id === currentDevice,
       owner: userId ? undefined : (this.auth.getUser(d.userId)?.username ?? '?')
     }))
+  }
+
+  /** A device's name for messages and the activity log: its own name, or its app key's. */
+  private deviceLabel(id: string | undefined): string {
+    if (!id) return 'Unknown device'
+    if (id.startsWith('key:')) {
+      const k = this.appKeys.byId(id.slice(4))
+      return k ? `${k.name} (app key)` : 'A removed app key'
+    }
+    const d = this.auth.getDevice(id)
+    return d ? this.auth.deviceName(d) : 'A forgotten device'
+  }
+
+  /**
+   * The "By device" rows: every device (of one person, or everyone's) with what it used since `from`,
+   * plus app keys and forgotten devices that used something. Most used first, then most recently seen.
+   */
+  private deviceUsageRows(from: number, o: { userId?: string; currentDevice?: string; forms?: boolean }): DeviceUsageRow[] {
+    const now = Date.now()
+    const events = this.usage.since(from, o.userId)
+    const byDevice = this.usage.groupBy(events, (e) => e.deviceId ?? '')
+    const todayBy = this.usage.groupBy(
+      events.filter((e) => e.t >= dayStart(now)),
+      (e) => e.deviceId ?? ''
+    )
+    const all = this.usage.totals(events)
+    const allTokens = all.in + all.out
+    const online = new Set([...this.clients.values()].map((c) => c.deviceId))
+    const rows: DeviceUsageRow[] = []
+    const seen = new Set<string>()
+    const form = (key: string, label: string): QuotaForm | undefined => {
+      if (!o.forms) return undefined
+      const own = this.usage.settings.devices[key]
+      return { scope: 'device:' + key, label, quota: own ?? this.usage.settings.deviceDefault ?? {}, inherited: !own }
+    }
+    const add = (r: Omit<DeviceUsageRow, 'totals' | 'today' | 'share' | 'bars' | 'quota'>): void => {
+      seen.add(r.key)
+      const totals = byDevice.get(r.key) ?? emptyTotals()
+      rows.push({
+        ...r,
+        totals,
+        today: todayBy.get(r.key) ?? emptyTotals(),
+        share: allTokens ? (totals.in + totals.out) / allTokens : 0,
+        bars: r.key ? this.usage.deviceProgress(r.key, now) : [],
+        quota: r.key ? form(r.key, r.name) : undefined
+      })
+    }
+    for (const d of this.auth.listDevices(o.userId))
+      add({
+        key: d.id,
+        name: this.auth.deviceName(d),
+        detail: describeAgent(d.agent).label,
+        place: d.place || placeOfIp(d.ip),
+        owner: o.userId ? undefined : this.auth.getUser(d.userId)?.username,
+        lastSeen: d.lastSeen,
+        current: d.id === o.currentDevice,
+        online: online.has(d.id),
+        status: d.status
+      })
+    const keyOwners = o.userId ? [o.userId] : this.auth.listUsers().map((u) => u.id)
+    for (const uid of keyOwners)
+      for (const k of this.appKeys.list(uid))
+        if (byDevice.has('key:' + k.id) || this.usage.settings.devices['key:' + k.id])
+          add({ key: 'key:' + k.id, name: k.name, detail: 'App key', place: '', owner: o.userId ? undefined : this.auth.getUser(uid)?.username, lastSeen: k.lastUsedAt })
+    for (const [key] of byDevice)
+      if (!seen.has(key))
+        add({ key, name: key ? (key.startsWith('key:') ? 'A removed app key' : 'A forgotten device') : 'Before devices were counted', detail: '', place: '', owner: o.userId ? undefined : this.ownerOfEvents(events, key) })
+    const tok = (r: DeviceUsageRow): number => r.totals.in + r.totals.out
+    return rows.sort((a, b) => tok(b) - tok(a) || b.totals.messages - a.totals.messages || (b.lastSeen ?? 0) - (a.lastSeen ?? 0))
+  }
+
+  /** Settings → Usage in the browser version: what each of your devices used today, in 7 and in 30 days. */
+  private myDeviceUsage(user: WebUser, deviceId?: string): WebDeviceUsage {
+    const now = Date.now()
+    const periods = { today: dayStart(now), week: dayStart(now) - 6 * 86_400_000, month: dayStart(now) - 29 * 86_400_000 }
+    const rows = Object.fromEntries(Object.entries(periods).map(([k, from]) => [k, new Map(this.deviceUsageRows(from, { userId: user.id, currentDevice: deviceId }).map((r) => [r.key, r]))])) as Record<keyof typeof periods, Map<string, DeviceUsageRow>>
+    const t = (r?: DeviceUsageRow): WebUsagePeriod => ({ messages: r?.totals.messages ?? 0, tokens: (r?.totals.in ?? 0) + (r?.totals.out ?? 0), cost: r?.totals.cost ?? 0, share: r?.share ?? 0 })
+    return {
+      account: this.usage.progress(user.id, user.role, now),
+      devices: [...rows.month.values()].map((r) => ({
+        id: r.key,
+        name: r.name,
+        detail: r.detail,
+        place: r.place,
+        lastSeen: r.lastSeen,
+        current: !!r.current,
+        online: !!r.online,
+        today: t(rows.today.get(r.key)),
+        week: t(rows.week.get(r.key)),
+        month: t(r),
+        limits: r.bars
+      })),
+      manage: user.role === 'admin' ? '/admin/usage#by-device' : '/account#by-device'
+    }
+  }
+
+  private ownerOfEvents(events: UsageEvent[], deviceKey: string): string | undefined {
+    const e = events.find((x) => (x.deviceId ?? '') === deviceKey)
+    return e ? this.auth.getUser(e.userId)?.username : undefined
   }
 
   // ---------------------------------------------------------------- admin pages
@@ -1470,12 +1598,11 @@ export class WebServer {
     return adminDevicesPage({ devices: this.deviceRows(undefined, currentDevice), rules: { ...this.auth.settings, choices: SETTING_CHOICES }, ...extra })
   }
 
-  private usageHtml(days: number, extra: { notice?: string; error?: string } = {}): string {
+  private usageHtml(days: number, extra: { notice?: string; error?: string } = {}, currentDevice?: string): string {
     const now = Date.now()
     const from = dayStart(now) - (days - 1) * 86_400_000
     const events = this.usage.since(from)
     const users = this.auth.listUsers()
-    const devices = new Map(this.auth.listDevices().map((d) => [d.id, d]))
     const byDay = this.usage.groupBy(events, (e) => String(dayStart(e.t)))
     const chart = Array.from({ length: days }, (_, i) => {
       const day = from + i * 86_400_000
@@ -1490,12 +1617,6 @@ export class WebServer {
         return { key: u.username, label: u.name, detail: `${u.username} · ${u.role}`, totals: byUser.get(u.id) ?? this.usage.totals([]), bars: this.usage.progress(u.id, u.role, now), quota }
       })
       .sort((a, b) => b.totals.in + b.totals.out - (a.totals.in + a.totals.out) || b.totals.messages - a.totals.messages)
-    const deviceRows: UsageRow[] = [...this.usage.groupBy(events, (e) => e.deviceId ?? '')]
-      .map(([id, t]) => {
-        const d = devices.get(id)
-        return { key: id || 'none', label: d ? this.auth.deviceName(d) : id ? 'A forgotten device' : 'Unknown device', detail: d ? (this.auth.getUser(d.userId)?.username ?? '') : undefined, totals: t }
-      })
-      .sort((a, b) => b.totals.in + b.totals.out - (a.totals.in + a.totals.out))
     const engineLabel: Record<string, string> = { claude: 'Claude Code', deepseek: 'DeepSeek', opencode: 'OpenCode', gemini: 'Gemini CLI', codex: 'Codex' }
     const models: UsageRow[] = [...this.usage.groupBy(events, (e) => `${e.engine}\u0000${e.model}`)]
       .map(([k, t]) => {
@@ -1515,9 +1636,10 @@ export class WebServer {
       },
       chart,
       people,
-      devices: deviceRows,
+      devices: this.deviceUsageRows(from, { currentDevice, forms: true }),
       models,
       roleQuotas,
+      deviceDefault: { scope: 'devices', label: 'Every device (default)', quota: this.usage.settings.deviceDefault ?? {} },
       rates,
       ...extra
     })
@@ -1529,7 +1651,7 @@ export class WebServer {
       if (path === '/admin') return html(res, 200, this.adminHtml(user))
       if (path === '/admin/devices') return html(res, 200, this.devicesHtml(user, currentDevice))
       const days = [7, 30, 90].includes(Number(url.searchParams.get('days'))) ? Number(url.searchParams.get('days')) : 30
-      if (path === '/admin/usage') return html(res, 200, this.usageHtml(days))
+      if (path === '/admin/usage') return html(res, 200, this.usageHtml(days, {}, currentDevice))
       if (path === '/admin/activity') return html(res, 200, this.activityHtml(url))
       if (path === '/admin/server') return html(res, 200, await this.serverHtml())
       if (path === '/admin/features') return html(res, 200, this.featuresHtml(url.searchParams.get('scope') ?? ''))
@@ -1651,6 +1773,7 @@ export class WebServer {
         case 'forget':
           this.auth.forgetDevice(d.id)
           this.features.forgetDevice(d.id)
+          this.usage.forgetDevice(d.id)
           done = `${name} is forgotten and signed out.`
           break
         default:
@@ -1688,17 +1811,40 @@ export class WebServer {
       for (const k of Object.keys(q) as (keyof Quota)[]) if (q[k] === undefined) delete q[k]
       const role = /^role:(admin|member|guest)$/.exec(scope)?.[1] as Role | undefined
       const target = scope.startsWith('user:') ? this.auth.getUser(scope.slice(5)) : undefined
-      if (role) this.usage.settings.roles[role] = q
-      else if (target) {
-        if (f.inherit === '1') delete this.usage.settings.users[target.id]
+      const devKey = scope.startsWith('device:') ? scope.slice(7) : undefined
+      const device = devKey && !devKey.startsWith('key:') ? this.auth.getDevice(devKey) : undefined
+      const appKey = devKey?.startsWith('key:') ? this.appKeys.byId(devKey.slice(4)) : undefined
+      const inherit = f.inherit === '1'
+      const lim = inherit
+        ? devKey
+          ? 'uses the default for every device'
+          : 'uses the role’s limits'
+        : [q.dailyTokens ? `${q.dailyTokens} tokens a day` : '', q.dailyCost ? `$${q.dailyCost} a day` : '', q.monthlyCost ? `$${q.monthlyCost} a month` : ''].filter(Boolean).join(', ') || 'no limits'
+      let who: string
+      let auditTarget: AuditTarget
+      if (role) {
+        this.usage.settings.roles[role] = q
+        who = `every ${role}`
+        auditTarget = { kind: 'server', name: who }
+      } else if (target) {
+        if (inherit) delete this.usage.settings.users[target.id]
         else this.usage.settings.users[target.id] = q
-      } else return html(res, 400, this.usageHtml(30, { error: 'Unknown limit' }))
+        who = target.username
+        auditTarget = this.userTarget(target)
+      } else if (scope === 'devices') {
+        this.usage.settings.deviceDefault = q
+        who = 'every device'
+        auditTarget = { kind: 'server', name: who }
+      } else if (devKey && (device || appKey)) {
+        if (inherit) delete this.usage.settings.devices[devKey]
+        else this.usage.settings.devices[devKey] = q
+        who = this.deviceLabel(devKey)
+        auditTarget = { kind: 'device', id: devKey, name: who }
+      } else return html(res, 400, this.usageHtml(30, { error: 'Unknown limit' }, currentDevice))
       this.usage.saveSettings()
-      const who = role ? `every ${role}` : target!.username
-      log('info', `web: ${user.username} set limits for ${who}: ${JSON.stringify(f.inherit === '1' ? 'role default' : q)}`)
-      const lim = f.inherit === '1' ? 'uses the role’s limits' : [q.dailyTokens ? `${q.dailyTokens} tokens a day` : '', q.dailyCost ? `$${q.dailyCost} a day` : '', q.monthlyCost ? `$${q.monthlyCost} a month` : ''].filter(Boolean).join(', ') || 'no limits'
-      this.record('limits.changed', { req, user, deviceId: currentDevice, target: target ? this.userTarget(target) : { kind: 'server', name: `every ${role}` }, detail: lim })
-      return html(res, 200, this.usageHtml(30, { notice: `Limits saved for ${who}.` }))
+      log('info', `web: ${user.username} set limits for ${who}: ${JSON.stringify(inherit ? 'default' : q)}`)
+      this.record('limits.changed', { req, user, deviceId: currentDevice, target: auditTarget, detail: lim })
+      return html(res, 200, this.usageHtml(30, { notice: `Limits saved for ${who}.` }, currentDevice))
     }
     if (path === '/admin/usage/rates') {
       for (const e of ['deepseek', 'opencode', 'gemini', 'codex']) {
@@ -1709,7 +1855,7 @@ export class WebServer {
       this.usage.saveSettings()
       const rates = Object.entries(this.usage.settings.rates).map(([e, r]) => `${e} $${r.in} in / $${r.out} out`)
       this.record('rates.changed', { req, user, deviceId: currentDevice, detail: rates.join(', ') || 'none' })
-      return html(res, 200, this.usageHtml(30, { notice: 'Rates saved. They apply to replies from now on.' }))
+      return html(res, 200, this.usageHtml(30, { notice: 'Rates saved. They apply to replies from now on.' }, currentDevice))
     }
     if (path === '/admin/invite/revoke') {
       const gone = this.auth.listInvites().find((i) => i.id === f.id)

@@ -79,6 +79,19 @@ h3{font-size:14px;margin:18px 0 4px}
 .pills a{padding:5px 12px;border:1px solid var(--border);border-radius:999px;text-decoration:none;color:var(--muted);font-size:13px}
 .pills a[aria-current]{background:var(--accent);border-color:var(--accent);color:#fff}
 .bars{margin:8px 0}
+.dlist{list-style:none;padding:0;margin:8px 0}
+.dlist>li{border-top:1px solid var(--border);padding:12px 0}
+.dlist>li:last-child{border-bottom:1px solid var(--border)}
+.dhead{display:flex;gap:12px;justify-content:space-between;align-items:flex-start}
+.dname{font-weight:600}
+.dnums{text-align:right;white-space:nowrap;font-size:14px}
+.dnums b{font-size:16px}
+.share{height:4px;border-radius:2px;background:rgba(128,128,128,.14);overflow:hidden;margin-top:8px}
+.share>span{display:block;height:100%;background:var(--accent);opacity:.55}
+.dlist details{margin-top:6px;font-size:14px}
+.dlist summary{cursor:pointer;color:var(--accent);font-size:13px}
+.dlist .quota{margin-top:6px}
+@media (max-width:520px){.dhead{flex-direction:column;gap:4px}.dnums{text-align:left}}
 .qbar{margin:6px 0;font-size:13px}
 .qrow{display:flex;justify-content:space-between;gap:8px}
 @media (hover:none) and (pointer:coarse){select,input.small-input{font-size:16px}}
@@ -255,7 +268,7 @@ export function linkGonePage(): string {
 export function accountPage(o: {
   user: { username: string; name: string; role: RoleName; expiresAt?: number }
   devices: DeviceRow[]
-  usage?: { today: UsageTotalsView; month: UsageTotalsView; bars: QuotaBar[] }
+  usage?: { today: UsageTotalsView; month: UsageTotalsView; bars: QuotaBar[]; devices: DeviceUsageRow[]; admin: boolean }
   activity?: AuditRow[]
   passkeys?: PasskeyRow[]
   backup?: { left: number; madeAt?: number; fresh?: string[] }
@@ -280,7 +293,7 @@ ${o.passkeys ? myPasskeys(o.passkeys, now) : ''}
 ${o.backup ? myBackupCodes(o.backup, now) : ''}
 ${o.sync ? mySyncKeys(o.sync, now) : ''}
 ${o.apps ? myAppKeys(o.apps, now) : ''}
-${o.usage ? myUsage(o.usage) : ''}
+${o.usage ? myUsage(o.usage, now) : ''}
 ${
   o.activity
     ? `<h2>Recent activity</h2>
@@ -574,6 +587,8 @@ export interface DeviceRow {
   /** "Chrome on Windows" when the owner renamed it */
   detail: string
   ip: string
+  /** "Chennai, India", "Tailscale", "Local network", or empty */
+  place?: string
   firstSeen: number
   lastSeen: number
   status: 'approved' | 'pending' | 'blocked'
@@ -598,7 +613,7 @@ function myDevices(devices: DeviceRow[], now: number): string {
   if (!devices.length) return '<p class="muted">No devices yet.</p>'
   return `<table class="devices">${devices
     .map(
-      (d) => `<tr data-device="${esc(d.id)}"><td><b>${esc(d.name)}</b>${d.current ? ' <span class="muted">(this one)</span>' : ''}<br><small class="muted">${d.name === d.detail ? '' : esc(d.detail) + ' · '}${esc(d.ip)}</small><br><small>${deviceStatus(d, now)}</small></td>
+      (d) => `<tr data-device="${esc(d.id)}"><td><b>${esc(d.name)}</b>${d.current ? ' <span class="muted">(this one)</span>' : ''}<br><small class="muted">${d.name === d.detail ? '' : esc(d.detail) + ' · '}${d.place ? esc(d.place) + ' · ' : ''}${esc(d.ip)}</small><br><small>${deviceStatus(d, now)}</small></td>
 <td><div class="row">
 <form method="post" action="/account/device" class="row">${hidden('id', d.id)}${hidden('action', 'rename')}<input type="text" name="name" class="plain small-input" maxlength="60" placeholder="Name it" aria-label="Name for ${esc(d.name)}" value="${esc(d.name === d.detail ? '' : d.name)}"><button type="submit" class="secondary btn-sm">Rename</button></form>
 ${d.sessions && !d.current ? `<form method="post" action="/account/device">${hidden('id', d.id)}${hidden('action', 'signout')}<button type="submit" class="secondary btn-sm">Sign out</button></form>` : ''}
@@ -641,7 +656,7 @@ export function adminDevicesPage(o: { devices: DeviceRow[]; rules: RulesView; no
   const row = (d: DeviceRow): string => `<tr data-device="${esc(d.id)}" data-owner="${esc(d.owner ?? '')}">
 <td><b>${esc(d.name)}</b>${d.current ? ' <span class="muted">(this one)</span>' : ''}${d.name === d.detail ? '' : `<br><small class="muted">${esc(d.detail)}</small>`}</td>
 <td>${esc(d.owner ?? '')}</td>
-<td><small>${esc(d.ip)}<br><span class="muted">first seen ${relative(d.firstSeen, now)}</span></small></td>
+<td><small>${d.place ? `${esc(d.place)}<br>` : ''}${esc(d.ip)}<br><span class="muted">first seen ${relative(d.firstSeen, now)}</span></small></td>
 <td><small>${deviceStatus(d, now)}</small></td>
 <td><div class="row">
 ${d.status === 'pending' ? btn(d, 'approve', 'Approve', 'primary') : ''}
@@ -699,7 +714,7 @@ export interface QuotaBar {
 }
 
 export const fmtTokens = (n: number): string => (n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(n >= 1e4 ? 0 : 1) + 'k' : String(Math.round(n)))
-export const fmtUsd = (n: number): string => (n === 0 ? '$0' : n < 0.01 ? '<$0.01' : '$' + n.toFixed(n < 10 ? 2 : n < 1000 ? 1 : 0))
+export const fmtUsd = (n: number): string => (n === 0 ? '$0' : n < 0.01 ? '<$0.01' : Number.isInteger(n) ? '$' + n : '$' + n.toFixed(n < 10 ? 2 : n < 1000 ? 1 : 0))
 
 function bars(list: QuotaBar[]): string {
   if (!list.length) return ''
@@ -717,10 +732,17 @@ function cards(t: UsageTotalsView, label: string): string {
 }
 
 /** "Your usage" on the account page. */
-export function myUsage(o: { today: UsageTotalsView; month: UsageTotalsView; bars: QuotaBar[] }): string {
+export function myUsage(o: { today: UsageTotalsView; month: UsageTotalsView; bars: QuotaBar[]; devices?: DeviceUsageRow[]; admin?: boolean }, now = Date.now()): string {
   return `<h2>Your usage</h2>
 <div class="cards">${cards(o.today, 'Today')}${cards(o.month, 'This month')}</div>
-${o.bars.length ? bars(o.bars) : '<p class="muted small">No limits are set for your account.</p>'}`
+${o.bars.length ? bars(o.bars) : '<p class="muted small">No limits are set for your account.</p>'}
+${
+  o.devices
+    ? `<h3 id="by-device">By device</h3>
+<p class="small muted" style="margin:0">What each of your devices used this month.${o.devices.some((d) => d.bars.length) ? ' Some have their own limits, on top of your account’s.' : ''}</p>
+${deviceUsageList(o.devices, { period: 'this month', now, editLink: o.admin ? '/admin/usage#by-device' : undefined })}`
+    : ''
+}`
 }
 
 /** Inline SVG bar chart of tokens per day, no scripts. */
@@ -763,8 +785,48 @@ function quotaForm(f: QuotaForm): string {
 <div><label>Tokens a day</label><input type="text" inputmode="numeric" name="dailyTokens" class="plain" placeholder="No limit" value="${v(f.quota.dailyTokens)}" aria-label="Tokens a day for ${esc(f.label)}"></div>
 <div><label>$ a day</label><input type="text" inputmode="decimal" name="dailyCost" class="plain" placeholder="No limit" value="${v(f.quota.dailyCost)}" aria-label="Dollars a day for ${esc(f.label)}"></div>
 <div><label>$ a month</label><input type="text" inputmode="decimal" name="monthlyCost" class="plain" placeholder="No limit" value="${v(f.quota.monthlyCost)}" aria-label="Dollars a month for ${esc(f.label)}"></div>
-<div class="row" style="align-items:flex-end"><button type="submit" class="secondary btn-sm">Save</button>${f.scope.startsWith('user:') && !f.inherited ? `<button type="submit" name="inherit" value="1" class="secondary btn-sm">Use role’s</button>` : ''}</div>
+<div class="row" style="align-items:flex-end"><button type="submit" class="secondary btn-sm">Save</button>${(f.scope.startsWith('user:') || f.scope.startsWith('device:')) && !f.inherited ? `<button type="submit" name="inherit" value="1" class="secondary btn-sm">${f.scope.startsWith('device:') ? 'Use default' : 'Use role’s'}</button>` : ''}</div>
 </div></form>`
+}
+
+/** One device on a "By device" list: who and where, its usage in the period, and its own limits. */
+export interface DeviceUsageRow {
+  /** device id, key:<app key id>, or '' (from before devices were counted) */
+  key: string
+  name: string
+  /** "Chrome on Windows", "App key", … */
+  detail: string
+  place: string
+  owner?: string
+  lastSeen?: number
+  current?: boolean
+  online?: boolean
+  status?: 'approved' | 'pending' | 'blocked'
+  totals: UsageTotalsView
+  today: UsageTotalsView
+  /** this device's share of the period's tokens, 0 to 1 */
+  share: number
+  bars: QuotaBar[]
+  /** admins: the device's limits form */
+  quota?: QuotaForm
+}
+
+/** The "By device" list, as in Claude's settings: name and place, when it was last used, and what it used. */
+export function deviceUsageList(rows: DeviceUsageRow[], o: { period: string; now: number; editLink?: string }): string {
+  if (!rows.length) return '<p class="muted">No devices have been used in this period.</p>'
+  return `<ul class="dlist">${rows
+    .map((r) => {
+      const where = [r.name === r.detail ? '' : r.detail, r.place, r.owner].filter((x): x is string => !!x).map(esc).join(' · ')
+      const seen = r.status === 'pending' ? '<span class="badge admin">Waiting for approval</span>' : r.status === 'blocked' ? '<span class="badge off">Blocked</span>' : r.online ? '<span class="badge on">Online now</span>' : r.lastSeen ? `Last used ${esc(relative(r.lastSeen, o.now))}` : ''
+      const t = r.totals
+      return `<li data-device-usage="${esc(r.key || 'none')}"><div class="dhead"><div><div class="dname">${esc(r.name)}${r.current ? ' <span class="muted small">(this one)</span>' : ''}</div>${where ? `<div class="muted small">${where}</div>` : ''}<div class="muted small">${seen}</div></div>
+<div class="dnums"><b>${fmtTokens(t.in + t.out)}</b> tokens<br><span class="muted small">${t.messages} message${t.messages === 1 ? '' : 's'} · ${fmtUsd(t.cost)} ${esc(o.period)}</span>${r.today.messages || r.today.in + r.today.out ? `<br><span class="muted small">today ${fmtTokens(r.today.in + r.today.out)} · ${fmtUsd(r.today.cost)}</span>` : ''}</div></div>
+<div class="share" title="${Math.round(r.share * 100)}% of all tokens ${esc(o.period)}"><span style="width:${Math.round(Math.min(1, r.share) * 100)}%"></span></div>
+${r.bars.length ? bars(r.bars) : ''}
+${r.quota ? `<details${r.quota.inherited ? '' : ' open'}><summary>${r.quota.inherited ? (r.bars.length ? 'Limits for this device (uses the default for every device)' : 'Set limits for this device') : r.bars.length ? 'Limits for this device (own)' : 'No limits on this device (its own setting)'}</summary>${quotaForm(r.quota)}</details>` : ''}
+</li>`
+    })
+    .join('')}</ul>${o.editLink ? `<p class="small"><a href="${esc(o.editLink)}">Set limits for each device</a></p>` : ''}`
 }
 
 export function adminUsagePage(o: {
@@ -773,9 +835,11 @@ export function adminUsagePage(o: {
   totals: { today: UsageTotalsView; week: UsageTotalsView; range: UsageTotalsView }
   chart: { day: number; tokens: number; cost: number; messages: number }[]
   people: (UsageRow & { quota: QuotaForm })[]
-  devices: UsageRow[]
+  devices: DeviceUsageRow[]
   models: UsageRow[]
   roleQuotas: QuotaForm[]
+  deviceDefault: QuotaForm
+  now?: number
   rates: { engine: string; label: string; in: number; out: number }[]
   notice?: string
   error?: string
@@ -800,18 +864,24 @@ ${notice(o.notice)}${err(o.error)}
 ${dayChart(o.chart)}
 <p class="muted small">Costs are estimates: Claude Code reports what a reply would cost at API prices (on a subscription you don't pay that per reply), and DeepSeek and OpenCode use the rates below. Days are in UTC.</p>
 
-<h2>People</h2>
+<nav class="pills" aria-label="On this page" style="margin:14px 0 0"><a href="#by-person">By person</a><a href="#by-device">By device</a><a href="#models">Models</a><a href="#limits">Limits</a></nav>
+
+<h2 id="by-person">By person</h2>
 ${table(o.people, 'Person')}
 
-<h2>Devices</h2>
-${table(o.devices, 'Device')}
+<h2 id="by-device">By device</h2>
+<p class="small">Every browser and app key that's signed in or was used, most used first. A device can have its own limits, checked alongside its owner's: a message stops at whichever is reached first.</p>
+${deviceUsageList(o.devices, { period: `in ${o.days} days`, now: o.now ?? Date.now() })}
 
-<h2>Engines and models</h2>
+<h2 id="models">Engines and models</h2>
 ${table(o.models, 'Model')}
 
-<h2>Limits</h2>
+<h2 id="limits">Limits</h2>
 <p>A message is refused once someone reaches a limit, and they get a warning at 80%. Leave a box empty for no limit. Limits for a person replace their role's.</p>
 ${o.roleQuotas.map((f) => `<h3>${esc(f.label)}</h3>${quotaForm(f)}`).join('')}
+<h3 id="device-default">${esc(o.deviceDefault.label)}</h3>
+<p class="small muted" style="margin:0">Applies to each device on its own, on top of its owner's limits. A device's own limits (under By device) replace this.</p>
+${quotaForm(o.deviceDefault)}
 ${o.people.map((p) => `<h3>${esc(p.label)} <span class="muted small">${p.quota.inherited ? '(uses the role’s limits)' : '(own limits)'}</span></h3>${quotaForm(p.quota)}`).join('')}
 
 <h2>Rates for cost estimates</h2>
