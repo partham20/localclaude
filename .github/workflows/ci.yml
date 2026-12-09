@@ -140,7 +140,7 @@ jobs:
           set -x
           run() { docker exec -u 1000:1000 lcu /usr/local/lib/photon/photon-runas "$@"; }
           # Photon itself runs as uid 1000, not root
-          docker exec lcu sh -c 'for p in /proc/[0-9]*; do tr "\0" " " < $p/cmdline | grep -q "electron/dist/electron" && stat -c %u $p; done' | sort -u | tee uids
+          docker exec lcu sh -c 'for p in /proc/[0-9]*; do case "$(tr "\0" " " < $p/cmdline 2>/dev/null)" in /app/node_modules/electron/dist/electron*) stat -c %u $p;; esac; done' | sort -u | tee uids
           [ "$(cat uids)" = 1000 ]
           # no other program in the image can raise privileges
           [ -z "$(docker exec lcu find / -xdev -type f -perm /6000 ! -path /usr/local/lib/photon/photon-runas)" ]
