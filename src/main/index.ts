@@ -103,6 +103,7 @@ import { ChatSyncSide } from './chatSync'
 import { SyncController } from './syncController'
 import { cancelBrowserSignIn, signInWithBrowser } from './connectBrowser'
 import { transcriptExists as claudeTranscriptExists } from './transcripts'
+import { accountUrl, focusAccountWindow, openAccountWindow } from './accountWindow'
 
 // Artifact previews load from artifact://view/<chat>/<artifact>/<version> in a sandboxed frame;
 // chat images from lcimg://chat/<chat>/<image> (decrypted on request).
@@ -129,6 +130,11 @@ if (!app.requestSingleInstanceLock()) app.quit()
 if (process.platform === 'win32') app.setAppUserModelId('com.parthasarathym.localclaude')
 /** End-to-end tests: hidden window, no global shortcut, no notifications. */
 const TEST_MODE = !!process.env.LOCALCLAUDE_TEST_MODE
+/**
+ * The desktop app signs in to your Photon account, like the website, phone and VS Code (see accountWindow.ts),
+ * and runs nothing else on this computer. Null: the local app (--local, development and tests).
+ */
+const ACCOUNT = SERVER ? null : accountUrl({ argv: process.argv, env: process.env, userData: app.getPath('userData') })
 captureMainProcess()
 
 let win: BrowserWindow | null = null
@@ -1281,6 +1287,11 @@ function applyQuickShortcut(accelerator: string): void {
 
 app.whenReady().then(() => {
   log('info', `Photon ${app.getVersion()} starting (Electron ${process.versions.electron}, ${process.platform} ${process.arch})`)
+  if (ACCOUNT) {
+    log('info', `account app: ${ACCOUNT}`)
+    openAccountWindow(ACCOUNT, { testMode: TEST_MODE })
+    return
+  }
   store.open()
   if (!store.lock.ok) log('warn', 'data locked:', store.lock.reason ?? '')
   else {
@@ -1379,7 +1390,7 @@ app.whenReady().then(() => {
   scheduler.start()
 })
 
-app.on('second-instance', () => bringToFront())
+app.on('second-instance', () => (ACCOUNT ? focusAccountWindow() : bringToFront()))
 // server mode has no windows; it runs until stopped
 if (SERVER) process.on('SIGTERM', () => app.quit())
 

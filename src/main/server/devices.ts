@@ -18,10 +18,12 @@ export function describeAgent(ua: string): { browser: string; os: string; label:
               : /Linux/.test(a)
                 ? 'Linux'
                 : ''
-  const browser = /Edg(e|A|iOS)?\//.test(a)
-    ? 'Edge'
-    : /SamsungBrowser\//.test(a)
-      ? 'Samsung Internet'
+  const browser = /PhotonDesktop\//.test(a)
+    ? 'Photon app'
+    : /Edg(e|A|iOS)?\//.test(a)
+      ? 'Edge'
+      : /SamsungBrowser\//.test(a)
+        ? 'Samsung Internet'
       : /OPR\/|Opera/.test(a)
         ? 'Opera'
         : /Firefox\/|FxiOS\//.test(a)

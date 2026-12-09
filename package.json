@@ -1,6 +1,6 @@
 {
   "name": "localclaude",
-  "version": "1.25.0",
+  "version": "1.26.0",
   "description": "Personal desktop app for Claude, powered by Claude Code and your Claude subscription. Data stays on this machine.",
   "main": "out/main/index.js",
   "scripts": {
@@ -16,6 +16,7 @@
     "test": "esbuild test/agent.test.ts --bundle --platform=node --format=esm --outfile=test/out/agent.test.mjs --alias:electron=./test/electron-stub.js --external:@anthropic-ai/claude-agent-sdk --external:unpdf --external:cross-spawn --external:react --external:react-dom --log-level=warning && node test/out/agent.test.mjs",
     "test:e2e": "electron-vite build && node test/e2e/launch.mjs",
     "test:web": "electron-vite build && node test/e2e/web.mjs",
+    "test:account": "electron-vite build && node test/e2e/account.mjs",
     "server": "electron-vite build && electron . --server"
   },
   "author": "Parthasarathy M",
