@@ -2,7 +2,7 @@
 // user, who can only reach their own folder. A small setuid helper (docker/photon-runas.c) does the
 // switch; this file decides who a process runs as and starts it that way. With the feature off (or on
 // the desktop) nothing here does anything: every lookup answers null.
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import { claudeProjectsDir, projectDirName } from './transcripts'
@@ -77,9 +77,9 @@ export function wrapCommand(r: RunAs, bin: string, args: string[], cwd: string):
 }
 
 /** Start a program as the person (the Agent SDK's spawnClaudeCodeProcess, engines). */
-export function spawnAs(r: RunAs, bin: string, args: string[], o: { cwd?: string; env: Record<string, string | undefined>; signal?: AbortSignal }): ChildProcess {
+export function spawnAs(r: RunAs, bin: string, args: string[], o: { cwd?: string; env: Record<string, string | undefined>; signal?: AbortSignal }): ChildProcessWithoutNullStreams {
   const w = wrapCommand(r, bin, args, o.cwd || r.home)
-  return spawn(w.bin, w.args, { env: personEnv(r, o.env), stdio: ['pipe', 'pipe', 'pipe'], signal: o.signal, windowsHide: true })
+  return spawn(w.bin, w.args, { env: personEnv(r, o.env), stdio: ['pipe', 'pipe', 'pipe'], signal: o.signal, windowsHide: true }) as ChildProcessWithoutNullStreams
 }
 
 /** Run a short command as the person and wait for it. */
