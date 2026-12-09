@@ -184,6 +184,8 @@ export function openAccountWindow(origin: string, o: { testMode?: boolean; iconP
   trackWindowState(w, stateFile)
   attachContextMenu(w, false)
   makeTray(origin, o.iconPath)
+  // Windows shutting down or signing out: let the window close
+  w.on('session-end', () => (quitting = true))
   // Closing the window hides it to the tray; Photon keeps running until you choose Quit.
   w.on('close', (e) => {
     if (quitting || !tray) return

@@ -106,6 +106,7 @@ jobs:
 
       # The desktop app as installed: it signs in to that server, like the website
       - name: Desktop account sign-in
+        timeout-minutes: 6
         run: xvfb-run -a node test/e2e/account.mjs
 
   # The Docker image builds and starts (signs in nowhere; just answers its health check)

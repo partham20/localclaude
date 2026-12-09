@@ -99,6 +99,19 @@ async function launchDesktop() {
   return { app, page }
 }
 
+/** Quit as people do (the tray's Quit): closing windows only hides them to the tray now. */
+async function quitDesktop(d) {
+  if (!d) return
+  const proc = d.app.process()
+  const gone = proc.exitCode !== null ? Promise.resolve() : new Promise((r) => proc.once('exit', r))
+  await d.app.evaluate(({ app }) => setTimeout(() => app.quit(), 0)).catch(() => {})
+  const t = await Promise.race([gone.then(() => 'quit'), sleep(15000).then(() => 'stuck')])
+  if (t === 'stuck') {
+    proc.kill('SIGKILL')
+    throw new Error('the desktop app did not quit')
+  }
+}
+
 let failed = false
 let n = 0
 async function step(name, fn) {
@@ -180,7 +193,7 @@ try {
   })
 
   await step('after a restart it is still signed in', async () => {
-    await desktop.app.close()
+    await quitDesktop(desktop)
     desktop = await launchDesktop()
     page = desktop.page
     await page.waitForSelector('.side-new', { timeout: 30000 })
@@ -196,7 +209,7 @@ try {
   })
 
   await step('a first launch while the server is down says so too, then shows the sign-in', async () => {
-    await desktop.app.close()
+    await quitDesktop(desktop)
     await stopServer()
     rmSync(desktopData, { recursive: true, force: true })
     desktop = await launchDesktop()
@@ -209,7 +222,7 @@ try {
 } catch {
   failed = true
 } finally {
-  await desktop?.app.close().catch(() => {})
+  await quitDesktop(desktop).catch(() => {})
   await stopServer()
   rmSync(work, { recursive: true, force: true })
 }
