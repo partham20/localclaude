@@ -5,8 +5,8 @@
 //
 // The old self-contained desktop app (Claude Code on this computer) is still here for development and
 // tests: start with --local or LOCALCLAUDE_LOCAL=1.
-import { app, BrowserWindow, nativeTheme, screen, session, shell, type Session } from 'electron'
-import { existsSync, readFileSync } from 'node:fs'
+import { app, BrowserWindow, Menu, nativeImage, nativeTheme, Notification, screen, session, shell, Tray, type Session } from 'electron'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { attachContextMenu } from './contextMenu'
 import { fitToScreens, loadWindowState, trackWindowState } from './windowState'
@@ -83,6 +83,54 @@ function lockDown(ses: Session, origin: string): void {
 }
 
 let win: BrowserWindow | null = null
+let tray: Tray | null = null
+/** Quit was chosen (tray menu, Ctrl+Q, the OS): the window really closes then. */
+let quitting = false
+
+/**
+ * The tray (Windows, Linux) or menu bar (macOS) icon: Photon keeps running there when you close its window,
+ * so notifications and live chats carry on. Click it to bring the window back; Quit is in its menu.
+ */
+function makeTray(origin: string, iconPath: string | undefined): void {
+  if (tray) return
+  try {
+    const big = iconPath && existsSync(iconPath) ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty()
+    const icon = big.isEmpty() ? big : big.resize({ width: process.platform === 'darwin' ? 18 : 32, height: process.platform === 'darwin' ? 18 : 32, quality: 'best' })
+    tray = new Tray(icon)
+  } catch {
+    tray = null
+    return
+  }
+  tray.setToolTip('Photon')
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: 'Open Photon', click: () => focusAccountWindow() },
+      {
+        label: 'New chat',
+        click: () => {
+          focusAccountWindow()
+          void win?.webContents.loadURL(origin + '/?new=1')
+        }
+      },
+      { type: 'separator' },
+      { label: 'Quit Photon', click: () => app.quit() }
+    ])
+  )
+  // Windows and Linux: a click opens the window (macOS opens the menu, as menu bar icons do)
+  if (process.platform !== 'darwin') tray.on('click', () => focusAccountWindow())
+}
+
+/** Tell people once that closing the window leaves Photon running in the tray. */
+function toldAboutTray(): boolean {
+  const flag = join(app.getPath('userData'), 'tray-told')
+  if (existsSync(flag)) return true
+  try {
+    writeFileSync(flag, String(Date.now()))
+  } catch {
+    /* not worth failing over */
+  }
+  return false
+}
 
 export function focusAccountWindow(): void {
   if (!win || win.isDestroyed()) return
@@ -92,8 +140,11 @@ export function focusAccountWindow(): void {
 }
 
 /** Opens the account window. Links to other sites open in your browser; the window never leaves your server. */
-export function openAccountWindow(origin: string, o: { testMode?: boolean } = {}): BrowserWindow {
+export function openAccountWindow(origin: string, o: { testMode?: boolean; iconPath?: string } = {}): BrowserWindow {
   const ses = session.fromPartition('persist:photon-account')
+  app.on('before-quit', () => (quitting = true))
+  // macOS: clicking the Dock icon brings the window back
+  app.on('activate', () => focusAccountWindow())
   lockDown(ses, origin)
   // stay signed in: write the sign-in cookie to disk before the app closes
   app.once('before-quit', () => void ses.cookies.flushStore())
@@ -132,6 +183,17 @@ export function openAccountWindow(origin: string, o: { testMode?: boolean } = {}
   })
   trackWindowState(w, stateFile)
   attachContextMenu(w, false)
+  makeTray(origin, o.iconPath)
+  // Closing the window hides it to the tray; Photon keeps running until you choose Quit.
+  w.on('close', (e) => {
+    if (quitting || !tray) return
+    e.preventDefault()
+    w.hide()
+    if (!o.testMode && !toldAboutTray()) {
+      if (process.platform === 'win32') tray.displayBalloon({ title: 'Photon is still running', content: 'Click the Photon icon to open it again, or right-click it to quit.', iconType: 'info' })
+      else if (Notification.isSupported()) new Notification({ title: 'Photon is still running', body: process.platform === 'darwin' ? 'Open it again from the Dock or the menu bar.' : 'Open it again from its icon in the system tray.' }).show()
+    }
+  })
   w.on('focus', () => w.flashFrame(false))
 
   const ours = (url: string): boolean => {

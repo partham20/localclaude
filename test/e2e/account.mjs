@@ -167,6 +167,18 @@ try {
     if (desktop.app.windows().length !== before) throw new Error('a window opened for another site')
   })
 
+  await step('closing the window hides it to the tray; Photon keeps running', async () => {
+    const r = await desktop.app.evaluate(async ({ BrowserWindow }) => {
+      const w = BrowserWindow.getAllWindows()[0]
+      w.show()
+      w.close()
+      await new Promise((ok) => setTimeout(ok, 300))
+      return { left: BrowserWindow.getAllWindows().length, visible: w.isDestroyed() ? null : w.isVisible() }
+    })
+    if (r.left !== 1 || r.visible !== false) throw new Error('the window did not hide to the tray: ' + JSON.stringify(r))
+    if (!(await page.$('.side-new'))) throw new Error('the app stopped')
+  })
+
   await step('after a restart it is still signed in', async () => {
     await desktop.app.close()
     desktop = await launchDesktop()

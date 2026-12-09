@@ -71,7 +71,7 @@ Everything runs and is stored **on this machine only**. Chats, settings and MCP 
 
 - **Node.js 22+** and npm (only to build it)
 - A **Claude Pro or Max** subscription (or a Console API key)
-- Windows 10/11 x64, or a Linux desktop (glibc, x64)
+- Windows 10/11 x64, macOS 12+ (Apple silicon or Intel), or a Linux desktop (glibc, x64). The Mac build isn't notarized: open it the first time with right-click → **Open**
 
 Claude Code itself is bundled; `npm install` downloads the right native binary for your OS.
 
@@ -79,6 +79,7 @@ Claude Code itself is bundled; `npm install` downloads the right native binary f
 
 Installed, Photon opens straight on the sign-in of your Photon account at **https://chat.quarks.stream**: the server's own page, exactly as the website, the phone app and the VS Code extension show it (username and password, then your authenticator code or a passkey). After that the window is the same app as the website, your chats are kept on the server and show up on every device, and you stay signed in until you sign out. There's nothing else to choose on first launch: no Claude sign-in, token or API key on the computer.
 
+- Closing the window hides Photon to the system tray (the menu bar on a Mac); click the icon to bring it back, or choose **Quit** from its menu.
 - Links to other sites open in your browser; the window only ever shows your server.
 - If the server can't be reached, the window says so and opens by itself once it's back.
 - Your own server instead: put `{"server": "https://chat.example.com"}` in `account.json` in Photon's data folder (`%APPDATA%\LocalClaude` on Windows, `~/.config/LocalClaude` on Linux), or set `LOCALCLAUDE_ACCOUNT_URL`.

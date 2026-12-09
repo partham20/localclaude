@@ -1289,7 +1289,7 @@ app.whenReady().then(() => {
   log('info', `Photon ${app.getVersion()} starting (Electron ${process.versions.electron}, ${process.platform} ${process.arch})`)
   if (ACCOUNT) {
     log('info', `account app: ${ACCOUNT}`)
-    openAccountWindow(ACCOUNT, { testMode: TEST_MODE })
+    openAccountWindow(ACCOUNT, { testMode: TEST_MODE, iconPath: join(__dirname, '../renderer/icon.png') })
     return
   }
   store.open()
@@ -1404,5 +1404,6 @@ app.on('before-quit', () => {
 })
 app.on('will-quit', () => globalShortcut.unregisterAll())
 app.on('window-all-closed', () => {
+  // (the account app's window hides to the tray instead of closing, so this means Quit: see accountWindow.ts)
   if (!SERVER) app.quit()
 })

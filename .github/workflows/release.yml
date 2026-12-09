@@ -1,6 +1,6 @@
 name: Release
 
-# Pushing a version tag (v1.2.3) builds the Windows installer and portable zip, and the Linux AppImage, .deb and portable tar.gz on
+# Pushing a version tag (v1.2.3) builds the Windows installer and portable zip, the Linux AppImage, .deb and portable tar.gz, and the macOS .dmg and .zip (Apple silicon and Intel) on
 # GitHub, and puts them in a draft release for that tag. GitHub adds the source code to it.
 #
 # It can also be run by hand (Actions tab → Release → Run workflow): it then builds the chosen
@@ -33,6 +33,11 @@ jobs:
             target: --win
           - os: ubuntu-latest
             target: --linux
+          # macOS: Apple silicon and Intel, each built on its own kind of Mac (native modules)
+          - os: macos-latest
+            target: --mac --arm64
+          - os: macos-15-intel
+            target: --mac --x64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -69,6 +74,11 @@ jobs:
         if: runner.os == 'Linux'
         run: xvfb-run -a node test/packaged-smoke.mjs release/linux-unpacked/localclaude
 
+      - name: Launch the packaged app (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: node test/packaged-smoke.mjs "$(ls -d release/mac*/Photon.app | head -1)/Contents/MacOS/Photon"
+
       # The VS Code extension goes in the release next to the installers (built once, on Linux)
       - name: Build the VS Code extension
         if: runner.os == 'Linux'
@@ -82,6 +92,8 @@ jobs:
             release/*.exe
             release/*.AppImage
             release/*.deb
+            release/*.dmg
+            release/*-mac-*.zip
             release/*.vsix
             release/*-portable.zip
             release/*-portable.tar.gz

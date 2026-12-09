@@ -1,6 +1,6 @@
 name: Portable builds
 
-# Builds the no-install versions (Windows .zip, Linux .tar.gz and AppImage) when a pull request
+# Builds the no-install versions (Windows .zip, Linux .tar.gz and AppImage, macOS .zip) when a pull request
 # changes the packaging, or by hand from the Actions tab. Download them from the run's Artifacts.
 # Tagged releases build them too (release.yml).
 on:
@@ -30,6 +30,12 @@ jobs:
           - os: ubuntu-latest
             target: --linux tar.gz AppImage
             name: Photon-portable-linux-x64
+          - os: macos-latest
+            target: --mac zip --arm64
+            name: Photon-mac-arm64
+          - os: macos-15-intel
+            target: --mac zip --x64
+            name: Photon-mac-x64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -56,6 +62,7 @@ jobs:
         shell: bash
         run: |
           if [ "$RUNNER_OS" = Windows ]; then exe=release/win-unpacked/resources/app.asar.unpacked/node_modules/@anthropic-ai/claude-agent-sdk-win32-x64/claude.exe
+          elif [ "$RUNNER_OS" = macOS ]; then exe=$(ls -d release/mac*/Photon.app)/Contents/Resources/app.asar.unpacked/node_modules/@anthropic-ai/claude-agent-sdk-darwin-$( [ "$(uname -m)" = arm64 ] && echo arm64 || echo x64)/claude
           else exe=release/linux-unpacked/resources/app.asar.unpacked/node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude; fi
           "$exe" --version
 
@@ -68,6 +75,11 @@ jobs:
         if: runner.os == 'Linux'
         run: xvfb-run -a node test/packaged-smoke.mjs release/linux-unpacked/localclaude
 
+      - name: Launch the packaged app (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: node test/packaged-smoke.mjs "$(ls -d release/mac*/Photon.app | head -1)/Contents/MacOS/Photon"
+
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.name }}
@@ -75,6 +87,7 @@ jobs:
             release/*-portable.zip
             release/*-portable.tar.gz
             release/*.AppImage
+            release/*-mac-*.zip
           if-no-files-found: error
           # already compressed
           compression-level: 0
