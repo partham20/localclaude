@@ -50,6 +50,10 @@ jobs:
       - name: Install
         run: npm ci
 
+      # the release runs these first on every platform (macOS included)
+      - name: Unit tests
+        run: npm test
+
       - name: Build
         shell: bash
         run: npx electron-vite build && npx electron-builder ${{ matrix.target }} --publish never
