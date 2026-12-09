@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/partham20/localclaude/actions/workflows/ci.yml/badge.svg)](https://github.com/partham20/localclaude/actions/workflows/ci.yml)
 
-Photon (formerly LocalClaude) is a personal desktop app for Claude on **Windows and Linux**, powered by **Claude Code** through the official Claude Agent SDK, running on **your Claude subscription** (Pro / Max), a subscription token, or a Console API key if you'd rather pay as you go.
+Photon (formerly LocalClaude) is a personal desktop app for Claude on **Windows, macOS and Linux**, powered by **Claude Code** through the official Claude Agent SDK, running on **your Claude subscription** (Pro / Max), a subscription token, or a Console API key if you'd rather pay as you go.
 
 Everything runs and is stored **on this machine only**. Chats, settings and MCP config are encrypted with a key bound to this computer's machine ID, so copying the data folder to another PC won't open it, and nothing syncs to claude.ai.
 
