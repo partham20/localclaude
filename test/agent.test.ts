@@ -94,7 +94,7 @@ import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { MODEL_ALIASES, claudeModelMenu } from '../src/shared/models'
 import { DEFAULTS_VERSION, upgradeDefaults } from '../src/shared/defaults'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { DEFAULT_EXPORT_OPTIONS } from '../src/shared/types'
@@ -1514,7 +1514,7 @@ async function acpRewind() {
   assert.equal(saved.c.at(-1).files.length, 0)
 
   // a real OpenCode chat: edits are kept, and rewind undoes them and goes back in the conversation
-  const work = mkdtempSync(join(tmpdir(), 'lc-acp-rw-'))
+  const work = realpathSync(mkdtempSync(join(tmpdir(), 'lc-acp-rw-'))) // macOS: /var is a link to /private/var
   writeFileSync(join(work, 'notes.txt'), 'original\n')
   const st: any = memStore()
   st._s.settings.defaultEngine = 'opencode'
