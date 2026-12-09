@@ -48,6 +48,7 @@ import { query } from './sdk'
 import { importedContext } from './exporter'
 import { PROJECT_KNOWLEDGE_LIMIT_CHARS } from './limits'
 import { removeTranscript, transcriptExists } from './transcripts'
+import { copyTranscriptToPerson, homePathFor, insideDir, personTranscriptExists, removePersonTranscript, runAsForChat, spawnAs, type RunAs } from './runAs'
 import { fetchUsage } from './usage'
 import { turnUsage, type UsageBase } from './turnUsage'
 import { resolveStyle } from '../shared/styles'
@@ -316,7 +317,9 @@ class AgentSession {
 
     // the project's folders are open to every chat in it, also chats that started before it had them
     const projectDirs = project ? [project.cwd, ...(project.dirs ?? [])].filter((d): d is string => !!d) : []
-    const dirs = [...new Set([...this.meta.additionalDirs, ...projectDirs])].filter((d) => d !== this.meta.cwd && existsSync(d))
+    // separate Linux users: Claude Code runs as the chat's person, who can only reach their own folder
+    const runAs = runAsForChat(this.meta.id)
+    const dirs = [...new Set([...this.meta.additionalDirs, ...projectDirs])].filter((d) => d !== this.meta.cwd && (runAs ? insideDir(d, runAs.home) : existsSync(d)))
 
     this.abort = new AbortController()
     this.startedWithBypass = this.meta.permissionMode === 'bypassPermissions'
@@ -343,6 +346,7 @@ class AgentSession {
         : agentEnv(s.chatBilling !== 'subscription'),
       agents: design ? { 'design-screen': SCREEN_AGENT } : undefined,
       pathToClaudeCodeExecutable: resolveClaudeBinary(),
+      spawnClaudeCodeProcess: runAs ? (o) => spawnAs(runAs, o.command, o.args, { cwd: o.cwd, env: o.env, signal: o.signal }) : undefined,
       settingSources: sources,
       systemPrompt: {
         type: 'preset',
@@ -391,6 +395,7 @@ class AgentSession {
   /** Start the Claude Code process. `quiet` starts it for a control request (rewind) without showing "Starting…". */
   private ensureStarted(quiet = false): void {
     if (this.q) return
+    this.moveToPersonsFolder()
     this.startedKey = this.deps.personal?.(this.meta.id)?.accessKey
     this.queue = new AsyncQueue<SDKUserMessage>()
     this.streaming.clear()
@@ -445,6 +450,30 @@ class AgentSession {
     }
   }
 
+  /** Whether Claude Code still has a transcript of this chat (in its person's own folder with separate Linux users). */
+  private hasTranscript(sdkSessionId: string): boolean {
+    const r = runAsForChat(this.meta.id)
+    return r ? personTranscriptExists(r, sdkSessionId, this.meta.cwd) : this.deps.transcriptExists(sdkSessionId, this.meta.cwd)
+  }
+
+  /**
+   * Separate Linux users: a chat from before works in a folder its person can't reach. It moves into
+   * their own folder (where a folder of theirs was copied, or their home), and Claude Code's transcript
+   * of it is copied into their own Claude folder so it carries on where it was.
+   */
+  private moveToPersonsFolder(r: RunAs | null = runAsForChat(this.meta.id)): void {
+    if (!r) return
+    const dirs = this.meta.additionalDirs.map((d) => homePathFor(r, d)).filter((d) => insideDir(d, r.home))
+    if (insideDir(this.meta.cwd, r.home) && dirs.length === this.meta.additionalDirs.length) return
+    const from = this.meta.cwd
+    const to = insideDir(from, r.home) ? from : homePathFor(r, from)
+    if (to !== from && this.meta.sdkSessionId) {
+      const copied = copyTranscriptToPerson(r, this.meta.sdkSessionId, from, to)
+      log('info', `separate Linux users: chat ${this.meta.id} moves from ${from} to ${to}${copied ? '' : ' (no transcript to copy)'}`)
+    }
+    this.touchMeta({ cwd: to, additionalDirs: [...new Set(dirs)] })
+  }
+
   /**
    * Claude Code deleted this chat's transcript (it keeps them 30 days by default), so it can't resume.
    * Continue the chat the way imported chats do: its earlier messages go to Claude as context once.
@@ -471,7 +500,8 @@ class AgentSession {
   send(p: SendPayload): void {
     // an admin changed what this person may use, or someone else sends now: start again with their tools
     if (this.q && !this.running && this.deps.personal?.(this.meta.id)?.accessKey !== this.startedKey) this.shutdown()
-    if (!this.q && this.meta.sdkSessionId && !this.deps.transcriptExists(this.meta.sdkSessionId, this.meta.cwd)) this.recoverMissingTranscript()
+    if (!this.q) this.moveToPersonsFolder()
+    if (!this.q && this.meta.sdkSessionId && !this.hasTranscript(this.meta.sdkSessionId)) this.recoverMissingTranscript()
     const content: SDKUserMessage['message']['content'] = []
     const images: ImageRef[] = []
     const addImage = (ref: ImageRef, base64: string): void => {
@@ -763,7 +793,7 @@ class AgentSession {
     this.shutdown()
     this.keptEarlier = undefined
     this.history = r.history
-    if (r.branch?.session && r.branch.at && this.deps.transcriptExists(r.branch.session, this.meta.cwd)) {
+    if (r.branch?.session && r.branch.at && this.hasTranscript(r.branch.session)) {
       this.touchMeta({ sdkSessionId: r.branch.session, resumeAt: r.branch.at, tip: r.branch.at, imported: undefined })
     } else {
       // nowhere to resume from: the messages go to Claude as context once, and can't be rewound into
@@ -1606,7 +1636,10 @@ export class SessionManager {
   /** A temporary chat leaves nothing behind: its messages, and Claude Code's transcript of it. */
   private forgetTemporary(meta: SessionMeta): void {
     this.store.deleteSession(meta.id)
-    if (meta.sdkSessionId && !meta.engine) removeTranscript(meta.sdkSessionId, meta.cwd)
+    if (!meta.sdkSessionId || meta.engine) return
+    const r = runAsForChat(meta.id)
+    if (r) removePersonTranscript(r, meta.sdkSessionId)
+    else removeTranscript(meta.sdkSessionId, meta.cwd)
   }
   delete(id: string): void {
     const meta = this.sessions.get(id)?.meta ?? this.store.getSession(id)

@@ -54,6 +54,9 @@ export function subscriptionEnv(): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = { ...process.env }
   for (const k of STRIP) delete env[k]
   delete env.LOCALCLAUDE_API_KEY
+  // the key to Photon's own encrypted data is Photon's alone, never Claude Code's
+  delete env.LOCALCLAUDE_SECRET
+  delete env.LOCALCLAUDE_SECRET_FILE
   env.CLAUDE_AGENT_SDK_CLIENT_APP = 'localclaude/1.4.0'
   delete env.ELECTRON_RUN_AS_NODE
   // a token saved on the setup screen signs in, unless CLAUDE_CODE_OAUTH_TOKEN is set (that one wins)
@@ -180,6 +183,15 @@ function run(args: string[], timeoutMs = 20000): Promise<{ code: number | null; 
  */
 export function hasOAuthTokenEnv(): boolean {
   return !!process.env.CLAUDE_CODE_OAUTH_TOKEN?.trim()
+}
+
+/**
+ * Whether the sign-in reaches Claude Code started as another Linux user (Admin → Server → Separate Linux users):
+ * a subscription token or a Console key travels with each process. A browser sign-in is kept in the server
+ * account's own files and renews itself there, so it can't be shared.
+ */
+export function signInTravels(): boolean {
+  return hasOAuthTokenEnv() || !!savedOAuthToken || consoleKeySet()
 }
 
 /** Whether there's a Console key and where it's from, and whether a subscription token is set: never the secrets themselves. */

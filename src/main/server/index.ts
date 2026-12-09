@@ -24,7 +24,7 @@ import { OFFLINE_HTML, OFFLINE_JS, serviceWorker } from './pwa'
 import { LIMITS, RateLimiter } from './ratelimit'
 import { PASSKEY_ALGS, rpIdFor, verifyAssertion, verifyRegistration } from './webauthn'
 import { MIN_COMPRESS, StaticCache, compress, compressible, pickEncoding } from './compress'
-import { newTotpPage, adminFeaturesPage, type FeatureFormView, sharePage, sharedChatPage, type LinkRow, type ShareRow, accountPage, adminActivityPage, type AuditRow, adminDevicesPage, adminPage, adminUsagePage, type QuotaForm, type UsageRow, type DeviceUsageRow, type PlanShareView, type PlanShareRow, invitePage, pendingPage, type DeviceRow, linkGonePage, loginPage, removeUserPage, setupPage, setupTotpPage, type AdminInviteRow, adminServerPage, type HealthInfo, connectPage, connectDonePage, connectErrorPage } from './pages'
+import { newTotpPage, adminFeaturesPage, type FeatureFormView, sharePage, sharedChatPage, type LinkRow, type ShareRow, accountPage, adminActivityPage, type AuditRow, adminDevicesPage, adminPage, adminUsagePage, type QuotaForm, type UsageRow, type DeviceUsageRow, type PlanShareView, type PlanShareRow, invitePage, pendingPage, type DeviceRow, linkGonePage, loginPage, removeUserPage, setupPage, setupTotpPage, type AdminInviteRow, adminServerPage, type HealthInfo, type LinuxUsersView, connectPage, connectDonePage, connectErrorPage } from './pages'
 import { ServerBackups, UpdateCheck, RELEASES_URL, folderSize, metricsText, type Metric } from './ops'
 import { chatIdOf, checkCall, filterResult, GUEST_QUIET, guestArgs, isAdminOnly, isUnattendedMode, maySee, ROLES, type Role, type Scope } from './roles'
 import { Workspaces, type ChatAccess, type ShareLevel } from './workspaces'
@@ -39,6 +39,8 @@ import { clientKind, clientLabel, ConnectCodes, destination, handBack, keyName, 
 import { CODEX_FEATURES } from '../../shared/codex'
 import { validChatId, type ChatSyncSide } from '../chatSync'
 import type { SyncChat } from '../../shared/sync'
+import { LinuxUsers, outsideProblem, ownFolderArgs } from './linuxUsers'
+import { insideDir, setRunAsResolver } from '../runAs'
 
 export type Handler = (...args: unknown[]) => unknown
 export type ProtocolHandler = (req: Request) => Response | Promise<Response>
@@ -99,6 +101,10 @@ export interface WebServerOptions {
   publicUrl?: string
   /** chat sync with the desktop app (/sync/v1/…, signed in with a sync key from the Account page) */
   sync?: { side: ChatSyncSide; settings(): AppSettings }
+  /** whether the Claude sign-in reaches processes started as another Linux user (a token or a key, not a browser sign-in) */
+  signInTravels?: () => boolean
+  /** separate Linux users were turned on or off: chats restart under their new user */
+  onLinuxUsersChange?: () => void
 }
 
 /** What track() reads from the app's chat events. */
@@ -242,6 +248,10 @@ export class WebServer {
   private uploadsDir: string
   readonly downloadsDir: string
   private indexHtml: string | null = null
+  /** separate Linux users for everyone but admins (Admin → Server) */
+  readonly linux: LinuxUsers
+  /** people whose projects were copied into their folder in this run */
+  private linuxCopied = new Set<string>()
 
   constructor(private o: WebServerOptions) {
     this.auth = new WebAuth(join(o.dataDir, 'web'), o.secret)
@@ -278,6 +288,10 @@ export class WebServer {
     rmSync(this.downloadsDir, { recursive: true, force: true })
     mkdirSync(this.uploadsDir, { recursive: true })
     mkdirSync(this.downloadsDir, { recursive: true })
+    this.linux = new LinuxUsers(join(o.dataDir, 'web', 'linux-users.json'), { workspace: workspaceDir(), dataDir: o.dataDir })
+    this.linux.onChange = () => o.onLinuxUsersChange?.()
+    // a chat's Claude Code, harness and git run as its owner's Linux user, while that's on
+    setRunAsResolver({ forChat: (id) => this.linux.forUser(this.auth.getUser(this.chatOwner(id))), forPath: (p) => this.linux.forPath(p) })
     this.setupCode = process.env.LOCALCLAUDE_SETUP_CODE || randomBytes(9).toString('base64url')
     this.registerChannels()
     this.recoverIfAsked()
@@ -629,6 +643,8 @@ export class WebServer {
 
   /** The settings someone sees: the server's, with their own on top. */
   private settingsFor(user: WebUser, base: AppSettings): AppSettings {
+    const home = this.linux.isolated(user) ? this.linux.forUser(user)?.home : undefined
+    if (home) base = { ...base, defaultCwd: home }
     if (!this.o.personal) return base
     return withCodex({ ...base, userName: user.name }, this.o.personal.getUserSettings(user.id)) as AppSettings
   }
@@ -782,7 +798,44 @@ export class WebServer {
   }
 
   private async serverHtml(extra: { notice?: string; error?: string } = {}): Promise<string> {
-    return adminServerPage({ info: await this.health(), pendingDevices: this.auth.listDevices().filter((d) => d.status === 'pending').length, ...extra })
+    return adminServerPage({ info: await this.health(), pendingDevices: this.auth.listDevices().filter((d) => d.status === 'pending').length, linux: this.linuxView(), ...extra })
+  }
+
+  /** Separate Linux users, for Admin → Server. */
+  private linuxView(): LinuxUsersView {
+    const a = this.linux.availability()
+    const people = this.linux.people().flatMap((p) => {
+      const u = this.auth.getUser(p.userId)
+      return u ? [{ username: u.username, role: u.role, uid: p.uid, folder: p.folder, note: p.note }] : []
+    })
+    return { available: a.ok, why: a.why, on: this.linux.on, savedOn: this.linux.savedOn, signInTravels: this.o.signInTravels?.() ?? false, usersDir: this.linux.usersDir, people }
+  }
+
+  /** Turn separate Linux users on: everyone but admins gets their own user and folder, with their projects copied in. */
+  private async linuxOn(): Promise<string | null> {
+    if (!(this.o.signInTravels?.() ?? false))
+      return 'Claude is signed in through the browser on this server, and that sign-in can’t be shared with other Linux users. Sign in with a token from `claude setup-token` (Settings → Account) first.'
+    const problem = this.linux.setEnabled(true)
+    if (problem) return problem
+    await this.linuxMoveProjects()
+    return null
+  }
+
+  /** Copy the folders of everyone's projects into their own folder (the originals stay). */
+  private async linuxMoveProjects(only?: string): Promise<void> {
+    const projects = ((await this.o.handlers.get('projects:list')?.()) as { id: string; cwd?: string; dirs?: string[] }[] | undefined) ?? []
+    const update = this.o.handlers.get('projects:update')
+    for (const pu of this.auth.listUsers()) {
+      if (only && pu.id !== only) continue
+      const u = this.auth.getUser(pu.id)
+      if (!u || !this.linux.isolated(u)) continue
+      const theirs = projects.filter((p) => this.workspaces.projectOwner(p.id) === u.id)
+      try {
+        await this.linux.moveProjects(u, theirs, async (id, patch) => update?.(id, patch))
+      } catch (e) {
+        log('error', `separate Linux users: copying ${u.username}'s projects failed:`, e)
+      }
+    }
   }
 
   /** Numbers for Prometheus, behind a bearer token (off without one). */
@@ -997,11 +1050,21 @@ export class WebServer {
     // answered for each person in personalCall; registered so the call is known
     h.set('web:push', () => null)
     h.set('web:usage', () => null)
-    h.set('web:listDir', (p) => listDir(typeof p === 'string' && p ? p : workspaceDir()))
+    // someone with their own Linux user starts in their own folder, and can't go up from it
+    const homeOf = (): string | undefined => {
+      const u = ctx.getStore()?.user
+      return u && this.linux.isolated(u) ? this.linux.forUser(u)?.home : undefined
+    }
+    h.set('web:listDir', (p) => {
+      const home = homeOf()
+      const out = listDir(typeof p === 'string' && p ? p : home || workspaceDir())
+      if (home && resolve(out.path) === resolve(home)) out.parent = null
+      return out
+    })
     h.set('web:mkdir', (parent, name) => {
       const n = String(name)
       if (!n || /[\\/]/.test(n) || n === '.' || n === '..') throw new Error('Not a valid folder name')
-      const dir = join(resolve(String(parent || workspaceDir())), n)
+      const dir = join(resolve(String(parent || homeOf() || workspaceDir())), n)
       mkdirSync(dir, { recursive: true })
       return dir
     })
@@ -1830,6 +1893,16 @@ export class WebServer {
       }
       if (f.action === 'check') {
         await this.checkUpdate()
+        return redirect(res, '/admin/server')
+      }
+      if (f.action === 'linux-on' || f.action === 'linux-off') {
+        const problem = f.action === 'linux-on' ? await this.linuxOn() : this.linux.setEnabled(false)
+        if (problem) return html(res, 400, await this.serverHtml({ error: problem }))
+        this.record('server.changed', { req, user, deviceId: currentDevice, target: { kind: 'server', name: `Separate Linux users ${f.action === 'linux-on' ? 'on' : 'off'}` } })
+        return html(res, 200, await this.serverHtml({ notice: f.action === 'linux-on' ? 'Separate Linux users are on. Chats that aren’t working restart as their owner.' : 'Separate Linux users are off. Chats run as the server again.' }))
+      }
+      if (f.action === 'linux-check') {
+        this.linux.availability(true)
         return redirect(res, '/admin/server')
       }
       if (f.action === 'download') {
@@ -2855,6 +2928,23 @@ export class WebServer {
       }
     }
     args = featureArgs(ch, args, access)
+    // someone with a Linux user of their own works in their own folder (Admin → Server → Separate Linux users)
+    const mine = this.linux.isolated(user) ? this.linux.forUser(user) : undefined
+    if (mine === null) return json(res, 200, { ok: false, error: 'Your folder on this server couldn’t be set up. Ask an admin to look at Admin → Server.' })
+    if (mine) {
+      if (!this.linuxCopied.has(user.id)) {
+        this.linuxCopied.add(user.id)
+        void this.linuxMoveProjects(user.id)
+      }
+      if (ch === 'git:status' && typeof args[0] === 'string' && !insideDir(args[0], mine.home)) return this.sendWire(req, res, encodeWire({ ok: true, value: null }))
+      args = ownFolderArgs(ch, args, mine.home)
+      const outside = outsideProblem(ch, args, [mine.home, this.uploadsDir])
+      if (outside) {
+        log('warn', `web: refused ${ch} for ${user.username}: outside their folder`)
+        this.record('call.refused', { req, user, deviceId, detail: `${ch}: ${outside}`, dedupe: `outside|${user.id}|${ch}` })
+        return json(res, 200, { ok: false, error: outside })
+      }
+    }
     // what each person keeps for themselves is answered here, before the role rules for the server's own
     const own = await this.personalCall(user, ch, args, deviceId).catch((e: Error) => ({ error: e.message }))
     if (own) {
@@ -2873,6 +2963,7 @@ export class WebServer {
       return json(res, 200, { ok: false, error: refused })
     }
     if (user.role === 'guest') args = guestArgs(ch, args)
+    if (mine) args = ownFolderArgs(ch, args, mine.home)
     // a super admin in someone else's chat (not shared with them): kept in the activity log
     const otherChat = chatIdOf(ch, args)
     if (otherChat && this.seesAll(user.id) && this.chatOwner(otherChat) !== user.id && !this.workspaces.sharedLevel(otherChat, user.id)) {
@@ -2986,6 +3077,8 @@ export class WebServer {
     }
     if (ch === 'projects:create' && value && typeof value === 'object' && typeof (value as { id?: unknown }).id === 'string') this.workspaces.setProjectOwner((value as { id: string }).id, user.id)
     if (ch === 'projects:delete' && typeof args[0] === 'string') this.workspaces.forgetProject(args[0])
+    // a harness Photon just installed is for everyone to run, when people have their own Linux users
+    if (this.linux.on && (ch === 'engines:install' || ch === 'opencode:download' || ch === 'deepseek:install')) this.linux.openHarnesses()
     return value
   }
 

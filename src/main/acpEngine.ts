@@ -9,6 +9,7 @@ import { skillsForChat, skillsPreamble, enabledPluginMcpServers } from './extens
 import { withMcpAuth } from './mcpAuth'
 import { app } from 'electron'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { homePathFor, insideDir, runAsForChat, spawnAs } from './runAs'
 import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { applyEvent } from '../shared/reducer'
@@ -332,7 +333,14 @@ export class AcpSession {
     const launch = spec.launch({ settings: s, meta: this.meta, store: this.store })
     const key = spec.restartKey(this.meta, s)
     log('info', `starting ${spec.label} (${launch.describe}${launch.version ? ' ' + launch.version : ''})`)
-    const proc = spawn(launch.bin, launch.args, { cwd: this.meta.cwd, env: launch.env, windowsHide: true, shell: !!launch.shell })
+    // separate Linux users: the engine runs as the chat's person, in their own folder
+    const runAs = runAsForChat(this.meta.id)
+    if (runAs && !insideDir(this.meta.cwd, runAs.home)) this.touchMeta({ cwd: homePathFor(runAs, this.meta.cwd) })
+    const proc = (
+      runAs
+        ? spawnAs(runAs, launch.bin, launch.args, { cwd: this.meta.cwd, env: launch.env })
+        : spawn(launch.bin, launch.args, { cwd: this.meta.cwd, env: launch.env, windowsHide: true, shell: !!launch.shell })
+    ) as ChildProcessWithoutNullStreams
     const conn = new AcpConnection(
       proc,
       spec.tag,

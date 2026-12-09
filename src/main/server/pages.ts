@@ -1281,7 +1281,40 @@ const fmtUptime = (s: number): string => {
   return d ? `${d} day${d === 1 ? '' : 's'}, ${h} hour${h === 1 ? '' : 's'}` : h ? `${h} hour${h === 1 ? '' : 's'}, ${m} min` : `${Math.max(1, m)} min`
 }
 
-export function adminServerPage(o: { info: HealthInfo; pendingDevices: number; notice?: string; error?: string; now?: number }): string {
+/** Separate Linux users (Admin → Server). */
+export interface LinuxUsersView {
+  /** the container can switch users */
+  available: boolean
+  why?: string
+  on: boolean
+  /** turned on, even if this server can't do it now */
+  savedOn: boolean
+  /** the Claude sign-in is a token or key, which reaches other Linux users */
+  signInTravels: boolean
+  usersDir: string
+  people: { username: string; role: string; uid: number; folder: string; note?: string }[]
+}
+
+function linuxUsersSection(l: LinuxUsersView): string {
+  const people = l.people.length
+    ? `<table class="health">${l.people.map((p) => `<tr><td>${esc(p.username)}<br><small class="muted">${esc(p.role)} · uid ${p.uid}</small></td><td><code>${esc(p.folder)}</code>${p.note ? `<br><small class="muted">${esc(p.note)}</small>` : ''}</td></tr>`).join('')}</table>`
+    : ''
+  const state = l.on
+    ? '<p><b>On.</b> Members and guests each work as their own Linux user, in their own folder. Admins work as the server, in every folder.</p>'
+    : l.savedOn
+      ? `<div class="warn" role="alert"><b>Turned on, but this server can’t switch users now:</b> ${esc(l.why ?? 'unknown')}. Chats run as the server until it can.</div>`
+      : '<p><b>Off.</b> Everyone’s chats run as the server, which can open every folder.</p>'
+  const button = l.on || l.savedOn
+    ? `<form method="post" action="/admin/server" class="row">${hidden('action', 'linux-off')}<button type="submit" class="secondary btn-sm">Turn off</button></form>`
+    : l.available
+      ? `<form method="post" action="/admin/server" class="row">${hidden('action', 'linux-on')}<button type="submit" class="btn-sm"${l.signInTravels ? '' : ' disabled'}>Turn on</button></form>${l.signInTravels ? '' : '<p class="muted small">Claude is signed in through the browser here, and that sign-in stays with the server’s account. Sign in with a token from <code>claude setup-token</code> (Settings → Account) to turn this on.</p>'}`
+      : `<p class="muted small">This server can’t switch users: ${esc(l.why ?? 'unknown')}</p><form method="post" action="/admin/server">${hidden('action', 'linux-check')}<button type="submit" class="secondary btn-sm">Check again</button></form>`
+  return `<h2>Separate Linux users</h2>
+<p>One Claude sign-in for everyone, but each member and guest gets a Linux user of their own and a folder in <code>${esc(l.usersDir)}</code> that only they and admins can open. Their Claude Code, harnesses and git run as them, so they can’t read each other’s files or the server’s.</p>
+${state}${button}${people}`
+}
+
+export function adminServerPage(o: { info: HealthInfo; pendingDevices: number; linux?: LinuxUsersView; notice?: string; error?: string; now?: number }): string {
   const now = o.now ?? Date.now()
   const i = o.info
   const up = i.update
@@ -1332,6 +1365,7 @@ ${i.backupError ? `<div class="err" role="alert">The last backup failed: ${esc(i
 <form method="post" action="/admin/server">${hidden('action', 'backup')}<button type="submit" class="secondary btn-sm">Back up now</button></form>
 ${backups}
 <p class="muted small">To restore: stop Photon, unzip the backup into the data folder (it fills <code>web/</code>), and start it again.</p>
+${o.linux ? linuxUsersSection(o.linux) : ''}
 <h2>Chats, projects and memory</h2>
 <p>${
       i.chatBackups?.hasPassword

@@ -5,10 +5,15 @@ services:
     build: .
     image: localclaude:latest
     restart: unless-stopped
-    # your user on this machine, so files Claude writes in ./workspace are yours
-    user: "${LC_UID:-1000}:${LC_GID:-1000}"
+    # your user on this machine, so files Claude writes in ./workspace are yours.
+    # For separate Linux users (Admin → Server), set LC_START_AS=0:0 and LC_NO_NEW_PRIVILEGES=false in .env:
+    # the container then starts as root only to set up photon-runas, and Photon still runs as LC_UID.
+    user: "${LC_START_AS:-${LC_UID:-1000}:${LC_GID:-1000}}"
     environment:
       LOCALCLAUDE_SECRET: ${LOCALCLAUDE_SECRET:?Set LOCALCLAUDE_SECRET in .env}
+      # who Photon runs as when the container starts as root
+      LOCALCLAUDE_RUN_UID: ${LC_UID:-1000}
+      LOCALCLAUDE_RUN_GID: ${LC_GID:-1000}
       # the visitor's address comes from Cloudflare (for sign-in lockouts)
       LOCALCLAUDE_TRUST_PROXY: "1"
       # optional: a token for /metrics (Prometheus), and the daily check for a newer release (0 = off)
@@ -20,9 +25,17 @@ services:
       - ./data:/data
       - ./workspace:/workspace
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges:${LC_NO_NEW_PRIVILEGES:-true}
     cap_drop:
       - ALL
+    # only used when the container starts as root, for separate Linux users: Photon itself
+    # runs as LC_UID with none of these
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETUID
+      - SETGID
     shm_size: 256m
     networks:
       - localclaude

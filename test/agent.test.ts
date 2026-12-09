@@ -108,6 +108,8 @@ import { applyEvent } from '../src/shared/reducer'
 import { COMPUTER_TOOL, stepText, summarize } from '../src/shared/steps'
 import { countChanges, diffStrings, linesFromPatch } from '../src/shared/diff'
 import assert from 'node:assert/strict'
+import { homePathFor, insideDir, personEnv, wrapCommand, type RunAs } from '../src/main/runAs'
+import { folderName, nextUid, outsideProblem, ownFolderArgs, pathsIn, readHelperConf, realPath } from '../src/main/server/linuxUsers'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { agentEnv, authStatus, checkConsoleKey, cleanConsoleKey, cleanOAuthToken, setApiKeyOnly, setSavedConsoleKey, setSavedOAuthToken, subscriptionEnv } from '../src/main/claude'
@@ -3470,6 +3472,7 @@ await extensionsAndConnectors()
 designMode()
 streamingJson()
 featureAccess()
+separateLinuxUsers()
 await chatExtras()
 await schedulesAndResearch()
 await voiceTyping()
@@ -4607,4 +4610,71 @@ async function liveSyncAndBrowserSignIn(): Promise<void> {
   // nobody answers
   await assert.rejects(signInWithBrowser('https://chat.example.com', { fetchFn: tokenFetch, open: () => {}, waitMs: 50 }), /timed out/)
   console.log('✓ live sync and browser sign-in: only trusted hand-back addresses, codes once with PKCE, the change stream read in pieces, the desktop waits on 127.0.0.1 and checks state')
+}
+
+/** Separate Linux users: who runs as whom, where their files are, and what a call may reach. */
+function separateLinuxUsers(): void {
+  // Linux paths throughout (it's only on Linux)
+  if (process.platform === 'win32') return
+  const r: RunAs = { uid: 50001, home: '/workspace/users/alice', login: 'photon-alice', helper: '/usr/local/lib/photon/photon-runas', moved: { '/workspace/app': '/workspace/users/alice/app' } }
+  assert.ok(insideDir('/workspace/users/alice/x', r.home))
+  assert.ok(insideDir(r.home, r.home))
+  assert.ok(!insideDir('/workspace/users/alice2', r.home), 'a name that only starts the same is outside')
+  assert.ok(!insideDir('/workspace/users/alice/../bob', r.home))
+  assert.ok(!insideDir('', r.home))
+  // folders that were copied in follow; anything else becomes their home
+  assert.equal(homePathFor(r, '/workspace/app/src'), '/workspace/users/alice/app/src')
+  assert.equal(homePathFor(r, '/workspace/app'), '/workspace/users/alice/app')
+  assert.equal(homePathFor(r, '/workspace/other'), r.home)
+  assert.equal(homePathFor(r, '/workspace/users/alice/a'), '/workspace/users/alice/a')
+  // their programs get their own home and Claude folder, and none of the server's own secrets
+  const env = personEnv(r, { PATH: '/bin', LOCALCLAUDE_SECRET: 's', LOCALCLAUDE_SECRET_FILE: '/f', HOME: '/data/home', CLAUDE_CONFIG_DIR: '/data/home/.claude', CLAUDE_CODE_OAUTH_TOKEN: 't', XDG_CONFIG_HOME: '/x', TMPDIR: '/data/tmp', GONE: undefined })
+  assert.deepEqual(env, { PATH: '/bin', HOME: r.home, CLAUDE_CONFIG_DIR: '/workspace/users/alice/.claude', CLAUDE_CODE_OAUTH_TOKEN: 't', USER: 'photon-alice', LOGNAME: 'photon-alice' })
+  assert.deepEqual(wrapCommand(r, 'git', ['status'], '/workspace/users/alice/p/'), { bin: r.helper, args: ['exec', '50001', '/workspace/users/alice/p', 'git', 'status'] })
+  assert.deepEqual(wrapCommand(r, 'claude', [], ''), { bin: r.helper, args: ['exec', '50001', r.home, 'claude'] })
+  // the helper's settings, as the entrypoint writes them
+  assert.deepEqual(readHelperConf('caller_uid=1000\ncaller_gid=1000\nuid_min=50000\nuid_max=59999\nusers_dir=/workspace/users\n'), { callerUid: 1000, callerGid: 1000, uidMin: 50000, uidMax: 59999, usersDir: '/workspace/users' })
+  assert.equal(readHelperConf('caller_uid=1000\nuid_min=50000\nuid_max=59999\nusers_dir=/w'), null, 'incomplete')
+  assert.equal(readHelperConf('caller_uid=1000\ncaller_gid=1000\nuid_min=50000\nuid_max=59999\nusers_dir=relative'), null)
+  // folder names the helper accepts, never taken twice
+  assert.equal(folderName('Alice', new Set()), 'alice')
+  assert.equal(folderName('Alice', new Set(['alice'])), 'alice-2')
+  assert.equal(folderName('Jo Ann!', new Set()), 'jo-ann-')
+  assert.equal(folderName('...', new Set()), 'user')
+  assert.equal(folderName('தமிழ்', new Set()), 'user')
+  assert.match(folderName('x'.repeat(60), new Set()), /^x{28}$/)
+  for (const n of ['Alice', '-x', '_y', 'A.B', 'lost+found']) assert.match(folderName(n, new Set()), /^[a-z0-9][a-z0-9._-]{0,31}$/)
+  assert.equal(nextUid([], 50000, 50002), 50000)
+  assert.equal(nextUid([50000, 50002], 50000, 50002), 50001)
+  assert.equal(nextUid([50000, 50001, 50002], 50000, 50002), null)
+  // the paths a call names
+  assert.deepEqual(pathsIn('sessions:create', ['/a', 'p1']), ['/a'])
+  assert.deepEqual(pathsIn('projects:create', [{ name: '/not', cwd: '/b' }]), ['/b'])
+  assert.deepEqual(pathsIn('files:readImages', [['/c', '/d']]), ['/c', '/d'])
+  assert.deepEqual(pathsIn('schedules:save', [{ cwd: '~/x', dirs: ['/e'] }]), ['~/x', '/e'])
+  assert.deepEqual(pathsIn('search:chats', ['/etc']), [], 'a search is words, not a path')
+  assert.deepEqual(pathsIn('chat:send', ['id', { text: '/compact' }]), [])
+  // only their own folder (and uploads); a link in their folder that leads out is outside
+  const allowed = [r.home, '/data/web/uploads']
+  const real = (p: string): string => {
+    if (p === '/workspace/users/alice/link' || p.startsWith('/workspace/users/alice/link/')) return '/data' + p.slice('/workspace/users/alice/link'.length)
+    if (p.startsWith('/workspace/users/alice/new')) throw new Error('ENOENT')
+    return p
+  }
+  assert.equal(realPath('/workspace/users/alice/new/deeper', real), '/workspace/users/alice/new/deeper')
+  assert.equal(realPath('/workspace/users/alice/link/web', real), '/data/web')
+  assert.equal(outsideProblem('sessions:create', [r.home + '/p'], allowed, real), null)
+  assert.equal(outsideProblem('files:readImages', [['/data/web/uploads/2026-12-09/ab/x.png']], allowed, real), null)
+  assert.equal(outsideProblem('sessions:create', [r.home + '/new/thing'], allowed, real), null, 'a folder that doesn’t exist yet')
+  assert.match(outsideProblem('sessions:create', ['/workspace/users/bob'], allowed, real) ?? '', /outside/)
+  assert.match(outsideProblem('projects:create', [{ name: 'x', cwd: '/data' }], allowed, real) ?? '', /outside/)
+  assert.match(outsideProblem('web:listDir', ['/workspace/users/alice/link/web'], allowed, real) ?? '', /outside/, 'a link that leads out')
+  assert.match(outsideProblem('web:listDir', ['~'], allowed, real) ?? '', /outside/)
+  assert.match(outsideProblem('sessions:create', [r.home + '/../bob'], allowed, real) ?? '', /outside/)
+  // a new chat starts in their folder
+  assert.deepEqual(ownFolderArgs('sessions:create', [], r.home), [r.home])
+  assert.deepEqual(ownFolderArgs('sessions:create', [undefined, undefined, undefined, { temporary: true }], r.home), [r.home, undefined, undefined, { temporary: true }])
+  assert.deepEqual(ownFolderArgs('sessions:create', [r.home + '/p', 'proj'], r.home), [r.home + '/p', 'proj'])
+  assert.deepEqual(ownFolderArgs('projects:list', [], r.home), [])
+  console.log('✓ separate Linux users: their own home and environment, folder names and uids, and calls kept inside their folder')
 }

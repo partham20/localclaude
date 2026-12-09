@@ -127,3 +127,36 @@ jobs:
           for i in $(seq 1 60); do curl -fsS http://127.0.0.1:8080/healthz && exit 0; sleep 2; done
           docker logs lc
           exit 1
+
+      - name: Separate Linux users (started as root, photon-runas switches users)
+        run: |
+          docker run -d --name lcu -u 0:0 --cap-drop ALL \
+            --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add SETUID --cap-add SETGID \
+            -p 127.0.0.1:8081:8080 -e LOCALCLAUDE_SECRET=ci-only-secret-0123456789 \
+            -e LOCALCLAUDE_RUN_UID=1000 -e LOCALCLAUDE_RUN_GID=1000 localclaude:ci
+          up=0
+          for i in $(seq 1 60); do curl -fsS http://127.0.0.1:8081/healthz && { up=1; break; }; sleep 2; done
+          [ "$up" = 1 ] || { docker logs lcu; exit 1; }
+          set -x
+          run() { docker exec -u 1000:1000 lcu /usr/local/lib/photon/photon-runas "$@"; }
+          # Photon itself runs as uid 1000, not root
+          docker exec lcu sh -c 'for p in /proc/[0-9]*; do case "$(tr "\0" " " < $p/cmdline 2>/dev/null)" in /app/node_modules/electron/dist/electron*) stat -c %u $p;; esac; done' | sort -u | tee uids
+          [ "$(cat uids)" = 1000 ]
+          # no other program in the image can raise privileges
+          [ -z "$(docker exec lcu find / -xdev -type f -perm /6000 ! -path /usr/local/lib/photon/photon-runas)" ]
+          run check
+          run setup 50001 alice
+          run setup 50002 bob
+          [ "$(run exec 50001 /workspace/users/alice sh -c 'echo secret > s.txt; id -u')" = 50001 ]
+          # bob can't read alice's folder, and can't become anyone else
+          ! run exec 50002 /workspace/users/bob cat /workspace/users/alice/s.txt
+          ! run exec 50002 /workspace/users/bob ls /workspace/users/alice
+          ! run exec 50002 /workspace/users/bob /usr/local/lib/photon/photon-runas exec 50001 /workspace/users/alice id
+          # the server (and the host's owner, by group) can read and write it
+          [ "$(docker exec -u 1000:1000 lcu cat /workspace/users/alice/s.txt)" = secret ]
+          docker exec -u 1000:1000 lcu sh -c 'echo from-server > /workspace/users/alice/t.txt'
+          [ "$(run exec 50001 /workspace/users/alice cat t.txt)" = from-server ]
+          # nobody but the server may run the helper
+          ! docker exec -u 50001:50001 lcu /usr/local/lib/photon/photon-runas exec 50002 /workspace/users/bob id
+          ! run setup 1000 evil
+          ! run exec 0 / id
