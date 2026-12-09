@@ -359,7 +359,52 @@ server (and so the secret) could still rewrite it, so copy the file elsewhere if
 that can't be changed.
 
 Every role that can chat can ask Claude to read files or run commands in the container (Claude asks
-first unless the chat allows it). Only give accounts to people you'd trust with that.
+first unless the chat allows it). Only give accounts to people you'd trust with that, or turn on
+separate Linux users (below).
+
+### Separate Linux users
+
+Off by default. With it on, everyone still uses the server's one Claude sign-in, but each member and
+guest gets a Linux user of their own in the container and a folder, `./workspace/users/<username>`.
+Their chats' Claude Code, the other harnesses and git run as that user, so they can only open their
+own folder: not each other's, not the server's data, not the rest of `./workspace`. Admins keep
+running as the server and can open every folder, and so can you on the host (the folders give your
+`LC_GID` group read and write).
+
+To turn it on:
+
+1. Sign Claude in with an **auth token** (step 6) or a Console key. A browser sign-in stays in the
+   server's own files and renews itself there, so it can't be shared with other users.
+2. Add two lines to `.env`, so the container starts as root just long enough to set up the helper
+   that switches users (Photon itself still runs as `LC_UID`):
+
+   ```
+   LC_START_AS=0:0
+   LC_NO_NEW_PRIVILEGES=false
+   ```
+
+3. Update and restart: `git pull && docker compose up -d --build`.
+4. In Photon, **Accounts → Server → Separate Linux users → Turn on**.
+
+When it turns on, chats that aren't working restart as their owner (busy ones after their reply).
+Each person's projects in `./workspace` are copied into their folder (the originals stay), and their
+chats move there on their next message, with Claude's memory of the chat copied too. The list on
+the Server page shows each person's folder and what was copied.
+
+Good to know:
+
+- The disk under `./workspace` must support ACLs (ext4, xfs, btrfs and ZFS do). The Server page
+  says so when it can't.
+- People's users have uids 50000 to 59999 in the container. On the host their files show those
+  numbers as owners, with your group in the ACL (`getfacl` shows it).
+- Everyone's Claude Code gets the shared token or key in its environment, so someone determined can
+  read it from their own processes. Give accounts only to people you'd trust with the token.
+- Skills, connectors and the other harnesses' own sign-ins (OpenCode, Gemini, Codex) are the server's
+  and don't reach people's users. Harnesses Photon installed are readable by everyone.
+- People can see that other processes are running (`ps`), but not their files.
+- Turning it off runs everything as the server again. Chats that moved keep working, and Claude gets
+  the earlier messages again as context where its own memory of the chat stayed with the person's user.
+- Without the two `.env` lines, nothing changes: the container runs unprivileged as before.
 
 ## Keeping it running
 

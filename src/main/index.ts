@@ -51,6 +51,7 @@ import {
   setFakeSignedIn,
   setSavedConsoleKey,
   setSavedOAuthToken,
+  signInTravels,
   startLogin,
   subscriptionEnv
 } from './claude'
@@ -1372,7 +1373,7 @@ app.whenReady().then(() => {
   serveImages()
   serveProtocol('lcmod', (req) => serveModFile(req.url, (id) => store.lock.ok && !!store.getSettings().mods?.[id]))
   if (SERVER) {
-    web = new WebServer({ ...SERVER, handlers, protocols, personal: store, rendererDir: join(__dirname, '../renderer'), version: app.getVersion(), sync: store.lock.ok ? { side: syncSide, settings: () => store.getSettings() } : undefined })
+    web = new WebServer({ ...SERVER, handlers, protocols, personal: store, signInTravels, onLinuxUsersChange: () => manager.restartAllSoon(), rendererDir: join(__dirname, '../renderer'), version: app.getVersion(), sync: store.lock.ok ? { side: syncSide, settings: () => store.getSettings() } : undefined })
     // each chat runs with its owner's memory, name and settings
     const server = web
     manager.setPersonal((id) => server.personalFor(id))
