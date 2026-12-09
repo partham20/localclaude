@@ -56,6 +56,7 @@ import { ChatOwners } from '../src/main/server/owners'
 import { FeaturePolicy, accessKey, emptyWhenOff, featureArgs, featureOfCall, featureOffText, settingsOverlay } from '../src/main/server/features'
 import { FEATURES, FEATURE_KEYS } from '../src/shared/features'
 import { describeAgent, placeFromHeaders, placeName, placeOfIp } from '../src/main/server/devices'
+import { DEFAULT_ACCOUNT_URL, accountOrigin, accountUrl, offlinePage } from '../src/main/accountWindow'
 import { UsageLog, dayStart, limitFromForm, toCsv, type UsageEvent } from '../src/main/server/usage'
 import { AuditLog, auditCsv, describeCall } from '../src/main/server/audit'
 import { cborDecode, coseToJwk, rpIdFor, verifyAssertion, verifyRegistration } from '../src/main/server/webauthn'
@@ -2194,6 +2195,26 @@ async function serverMode(): Promise<void> {
   assert.equal(describeAgent('Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Mobile Safari/537.36 EdgA/140.0').label, 'Edge on Android')
   assert.equal(describeAgent('Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0').label, 'Firefox on Linux')
   assert.equal(describeAgent('').label, 'Unknown browser')
+  assert.equal(describeAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0 Safari/537.36 PhotonDesktop/1.26.0').label, 'Photon app on Windows')
+  // the installed desktop app signs in to your account; --local and tests run the local app
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'lc-account-'))
+    const at = (argv: string[], env: NodeJS.ProcessEnv): string | null => accountUrl({ argv, env, userData: dir })
+    assert.equal(at([], {}), DEFAULT_ACCOUNT_URL)
+    assert.equal(DEFAULT_ACCOUNT_URL, 'https://chat.quarks.stream')
+    assert.equal(at(['--local'], {}), null)
+    assert.equal(at([], { LOCALCLAUDE_LOCAL: '1' }), null)
+    assert.equal(at([], { LOCALCLAUDE_TEST_MODE: '1' }), null)
+    assert.equal(at([], { LOCALCLAUDE_TEST_MODE: '1', LOCALCLAUDE_ACCOUNT_URL: 'http://127.0.0.1:9000/x' }), 'http://127.0.0.1:9000')
+    writeFileSync(join(dir, 'account.json'), JSON.stringify({ server: 'chat.example.com/' }))
+    assert.equal(at([], {}), 'https://chat.example.com')
+    writeFileSync(join(dir, 'account.json'), JSON.stringify({ server: 'http://evil.example.com' }))
+    assert.equal(at([], {}), DEFAULT_ACCOUNT_URL, 'plain http only for this computer')
+    assert.equal(accountOrigin('https://user:pw@chat.example.com'), null)
+    assert.equal(accountOrigin('javascript:alert(1)'), null)
+    assert.match(decodeURIComponent(offlinePage('https://chat.example.com', 'Offline <b>')), /Can’t reach chat\.example\.com[\s\S]*Offline &#60;b&#62;/)
+    rmSync(dir, { recursive: true, force: true })
+  }
   // where a device is: from the proxy's headers (Cloudflare's, or our Worker's with the shared secret)
   assert.equal(placeName('Chennai', 'Tamil Nadu', 'IN'), 'Chennai, India')
   assert.equal(placeName('', 'Karnataka', 'in'), 'Karnataka, India')

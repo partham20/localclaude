@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/partham20/localclaude/actions/workflows/ci.yml/badge.svg)](https://github.com/partham20/localclaude/actions/workflows/ci.yml)
 
-Photon (formerly LocalClaude) is a personal desktop app for Claude on **Windows and Linux**, powered by **Claude Code** through the official Claude Agent SDK, running on **your Claude subscription** (Pro / Max), a subscription token, or a Console API key if you'd rather pay as you go.
+Photon (formerly LocalClaude) is a personal desktop app for Claude on **Windows, macOS and Linux**, powered by **Claude Code** through the official Claude Agent SDK, running on **your Claude subscription** (Pro / Max), a subscription token, or a Console API key if you'd rather pay as you go.
 
 Everything runs and is stored **on this machine only**. Chats, settings and MCP config are encrypted with a key bound to this computer's machine ID, so copying the data folder to another PC won't open it, and nothing syncs to claude.ai.
 
@@ -62,7 +62,7 @@ Everything runs and is stored **on this machine only**. Chats, settings and MCP 
 | Notifications & titles | A notification when Claude finishes or needs you while the app is in the background; new chats get a short AI-written title |
 | Quick access | A global shortcut (Ctrl+Alt+Space by default) brings Photon forward with a new chat; the window remembers its size and place; right-click menus for copy, paste, spelling and links |
 | Personal instructions | Settings → General: what Claude should call you (also shown in the sidebar), and instructions added to every chat |
-| First-run setup | A setup screen with three ways to sign in: your Claude subscription in the browser, a token from `claude setup-token`, or a Console API key. Then pick a theme and accent. Tokens and keys are stored encrypted and locked to your OS account by the system keychain |
+| One sign-in | The installed desktop app opens on your Photon account's sign-in (chat.quarks.stream), the same one the website, the phone app and the VS Code extension use, and then shows the same app, with chats on the server. No other first-run choices (see [The desktop app](#the-desktop-app)) |
 | Make it yours | **Settings → Appearance:** light/dark/system, 9 themes, any accent, every single color, interface/reply/code fonts (or any installed font), zoom, reply size, chat width, density, corners, frosted glass, glow, animations, message style and your own CSS; copy your look to another computer. **Settings → Keyboard:** rebind every shortcut. See [MODS.md](MODS.md) |
 | Command palette | **Ctrl+K**: every action, settings page, theme and chat in one search, plus commands mods add |
 | Mods | Folders of CSS, themes and scripts in your mods folder, switched on in **Settings → Mods**. Scripts can add commands, shortcuts, sidebar buttons and status items, react to chats, and change settings. The example mod shows how; [MODS.md](MODS.md) is the guide |
@@ -71,18 +71,30 @@ Everything runs and is stored **on this machine only**. Chats, settings and MCP 
 
 - **Node.js 22+** and npm (only to build it)
 - A **Claude Pro or Max** subscription (or a Console API key)
-- Windows 10/11 x64, or a Linux desktop (glibc, x64)
+- Windows 10/11 x64, macOS 12+ (Apple silicon or Intel), or a Linux desktop (glibc, x64). The Mac build isn't notarized: open it the first time with right-click → **Open**
 
 Claude Code itself is bundled; `npm install` downloads the right native binary for your OS.
+
+## The desktop app
+
+Installed, Photon opens straight on the sign-in of your Photon account at **https://chat.quarks.stream**: the server's own page, exactly as the website, the phone app and the VS Code extension show it (username and password, then your authenticator code or a passkey). After that the window is the same app as the website, your chats are kept on the server and show up on every device, and you stay signed in until you sign out. There's nothing else to choose on first launch: no Claude sign-in, token or API key on the computer.
+
+- Closing the window hides Photon to the system tray (the menu bar on a Mac); click the icon to bring it back, or choose **Quit** from its menu.
+- Links to other sites open in your browser; the window only ever shows your server.
+- If the server can't be reached, the window says so and opens by itself once it's back.
+- Your own server instead: put `{"server": "https://chat.example.com"}` in `account.json` in Photon's data folder (`%APPDATA%\LocalClaude` on Windows, `~/.config/LocalClaude` on Linux), or set `LOCALCLAUDE_ACCOUNT_URL`.
+- The server lists the computer as **Photon app on Windows** (or Linux) in your devices.
+
+The self-contained app described below (Claude Code running on your computer, with your own sign-in) is still there for development and testing: start it with `--local` or `LOCALCLAUDE_LOCAL=1`.
 
 ## Run it
 
 ```bash
 npm install
-npm run dev
+LOCALCLAUDE_LOCAL=1 npm run dev
 ```
 
-On first launch, a setup screen asks how to sign in:
+`npm run dev` without `LOCALCLAUDE_LOCAL=1` opens the account sign-in instead. In the local app, a setup screen asks how to sign in on first launch:
 
 - **Claude subscription** (recommended): a browser opens to the Claude sign-in page; approve it (if the page shows a code, paste it into the app). If you already use `claude` in a terminal, you're already signed in; the login is shared, so choose *check again*.
 - **Auth token**: paste a token from `claude setup-token` (details below). Good for a computer that can't open a browser.

@@ -1,12 +1,14 @@
 // Launches a packaged Photon (the unpacked folder electron-builder makes, which is what the
-// portable zip and tar.gz hold) and checks its window really comes up: the setup screen when
-// nobody is signed in, or the app itself. Uses a throwaway profile, so it never touches yours.
+// portable zip and tar.gz hold) and checks its window really comes up on the account sign-in: the
+// server's page it is pointed at (a stand-in served here, so no network is needed). Uses a throwaway
+// profile, so it never touches yours.
 //
 //   node test/packaged-smoke.mjs release/win-unpacked/Photon.exe
 //   node test/packaged-smoke.mjs release/linux-unpacked/localclaude
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
+import { createServer as createHttpServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -29,7 +31,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 const port = await freePort()
 const profile = mkdtempSync(join(tmpdir(), 'lc-packaged-'))
-const env = { ...process.env, LOCALCLAUDE_USER_DATA: profile }
+// a stand-in for the Photon server's sign-in page
+const account = createHttpServer((_req, res) => {
+  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+  res.end('<!doctype html><title>Sign in to Photon</title><form class="login"><h1>Sign in to Photon</h1></form>')
+})
+await new Promise((r) => account.listen(0, '127.0.0.1', r))
+const accountUrl = `http://127.0.0.1:${account.address().port}`
+const env = { ...process.env, LOCALCLAUDE_USER_DATA: profile, LOCALCLAUDE_ACCOUNT_URL: accountUrl }
 delete env.ELECTRON_RUN_AS_NODE
 // CI's Linux machines (and root) don't set up Chromium's sandbox helper
 const noSandbox = process.platform === 'linux' && (process.env.CI || process.getuid?.() === 0)
@@ -74,7 +83,7 @@ async function evaluate(wsUrl, expression) {
 
 const LOOK = `(() => {
   const has = (s) => !!document.querySelector(s)
-  return { setup: has('.setup-card'), app: has('.sidebar'), title: document.title, text: (document.body?.innerText ?? '').slice(0, 200) }
+  return { account: has('form.login'), setup: has('.setup-card'), app: has('.sidebar'), title: document.title, text: (document.body?.innerText ?? '').slice(0, 200) }
 })()`
 
 let seen = null
@@ -88,8 +97,12 @@ try {
       const page = pages.find((p) => p.type === 'page' && !p.url.startsWith('devtools://'))
       if (!page) continue
       const look = await evaluate(page.webSocketDebuggerUrl, LOOK)
-      last = `window open (${page.url.slice(0, 80)}) but neither the setup screen nor the app showed: ${JSON.stringify(look)}`
+      last = `window open (${page.url.slice(0, 80)}) but the account sign-in didn't show: ${JSON.stringify(look)}`
       if (look.setup || look.app) {
+        last = `the old local setup screen or app showed instead of the account sign-in: ${JSON.stringify(look)}`
+        break
+      }
+      if (look.account) {
         seen = look
         break
       }
@@ -99,6 +112,7 @@ try {
   }
 } finally {
   stop()
+  account.close()
   await sleep(500)
   try {
     rmSync(profile, { recursive: true, force: true })
@@ -112,5 +126,5 @@ if (!seen) {
   if (output.trim()) console.error('--- its output ---\n' + output.trim().slice(-3000))
   process.exit(1)
 }
-console.log(`✓ the packaged app starts: ${seen.setup ? 'the setup screen' : 'the app'} is showing (“${seen.text.split('\n').find((l) => l.trim()) ?? seen.title}”)`)
+console.log(`✓ the packaged app starts on the account sign-in (“${seen.text.split('\n').find((l) => l.trim()) ?? seen.title}”)`)
 process.exit(0)
