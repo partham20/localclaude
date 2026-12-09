@@ -231,3 +231,5 @@ if (failed) {
   process.exit(1)
 }
 console.log('✓ the desktop app signs in to your account')
+// the links opened in "your browser" (xdg-open) can outlive the app and hold this process open
+process.exit(0)
