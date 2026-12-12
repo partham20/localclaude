@@ -268,11 +268,15 @@ export function startLogin(send: (e: LoginEvent) => void): void {
     return
   }
   const opened = new Set<string>()
-  loginProc = spawn(bin, ['auth', 'login', '--claudeai'], {
+  const proc = spawn(bin, ['auth', 'login', '--claudeai'], {
     env: { ...(subscriptionEnv() as NodeJS.ProcessEnv), BROWSER: process.env.BROWSER ?? '' },
     windowsHide: true
   })
+  loginProc = proc
+  // a sign-in started again replaces this one: the old process's late output and exit are not the new one's
+  const current = (): boolean => loginProc === proc
   const onData = (d: Buffer): void => {
+    if (!current()) return
     // strip ANSI escape codes
     // eslint-disable-next-line no-control-regex
     const text = d.toString().replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
@@ -287,13 +291,17 @@ export function startLogin(send: (e: LoginEvent) => void): void {
     }
     send({ type: 'output', text, url })
   }
-  loginProc.stdout.on('data', onData)
-  loginProc.stderr.on('data', onData)
-  loginProc.on('close', (code) => {
+  proc.stdout.on('data', onData)
+  proc.stderr.on('data', onData)
+  proc.on('close', (code) => {
+    // cancelled (nothing newer running): still say it ended
+    if (loginProc && !current()) return
     loginProc = null
     send({ type: 'exit', code })
   })
-  loginProc.on('error', (e) => send({ type: 'output', text: String(e) + '\n' }))
+  proc.on('error', (e) => {
+    if (current()) send({ type: 'output', text: String(e) + '\n' })
+  })
 }
 
 /** Some login flows ask you to paste a code back into the terminal. */

@@ -245,6 +245,7 @@ export class AcpSession {
   private restartAfterTurn = false
   private startedKey?: string
   private saveTimer?: NodeJS.Timeout
+  private disposed = false
   private titleAttempts = 0
   /** a "retrying" note was shown this turn */
   private retryShown = false
@@ -282,11 +283,22 @@ export class AcpSession {
   }
 
   private scheduleSave(): void {
+    if (this.disposed) return
     clearTimeout(this.saveTimer)
-    this.saveTimer = setTimeout(() => this.store.saveHistory(this.meta.id, this.history), 400)
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = undefined
+      this.store.saveHistory(this.meta.id, this.history)
+    }, 400)
+  }
+
+  /** The manager let go of this chat (deleted, switched harness, replaced by sync): late writes would bring it back. */
+  dispose(): void {
+    this.disposed = true
+    this.shutdown()
   }
 
   private touchMeta(patch: Partial<SessionMeta>): void {
+    if (this.disposed) return
     this.meta = { ...this.meta, ...patch, updatedAt: Date.now() }
     this.store.upsertSession(this.meta)
     this.emitRaw({ type: 'meta', meta: this.meta })
@@ -518,7 +530,8 @@ export class AcpSession {
     conn?.kill()
     if (this.saveTimer) {
       clearTimeout(this.saveTimer)
-      this.store.saveHistory(this.meta.id, this.history)
+      this.saveTimer = undefined
+      if (!this.disposed) this.store.saveHistory(this.meta.id, this.history)
     }
   }
 
@@ -646,6 +659,8 @@ export class AcpSession {
     this.interrupted = true
     this.cancelAllPermissions()
     if (this.conn && this.acpSession) this.conn.notify('session/cancel', { sessionId: this.acpSession })
+    // still starting (no session yet): an engine that never answers would hold this chat forever, so stop it
+    else if (this.conn && !this.acpSession) this.conn.kill()
   }
 
   // ---------------------------------------------------------------- engine → UI
