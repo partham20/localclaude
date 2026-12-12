@@ -360,6 +360,10 @@ export default function App() {
       setArtifacts((cur) => ({ ...cur, [activeId]: cur[activeId] ?? arts }))
       if (running) setRuntime((r) => ({ ...r, [activeId]: { ...r[activeId], status: 'running' } }))
       if (queue.length) setRuntime((r) => ({ ...r, [activeId]: { ...(r[activeId] ?? { status: 'idle' }), queue } }))
+    }).catch(() => {
+      // a dropped connection or a chat deleted elsewhere: let opening it again try again
+      loaded.current.delete(activeId)
+      setToast({ text: 'Couldn’t load this chat. Open it again to retry.', error: true })
     })
   }, [activeId])
 
@@ -473,7 +477,11 @@ export default function App() {
       for (const c of ready) await api.send({ sessionId: c.id, text, attachments })
     } catch (e) {
       // nothing sent: the extra chats go again, and the first one stays as it was
-      for (const c of chats.slice(1)) await api.deleteSession(c.id).catch(() => undefined)
+      const extra = new Set(chats.slice(1).map((c) => c.id))
+      for (const id of extra) await api.deleteSession(id).catch(() => undefined)
+      for (const id of extra) loaded.current.delete(id)
+      setSessions((list) => list.filter((s) => !extra.has(s.id)))
+      setHistories((h) => Object.fromEntries(Object.entries(h).filter(([id]) => !extra.has(id))))
       throw e
     }
   }, [])
