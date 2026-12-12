@@ -947,7 +947,7 @@ export class WebServer {
     const found = this.workspaces.openLink(token)
     const chat = found ? await this.chatMeta(found.chatId) : undefined
     if (!found || !chat) {
-      this.auth.recordFailure(ip)
+      this.auth.recordFailure(ip, undefined, { global: false })
       return html(res, 404, linkGonePage())
     }
     const history = ((await this.o.handlers.get('sessions:history')?.(chat.id)) ?? []) as { role: string; parts: { kind: string; text?: string; name?: string }[]; parentToolUseId?: string | null }[]
@@ -1958,6 +1958,8 @@ export class WebServer {
       if (!d) return html(res, 404, this.devicesHtml(user, currentDevice, { error: 'That device no longer exists.' }))
       const name = `${this.auth.deviceName(d)} (${this.auth.getUser(d.userId)?.username ?? '?'})`
       if (d.id === currentDevice && f.action !== 'approve') return html(res, 400, this.devicesHtml(user, currentDevice, { error: 'That’s the browser you’re using. Use Sign out instead.' }))
+      // as on the user page: only a super admin can sign out, block or forget a super admin's browsers
+      if (f.action !== 'approve' && this.auth.isSuper(d.userId) && !this.auth.isSuper(user.id)) return html(res, 403, this.devicesHtml(user, currentDevice, { error: 'Only a super admin can change a super admin’s devices.' }))
       let problem: string | null = null
       let done = ''
       switch (f.action) {
@@ -2007,7 +2009,8 @@ export class WebServer {
       return html(res, 200, this.devicesHtml(user, currentDevice, { notice: 'Sign-in rules saved.' }))
     }
     if (path === '/admin/signout-others') {
-      const n = this.auth.endAllSessionsExcept(sessionHash)
+      // a super admin's sessions are ended only by a super admin
+      const n = this.auth.endAllSessionsExcept(sessionHash, this.auth.isSuper(user.id) ? undefined : (id) => this.auth.isSuper(id))
       log('info', `web: ${user.username} signed out everyone else (${n} sessions)`)
       this.record('signout.others', { req, user, deviceId: currentDevice, detail: `${n} session${n === 1 ? '' : 's'}` })
       return html(res, 200, this.devicesHtml(user, currentDevice, { notice: `Signed out ${n} other session${n === 1 ? '' : 's'}.` }))
@@ -2096,12 +2099,22 @@ export class WebServer {
           else {
             problem = this.auth.updateUser(user.id, target.id, { role })
             done = `${target.username} is now a ${role}. Their browsers were signed out so the change takes effect.`
+            // an app-key stream keeps the role it opened with: close it so it reconnects with the new one
+            if (!problem) {
+              this.dropKeyClients(target.id)
+              this.dropSyncListeners(target.id)
+            }
           }
           break
         }
         case 'disable':
           problem = target.id === user.id ? "You can't turn off your own account." : this.auth.updateUser(user.id, target.id, { disabled: true })
           done = `${target.username} is turned off and signed out everywhere.`
+          // app-key streams (VS Code, the command line) and desktop sync aren't sessions: close them too
+          if (!problem) {
+            this.dropKeyClients(target.id)
+            this.dropSyncListeners(target.id)
+          }
           break
         case 'enable':
           problem = this.auth.updateUser(user.id, target.id, { disabled: false })
@@ -2194,7 +2207,7 @@ export class WebServer {
   private inviteGet(req: IncomingMessage, res: ServerResponse, token: string): void {
     const i = this.auth.findInvite(token)
     if (!i) {
-      this.auth.recordFailure(this.ip(req))
+      this.auth.recordFailure(this.ip(req), undefined, { global: false })
       return html(res, 404, linkGonePage())
     }
     const reset = i.resetUserId ? this.auth.getUser(i.resetUserId) : undefined
@@ -2208,7 +2221,7 @@ export class WebServer {
     if (wait) return html(res, 429, linkGonePage())
     const i = this.auth.findInvite(token)
     if (!i) {
-      this.auth.recordFailure(ip)
+      this.auth.recordFailure(ip, undefined, { global: false })
       return html(res, 404, linkGonePage())
     }
     const f = await readForm(req)

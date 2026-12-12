@@ -935,7 +935,7 @@ try {
     // notifications on this device: the server's key, then this device on and off
     const key = await call(page, 'web:push', 'key')
     if (!key.ok || Buffer.from(key.value, 'base64url').length !== 65) throw new Error('push key: ' + JSON.stringify(key))
-    const fake = { endpoint: 'https://push.example.com/e2e', keys: { p256dh: key.value, auth: Buffer.from('0123456789abcdef').toString('base64url') } }
+    const fake = { endpoint: 'https://fcm.googleapis.com/e2e', keys: { p256dh: key.value, auth: Buffer.from('0123456789abcdef').toString('base64url') } }
     if (!(await call(page, 'web:push', 'on', fake, 'Mozilla/5.0 (Linux; Android 15) Chrome/130')).ok) throw new Error('push on')
     if ((await call(page, 'web:push', 'state', fake.endpoint)).value !== true) throw new Error('push state')
     await call(page, 'web:push', 'off', fake.endpoint)

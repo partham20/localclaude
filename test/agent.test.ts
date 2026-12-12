@@ -33,7 +33,7 @@ import type { RemoteState } from '../src/shared/types'
 import { pathToFileURL } from 'node:url'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { encryptPayload, PushStore, vapidHeader, deviceName } from '../src/main/server/push'
+import { encryptPayload, PushStore, vapidHeader, deviceName, isPushService } from '../src/main/server/push'
 import { serviceWorker } from '../src/main/server/pwa'
 import { publicUrl } from '../src/main/server/config'
 import { CHAT_TOOLS, ChatIndex, chatText, createChatsServer, snippet, terms } from '../src/main/chatSearch'
@@ -2124,6 +2124,9 @@ async function serverMode(): Promise<void> {
   assert.ok(auth.lockedFor('9.9.9.9', t0) > 800)
   assert.equal(auth.lockedFor('8.8.8.8', t0), 0)
   assert.equal(auth.lockedFor('9.9.9.9', t0 + 16 * 60_000), 0)
+  // missed share or invite links (plain GETs) lock that address, never everyone
+  for (let i = 0; i < 40; i++) auth.recordFailure('11.0.0.' + i, t0, { global: false })
+  assert.equal(auth.lockedFor('8.8.8.8', t0), 0)
   // many failures from many addresses lock everyone out for a while
   for (let i = 0; i < 30; i++) auth.recordFailure('10.0.0.' + i, t0)
   assert.ok(auth.lockedFor('8.8.8.8', t0) > 0)
@@ -3093,8 +3096,11 @@ async function webPush(): Promise<void> {
     return { status }
   }
   assert.throws(() => store.subscribe('u1', { endpoint: 'http://insecure', keys: { p256dh, auth } }, 'x'), /valid push/)
-  store.subscribe('u1', { endpoint: 'https://push.example.com/a', keys: { p256dh, auth } }, deviceName('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1'))
-  store.subscribe('u2', { endpoint: 'https://push.example.com/b', keys: { p256dh, auth } }, 'Android · Chrome')
+  assert.throws(() => store.subscribe('u1', { endpoint: 'https://10.0.0.5:8443/admin', keys: { p256dh, auth } }, 'x'), /push service/, 'only browsers’ push services')
+  for (const e of ['https://fcm.googleapis.com/fcm/send/x', 'https://updates.push.services.mozilla.com/wpush/v2/x', 'https://web.push.apple.com/x', 'https://wns2-db5p.notify.windows.com/w/?token=x']) assert.ok(isPushService(e), e)
+  for (const e of ['https://localhost/x', 'https://127.0.0.1/x', 'https://evilfcm.googleapis.com.attacker.net/x', 'https://fcm.googleapis.com:8443/x', 'http://fcm.googleapis.com/x']) assert.ok(!isPushService(e), e)
+  store.subscribe('u1', { endpoint: 'https://fcm.googleapis.com/a', keys: { p256dh, auth } }, deviceName('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1'))
+  store.subscribe('u2', { endpoint: 'https://fcm.googleapis.com/b', keys: { p256dh, auth } }, 'Android · Chrome')
   assert.deepEqual(store.devices('u1').map((d) => d.device), ['iPhone · Safari'])
   assert.equal(await store.notify(['u1'], { title: 'Fix the bug', body: 'Claude finished.', url: '/?chat=c1', tag: 'chat-c1' }), 1)
   assert.equal(sent.length, 1, 'only that person’s devices')
@@ -3105,7 +3111,7 @@ async function webPush(): Promise<void> {
   assert.ok(m, sent[0].headers.Authorization)
   assert.equal(m[4], store.publicKey)
   const claims = JSON.parse(Buffer.from(m[2], 'base64url').toString())
-  assert.equal(claims.aud, 'https://push.example.com')
+  assert.equal(claims.aud, 'https://fcm.googleapis.com')
   assert.equal(claims.sub, 'https://claude.example.com')
   const pub = Buffer.from(store.publicKey, 'base64url')
   const key = createPublicKey({ key: { kty: 'EC', crv: 'P-256', x: pub.subarray(1, 33).toString('base64url'), y: pub.subarray(33).toString('base64url') }, format: 'jwk' })
@@ -3115,11 +3121,11 @@ async function webPush(): Promise<void> {
   status = 410
   assert.equal(await store.notify(['u1', 'u2'], { title: 't', body: 'b', url: '/', tag: 't' }), 0)
   assert.equal(store.devices('u1').length + store.devices('u2').length, 0)
-  store.subscribe('u1', { endpoint: 'https://push.example.com/a', keys: { p256dh, auth } }, 'x')
-  store.unsubscribe('u2', 'https://push.example.com/a')
-  assert.ok(store.isOn('u1', 'https://push.example.com/a'), 'someone else can’t turn your device off')
+  store.subscribe('u1', { endpoint: 'https://fcm.googleapis.com/a', keys: { p256dh, auth } }, 'x')
+  store.unsubscribe('u2', 'https://fcm.googleapis.com/a')
+  assert.ok(store.isOn('u1', 'https://fcm.googleapis.com/a'), 'someone else can’t turn your device off')
   store.forgetUser('u1')
-  assert.ok(!store.isOn('u1', 'https://push.example.com/a'))
+  assert.ok(!store.isOn('u1', 'https://fcm.googleapis.com/a'))
   // the service worker names its version (so a new release clears the old files) and shows notifications
   const sw = serviceWorker('1.18.0')
   assert.ok(sw.includes("'lc-1.18.0'") && sw.includes('showNotification') && sw.includes('/offline.html'))
