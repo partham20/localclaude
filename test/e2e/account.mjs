@@ -211,7 +211,7 @@ try {
   await step('a first launch while the server is down says so too, then shows the sign-in', async () => {
     await quitDesktop(desktop)
     await stopServer()
-    rmSync(desktopData, { recursive: true, force: true })
+    rmSync(desktopData, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
     desktop = await launchDesktop()
     page = desktop.page
     await page.waitForFunction(() => document.body?.innerText.includes('Can’t reach 127.0.0.1'), null, { timeout: 20000 })
@@ -224,7 +224,7 @@ try {
 } finally {
   await quitDesktop(desktop).catch(() => {})
   await stopServer()
-  rmSync(work, { recursive: true, force: true })
+  rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
 }
 if (failed) {
   console.log('--- server log ---\n' + serverLog.slice(-3000))
