@@ -4654,6 +4654,11 @@ function separateLinuxUsers(): void {
   assert.deepEqual(pathsIn('schedules:save', [{ cwd: '~/x', dirs: ['/e'] }]), ['~/x', '/e'])
   assert.deepEqual(pathsIn('search:chats', ['/etc']), [], 'a search is words, not a path')
   assert.deepEqual(pathsIn('chat:send', ['id', { text: '/compact' }]), [])
+  assert.deepEqual(pathsIn('projects:addFiles', ['p1', ['../../root/.claude/.credentials.json', 'notes/a.md']]), ['../../root/.claude/.credentials.json', 'notes/a.md'], 'relative paths are resolved on the server, so they count')
+  assert.deepEqual(pathsIn('web:listDir', ['../..']), ['../..'])
+  assert.deepEqual(pathsIn('projects:create', [{ cwd: 'here' }]), [])
+  assert.deepEqual(pathsIn('projects:create', [{ cwd: './here' }]), ['./here'])
+  assert.deepEqual(pathsIn('shell:openExternal', ['https://example.com/a/../b']), [], 'a web address is not a path')
   // only their own folder (and uploads); a link in their folder that leads out is outside
   const allowed = [r.home, '/data/web/uploads']
   const real = (p: string): string => {
