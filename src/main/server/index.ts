@@ -239,8 +239,8 @@ export class WebServer {
   private syncListeners = new Map<string, { userId: string; keyId: string; res: ServerResponse; ids: Set<string>; timer: NodeJS.Timeout | null; last: number }>()
   /** browser sign-in for the desktop app, VS Code and the command line: codes waiting to be traded for a key */
   private connectCodes = new ConnectCodes()
-  private picks = new Map<string, { resolve: (paths: string[] | null) => void; clientId?: string }>()
-  private downloads = new Map<string, { path: string; name: string; expires: number }>()
+  private picks = new Map<string, { resolve: (paths: string[] | null) => void; clientId?: string; userId?: string }>()
+  private downloads = new Map<string, { path: string; name: string; expires: number; userId?: string }>()
   private pendingSetup = new Map<string, PendingSignup>()
   /** "Set up authenticator again": the new secret, per session, after the password or a passkey checked out */
   private totpResets = new Map<string, { secret: string; expires: number; via: 'password' | 'passkey'; tries: number }>()
@@ -332,12 +332,18 @@ export class WebServer {
     }
   }
 
-  /** To the browser tab that made the current call (or every tab when there isn't one). */
+  /**
+   * To the browser tab that made the current call. When that tab isn't known (no stream yet, or a stale id after a
+   * reconnect), to the caller's own tabs only: downloads and pickers must never reach someone else.
+   */
   toCaller(channel: string, payload: unknown): void {
-    const id = ctx.getStore()?.clientId
-    const c = id ? this.clients.get(id) : undefined
-    if (c) c.res.write(`data: ${encodeWire({ ch: channel, payload })}\n\n`)
-    else this.broadcast(channel, payload)
+    const store = ctx.getStore()
+    const data = `data: ${encodeWire({ ch: channel, payload })}\n\n`
+    const c = store?.clientId ? this.clients.get(store.clientId) : undefined
+    if (c) return void c.res.write(data)
+    const userId = store?.user?.id
+    if (!userId) return
+    for (const t of this.clients.values()) if (t.userId === userId) t.res.write(data)
   }
 
   /** Count a finished reply for whoever sent the message; remember each chat's model. */
@@ -994,6 +1000,7 @@ export class WebServer {
     if (!this.clients.size) return Promise.resolve(null)
     const id = randomBytes(8).toString('hex')
     const clientId = ctx.getStore()?.clientId
+    const userId = ctx.getStore()?.user?.id
     return new Promise((res) => {
       const timer = setTimeout(() => this.finishPick(id, null), 15 * 60_000)
       this.picks.set(id, {
@@ -1001,15 +1008,18 @@ export class WebServer {
           clearTimeout(timer)
           res(p)
         },
-        clientId
+        clientId,
+        userId
       })
       this.toCaller('web:pick', { id, kind, ...opts })
     })
   }
 
-  private finishPick(id: string, paths: string[] | null): void {
+  private finishPick(id: string, paths: string[] | null, by?: string): void {
     const p = this.picks.get(id)
     if (!p) return
+    // only the person the picker was shown to may answer it
+    if (by !== undefined && p.userId && p.userId !== by) return
     this.picks.delete(id)
     p.resolve(paths)
   }
@@ -1028,7 +1038,7 @@ export class WebServer {
   offerDownload(path: string): void {
     if (!existsSync(path) || !statSync(path).isFile()) return
     const token = randomBytes(18).toString('base64url')
-    this.downloads.set(token, { path, name: basename(path), expires: Date.now() + 3600_000 })
+    this.downloads.set(token, { path, name: basename(path), expires: Date.now() + 3600_000, userId: ctx.getStore()?.user?.id })
     this.toCaller('web:download', { url: `/api/download/${token}`, name: basename(path) })
   }
 
@@ -1042,7 +1052,7 @@ export class WebServer {
 
   private registerChannels(): void {
     const h = this.o.handlers
-    h.set('web:pickResult', (id, paths) => this.finishPick(String(id), Array.isArray(paths) ? paths.map(String) : null))
+    h.set('web:pickResult', (id, paths) => this.finishPick(String(id), Array.isArray(paths) ? paths.map(String) : null, ctx.getStore()?.user?.id ?? ''))
     h.set('web:session', () => {
       const c = ctx.getStore()
       return c?.user ? { user: publicUser(c.user), version: this.o.version, features: this.accessFor(c.user, c.deviceId) } : null
@@ -1456,7 +1466,7 @@ export class WebServer {
       }
       if (path === '/api/invoke' && method === 'POST') return this.invoke(req, res, user, deviceId)
       if (path === '/api/upload' && method === 'POST') return this.upload(req, res, url)
-      if (path.startsWith('/api/download/') && method === 'GET') return this.download(res, path.slice('/api/download/'.length))
+      if (path.startsWith('/api/download/') && method === 'GET') return this.download(res, path.slice('/api/download/'.length), user)
       return send(res, 404, 'text/plain', 'Not found')
     }
 
@@ -3103,9 +3113,10 @@ export class WebServer {
     return json(res, 200, { path })
   }
 
-  private download(res: ServerResponse, token: string): void {
+  private download(res: ServerResponse, token: string, user: WebUser): void {
     const d = this.downloads.get(token)
-    if (!d || d.expires < Date.now() || !existsSync(d.path)) return send(res, 404, 'text/plain', 'This download has expired')
+    // a download is only for the person it was made for
+    if (!d || d.expires < Date.now() || (d.userId && d.userId !== user.id) || !existsSync(d.path)) return send(res, 404, 'text/plain', 'This download has expired')
     res.writeHead(200, {
       'content-type': 'application/octet-stream',
       'content-length': statSync(d.path).size,
@@ -3122,8 +3133,10 @@ export class WebServer {
     if (!m || !handler) return send(res, 404, 'text/plain', 'Not found')
     if (m[1] !== 'lcmod') {
       // artifact://<host>/<chat>/… and lcimg://<host>/<chat>/…: only chats they may see (drafts have no chat)
-      const [host, chat] = m[2].split('/').map((x) => decodeURIComponent(x))
-      if (!(m[1] === 'artifact' && host === 'draft') && !(chat && this.scope(user.id, user.role).chat(chat))) return send(res, 404, 'text/plain', 'Not found')
+      // the host is compared as sent: the handler reads it undecoded, so %64raft must not pass as draft
+      const rawHost = m[2].split('/')[0]
+      const chat = decodeURIComponent(m[2].split('/')[1] ?? '')
+      if (!(m[1] === 'artifact' && rawHost === 'draft') && !(chat && this.scope(user.id, user.role).chat(chat))) return send(res, 404, 'text/plain', 'Not found')
     }
     const r = await handler(new Request(`${m[1]}://${m[2]}${url.search}`, { method: req.method }))
     const headers: Record<string, string> = {}

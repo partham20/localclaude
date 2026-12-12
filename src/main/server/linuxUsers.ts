@@ -75,20 +75,25 @@ const PATH_KEYS = new Set(['cwd', 'path', 'paths', 'dir', 'dirs', 'folder', 'fol
 const NOT_THEIR_FILES = new Set(['skills:read', 'search:chats', 'memory:add', 'memory:edit'])
 
 const looksLikePath = (v: unknown): v is string => typeof v === 'string' && (v.startsWith('/') || v.startsWith('~') || /^[A-Za-z]:[\\/]/.test(v))
+const isUrl = (v: string): boolean => /^[a-z][a-z0-9+.-]*:\/\//i.test(v)
+/** A relative path that climbs out of where it is resolved (the server resolves it against its own folder). */
+const climbs = (v: unknown): v is string => typeof v === 'string' && !isUrl(v) && (/^\.\.?([\\/]|$)/.test(v) || /(^|[\\/])\.\.([\\/]|$)/.test(v))
+/** In a list of paths or under a path key, any relative path counts: it is resolved on the server, not in their folder. */
+const inPathSlot = (v: unknown): v is string => looksLikePath(v) || climbs(v) || (typeof v === 'string' && !isUrl(v) && (/[\\/]/.test(v) || v.startsWith('.')))
 
 /** Server paths a call names: plain path arguments, lists of them, and path-like fields of an object argument. */
 export function pathsIn(ch: string, args: unknown[]): string[] {
   if (NOT_THEIR_FILES.has(ch)) return []
   const out: string[] = []
-  const add = (v: unknown): void => {
-    if (looksLikePath(v)) out.push(v)
-    else if (Array.isArray(v)) for (const x of v) if (looksLikePath(x)) out.push(x)
+  const add = (v: unknown, slot = false): void => {
+    if (looksLikePath(v) || climbs(v) || (slot && inPathSlot(v))) out.push(v)
+    else if (Array.isArray(v)) for (const x of v) if (inPathSlot(x)) out.push(x)
   }
   for (const a of args) {
     if (Array.isArray(a) || typeof a === 'string') add(a)
     else if (a && typeof a === 'object')
       for (const [k, v] of Object.entries(a as Record<string, unknown>)) {
-        if (PATH_KEYS.has(k)) add(v)
+        if (PATH_KEYS.has(k)) add(v, true)
         else if (k === 'attachments' && Array.isArray(v)) for (const x of v) if (x && typeof x === 'object') add((x as { path?: unknown }).path)
       }
   }
