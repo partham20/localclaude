@@ -168,6 +168,7 @@ class AgentSession {
   /** guard checks you allowed for the rest of this chat ("Allow for this chat") */
   private guardAllowedRules = new Set<string>()
   private saveTimer?: NodeJS.Timeout
+  private disposed = false
   /** UUID of the latest top-level transcript entry seen in this turn */
   private lastEntry?: string
   /** whether this turn showed anything (assistant text, tools or command output) */
@@ -198,11 +199,24 @@ class AgentSession {
   }
 
   private scheduleSave(): void {
+    if (this.disposed) return
     clearTimeout(this.saveTimer)
-    this.saveTimer = setTimeout(() => this.store.saveHistory(this.meta.id, this.history), 400)
+    this.saveTimer = setTimeout(() => {
+      // done: flush() has nothing waiting now (chat sync calls it often)
+      this.saveTimer = undefined
+      this.flushed = this.history
+      this.store.saveHistory(this.meta.id, this.history)
+    }, 400)
+  }
+
+  /** The manager let go of this chat (deleted, switched harness, replaced by sync): late writes would bring it back. */
+  dispose(): void {
+    this.disposed = true
+    this.shutdown()
   }
 
   private touchMeta(patch: Partial<SessionMeta>): void {
+    if (this.disposed) return
     this.meta = { ...this.meta, ...patch, updatedAt: Date.now() }
     this.store.upsertSession(this.meta)
     this.emitRaw({ type: 'meta', meta: this.meta })
@@ -439,12 +453,18 @@ class AgentSession {
 
   /** Stop the Claude Code process for this chat (it resumes on the next message). */
   shutdown(): void {
+    // consume()'s finally won't see its query any more, so the turn ends here: otherwise the chat stays "running"
+    const wasRunning = this.running
     this.queue?.close()
     this.abort?.abort()
     this.q = undefined
     this.queue = undefined
     this.cancelAllPermissions()
-    if (this.saveTimer) {
+    if (wasRunning) {
+      this.emit({ type: 'turn-done', sessionId: this.meta.id, stats: zeroStats(), isError: false })
+      this.setStatus('idle')
+    }
+    if (this.saveTimer && !this.disposed) {
       clearTimeout(this.saveTimer)
       this.store.saveHistory(this.meta.id, this.history)
     }
@@ -1460,7 +1480,7 @@ export class SessionManager {
     if (from === engine || s.meta.design) return s.meta
     if (s.running) throw new Error('Wait for the reply to finish, or stop it, before switching.')
     s.flush()
-    s.shutdown()
+    s.dispose()
     this.sessions.delete(id)
     const st = this.store.getSettings()
     const started = !!s.meta.sdkSessionId || s.history.some((m) => m.role === 'user')
@@ -1643,7 +1663,7 @@ export class SessionManager {
   }
   delete(id: string): void {
     const meta = this.sessions.get(id)?.meta ?? this.store.getSession(id)
-    this.sessions.get(id)?.shutdown()
+    this.sessions.get(id)?.dispose()
     this.sessions.delete(id)
     this.waiting.delete(id)
     this.stopped.delete(id)
@@ -1663,7 +1683,7 @@ export class SessionManager {
     const s = this.sessions.get(meta.id)
     if (s?.running || this.waiting.get(meta.id)?.length) throw new Error('Claude is replying in this chat')
     if (s) {
-      s.shutdown()
+      s.dispose()
       this.sessions.delete(meta.id)
     }
     this.store.saveHistory(meta.id, history)

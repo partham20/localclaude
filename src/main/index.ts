@@ -245,10 +245,10 @@ function createWindow(): void {
     return { action: 'deny' }
   })
   win.webContents.on('will-navigate', (e, url) => {
-    if (!url.startsWith('http://localhost') && !url.startsWith('file://')) {
-      e.preventDefault()
-      if (/^https?:\/\//.test(url)) void shell.openExternal(url)
-    }
+    if (isAppPage(url)) return
+    // anything else (a link, a dropped file, http://localhost.evil.com) never loads in the app window: it has window.api
+    e.preventDefault()
+    if (/^https?:\/\//.test(url)) void shell.openExternal(url)
   })
 
   // The app preview shows only addresses on this computer, with no Node and no preload; links elsewhere
@@ -1408,3 +1408,22 @@ app.on('window-all-closed', () => {
   // (the account app's window hides to the tray instead of closing, so this means Quit: see accountWindow.ts)
   if (!SERVER) app.quit()
 })
+
+/** The app's own page: the dev server's origin, or the built index.html (any query or hash). */
+function isAppPage(url: string): boolean {
+  let u: URL
+  try {
+    u = new URL(url)
+  } catch {
+    return false
+  }
+  const dev = process.env.ELECTRON_RENDERER_URL
+  if (dev) {
+    try {
+      return u.origin === new URL(dev).origin
+    } catch {
+      return false
+    }
+  }
+  return u.protocol === 'file:' && decodeURIComponent(u.pathname) === decodeURIComponent(pathToFileURL(join(__dirname, '../renderer/index.html')).pathname)
+}
