@@ -70,6 +70,8 @@ class ModHost {
   private listeners = new Set<() => void>()
   private handlers = new Map<ModEvent, Set<{ modId: string; cb: (payload: unknown) => void }>>()
   private disposers = new Map<string, (() => void)[]>()
+  /** bumped on each start and stop, so a script that finishes loading after it was switched off stays off */
+  private gen = new Map<string, number>()
   private styleEls = new Map<string, HTMLStyleElement>()
   private fileThemes = new Map<string, ThemePreset[]>()
   bridge: AppBridge | null = null
@@ -125,12 +127,22 @@ class ModHost {
   }
 
   private async start(m: ModInfo): Promise<void> {
+    const g = (this.gen.get(m.id) ?? 0) + 1
+    this.gen.set(m.id, g)
+    const stale = (): boolean => this.gen.get(m.id) !== g
     this.set({ running: [...this.snap.running, m.id] })
     try {
       const url = appUrl(`lcmod://${m.id}/${m.main}?v=${Date.now()}`)
       const mod = (await import(/* @vite-ignore */ url)) as { default?: (api: unknown) => unknown }
+      if (stale()) return
       if (typeof mod.default !== 'function') throw new Error('The script has no default export (export default function activate(lc) { … }).')
       const r = await mod.default(this.apiFor(m))
+      if (stale()) {
+        // switched off while it was starting: undo what it just did
+        if (typeof r === 'function') (r as () => void)()
+        if (!this.snap.running.includes(m.id)) this.stop(m.id, true)
+        return
+      }
       if (typeof r === 'function') this.track(m.id, r as () => void)
     } catch (e) {
       console.error(`mod ${m.id} failed to start`, e)
@@ -142,6 +154,7 @@ class ModHost {
 
   /** Switch a mod off: run its clean-ups and take away everything it added. */
   stop(id: string, scriptOnly = false): void {
+    this.gen.set(id, (this.gen.get(id) ?? 0) + 1)
     for (const d of (this.disposers.get(id) ?? []).reverse()) {
       try {
         d()
