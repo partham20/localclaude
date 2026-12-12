@@ -777,8 +777,8 @@ export class WebAuth {
   }
 
   /** Everyone's sessions but one (an admin's "sign out everyone else"). */
-  endAllSessionsExcept(keepHash: string): number {
-    const ended = [...this.sessions.keys()].filter((h) => h !== keepHash)
+  endAllSessionsExcept(keepHash: string, keepUser?: (userId: string) => boolean): number {
+    const ended = [...this.sessions.entries()].filter(([h, s]) => h !== keepHash && !keepUser?.(s.userId)).map(([h]) => h)
     for (const h of ended) this.sessions.delete(h)
     if (ended.length) {
       this.persist()
@@ -797,8 +797,12 @@ export class WebAuth {
     return f && f.until > now ? Math.ceil((f.until - now) / 1000) : 0
   }
 
-  recordFailure(ip: string, now = Date.now()): void {
-    this.globalFails.push(now)
+  /**
+   * A wrong try from this address. A miss on a share or invite link (opts.global false) counts for that address only:
+   * a plain GET costs nothing, so it must not let anyone lock every sign-in on the server.
+   */
+  recordFailure(ip: string, now = Date.now(), opts: { global?: boolean } = {}): void {
+    if (opts.global !== false) this.globalFails.push(now)
     const f = this.failures.get(ip) ?? { count: 0, until: 0, first: now }
     if (now - f.first > 3600_000) Object.assign(f, { count: 0, first: now })
     f.count++
