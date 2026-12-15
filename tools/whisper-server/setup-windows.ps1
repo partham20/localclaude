@@ -74,7 +74,7 @@ Say "Server: $($exe.FullName)"
 
 # 2. The model, from Hugging Face (resumes if it was cut off)
 $modelFile = Join-Path (Join-Path $Dir 'models') "ggml-$Model.bin"
-$minSize = @{ 'large-v3' = 3.0GB; 'large-v3-turbo' = 1.5GB; 'medium' = 1.4GB; 'small' = 0.4GB }[$Model]
+$minSize = @{ 'large-v3' = 2.8GB; 'large-v3-turbo' = 1.4GB; 'medium' = 1.3GB; 'small' = 0.4GB }[$Model]
 if (-not (Test-Path $modelFile) -or (Get-Item $modelFile).Length -lt $minSize) {
   Say "Downloading ggml-$Model.bin from huggingface.co/ggerganov/whisper.cpp (large-v3 is about 3.1 GB)"
   & curl.exe -L --fail --retry 5 -C - -o $modelFile "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-$Model.bin"
@@ -104,7 +104,7 @@ Set-Content -Path $cmd -Encoding ASCII -Value "@echo off`r`ncd /d `"$($exe.Direc
 Say "Start it again any time with: $cmd"
 
 if ($Autostart) {
-  $action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c `"$cmd`" > `"$log`" 2>&1"
+  $action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c `"`"$cmd`" > `"$log`" 2>&1`""
   $trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
   Register-ScheduledTask -TaskName 'Photon Whisper server' -Action $action -Trigger $trigger -Settings (New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0) -Force | Out-Null
   Say 'Starts at each sign-in (scheduled task "Photon Whisper server")'
@@ -112,15 +112,22 @@ if ($Autostart) {
 
 if (-not $NoStart) {
   Get-Process whisper-server -ErrorAction SilentlyContinue | Stop-Process -Force
-  Start-Process -FilePath 'cmd.exe' -ArgumentList "/c `"$cmd`" > `"$log`" 2>&1" -WindowStyle Minimized
-  Say 'Loading the model onto the card…'
+  $outLog = Join-Path $Dir 'whisper-server.out.log'
+  Remove-Item $log, $outLog -ErrorAction SilentlyContinue
+  $proc = Start-Process -FilePath $exe.FullName -ArgumentList $serverArgs -WorkingDirectory $exe.DirectoryName -RedirectStandardError $log -RedirectStandardOutput $outLog -WindowStyle Hidden -PassThru
+  Say 'Loading the model onto the card...'
   $up = $false
   for ($i = 0; $i -lt 90 -and -not $up; $i++) {
     Start-Sleep -Seconds 2
+    if ($proc.HasExited) { break }
     try { Invoke-WebRequest -Uri "http://127.0.0.1:$Port/" -UseBasicParsing -TimeoutSec 3 | Out-Null; $up = $true } catch { }
   }
-  if (-not $up) { Get-Content $log -Tail 30; throw "The server didn't come up. Its log: $log" }
-  $gpu = Select-String -Path $log -Pattern 'CUDA|cuda|GPU' -SimpleMatch:$false | Select-Object -First 3
+  if (-not $up) {
+    foreach ($f in $log, $outLog) { if (Test-Path $f) { Get-Content $f -Tail 30 } }
+    if ($proc.HasExited) { throw "The server stopped (exit code $($proc.ExitCode)). Logs: $log, $outLog" }
+    throw "The server didn't come up in 3 minutes. Logs: $log, $outLog"
+  }
+  $gpu = Select-String -Path $log, $outLog -Pattern 'CUDA|cuda|GPU' -SimpleMatch:$false | Select-Object -First 3
   if ($gpu) { $gpu | ForEach-Object { Write-Host "   $($_.Line)" } } else { Write-Warning "The log doesn't mention CUDA: it may be running on the CPU. Log: $log" }
   Say "Running. In Photon, set the server address to http://$($env:COMPUTERNAME.ToLower()):$Port"
 }
