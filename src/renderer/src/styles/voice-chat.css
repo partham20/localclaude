@@ -1,0 +1,104 @@
+/* Voice chat: in the reply box's place on a computer, the whole screen on a phone (like the Claude app).
+   The orb grows with --lvl (0..1), the voice's loudness, set on every frame without re-rendering. */
+.send.voice-start { background: var(--text); color: var(--bg); }
+.send.voice-start:hover { opacity: 0.85; }
+
+.voice-chat {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin: 0 auto;
+  max-width: var(--chat-width, 760px);
+  padding: 12px 14px 12px 12px;
+  border: 1px solid var(--border);
+  border-radius: 26px;
+  background: var(--bg-elev);
+  box-shadow: var(--shadow);
+  --vc: var(--accent);
+}
+.voice-chat.state-hearing { --vc: var(--accent); }
+.voice-chat.state-speaking { --vc: var(--text); }
+.voice-chat.state-thinking, .voice-chat.state-starting, .voice-chat.state-muted { --vc: var(--muted); }
+.voice-chat.state-error { --vc: var(--danger); }
+
+.vc-body { flex: 1; min-width: 0; display: flex; align-items: center; gap: 14px; }
+.vc-orb {
+  --lvl: 0;
+  position: relative;
+  flex-shrink: 0;
+  width: 52px;
+  height: 52px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+.vc-orb-core, .vc-orb-ring { position: absolute; inset: 0; border-radius: 50%; }
+.vc-orb-core {
+  background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--vc) 55%, white), var(--vc) 70%);
+  transform: scale(calc(0.62 + var(--lvl) * 0.38));
+  transition: transform 80ms linear, background 300ms;
+}
+.vc-orb-ring {
+  border: 2px solid color-mix(in srgb, var(--vc) 35%, transparent);
+  transform: scale(calc(0.9 + var(--lvl) * 0.25));
+  transition: transform 80ms linear;
+}
+.state-listening .vc-orb-ring { animation: vc-breathe 2.4s ease-in-out infinite; }
+.state-thinking .vc-orb-core { animation: vc-think 1.2s ease-in-out infinite; }
+@keyframes vc-breathe { 50% { transform: scale(1.08); opacity: 0.5; } }
+@keyframes vc-think { 50% { transform: scale(0.72); opacity: 0.7; } }
+
+.vc-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.vc-status { font-weight: 600; font-size: 15px; }
+.vc-caption, .vc-hint, .vc-note { font-size: 13.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.vc-caption.claude { color: var(--text); }
+.vc-who { font-weight: 600; }
+.vc-note { color: var(--warn); }
+
+.vc-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.vc-btn {
+  width: 44px;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 50%;
+  background: var(--chip-bg);
+  color: var(--text);
+  cursor: pointer;
+}
+.vc-btn:hover { background: var(--active); }
+.vc-btn.on { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
+.vc-btn.end { background: var(--danger); color: #fff; }
+.vc-btn.end:hover { opacity: 0.88; }
+.vc-btn:disabled { opacity: 0.4; cursor: default; }
+
+/* a phone: the whole screen, a big orb in the middle, the buttons at the bottom */
+.voice-chat.full {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  max-width: none;
+  margin: 0;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: max(28px, env(safe-area-inset-top)) 24px max(28px, env(safe-area-inset-bottom));
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--bg);
+}
+.voice-chat.full .vc-body { flex: 1; width: 100%; flex-direction: column; justify-content: center; gap: 36px; text-align: center; }
+.voice-chat.full .vc-orb { width: min(46vw, 220px); height: min(46vw, 220px); }
+.voice-chat.full .vc-text { align-items: center; max-width: 34em; }
+.voice-chat.full .vc-status { font-size: 19px; }
+.voice-chat.full .vc-caption, .voice-chat.full .vc-hint, .voice-chat.full .vc-note { font-size: 15px; -webkit-line-clamp: 4; }
+.voice-chat.full .vc-actions { gap: 28px; }
+.voice-chat.full .vc-btn { width: 60px; height: 60px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .vc-orb-core, .vc-orb-ring { transition: none; animation: none !important; }
+}

@@ -34,7 +34,7 @@ export interface FeatureExplained {
 export const ROLE_DEFAULTS: Record<Role, Partial<FeatureMap>> = {
   admin: {},
   member: {},
-  guest: { projects: false, memory: false, export: false, sharing: false, fullAccess: false, terminal: false, scheduled: false, design: false, voiceGemini: false, voiceGroq: false, followUps: false, pullRequests: false, attempts: false }
+  guest: { projects: false, memory: false, export: false, sharing: false, fullAccess: false, terminal: false, scheduled: false, design: false, voiceGemini: false, voiceGroq: false, voiceChatGemini: false, followUps: false, pullRequests: false, attempts: false }
 }
 
 const GUARDS = new Set(['', 'ask', 'block', 'off'])
@@ -154,6 +154,8 @@ const UNATTENDED = new Set(['bypassPermissions', 'auto'])
 /** Calls that belong to a feature as a whole. */
 const BY_CHANNEL: Record<string, FeatureKey> = {
   'export:run': 'export',
+  'voice:speak': 'voiceChat',
+  'voice:prepareTts': 'voiceChat',
   'git:removeAttempt': 'attempts',
   'design:export': 'design',
   'design:exportAll': 'design',
@@ -231,6 +233,12 @@ export function featureArgs(ch: string, args: unknown[], access: FeatureAccess):
     const p = args[2]
     const ok = (p === 'gemini' && access.features.voiceGemini) || (p === 'groq' && access.features.voiceGroq)
     return [args[0], args[1], ok ? p : 'local', ...args.slice(3)]
+  }
+  // replies read by Gemini only where that's on for this person and device; otherwise the device's voice
+  if (ch === 'voice:speak') {
+    const p = args[1]
+    const ok = p === 'local' || (p === 'gemini' && access.features.voiceChatGemini)
+    return [args[0], ok ? p : 'device', ...args.slice(2)]
   }
   if (ch === 'chat:rewind' && !access.features.retryVariants) {
     const req = args[1] as { keep?: unknown } | undefined

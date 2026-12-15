@@ -4,6 +4,7 @@ import type { Schedule, ScheduleInput } from './schedules'
 import type { SyncStatus } from './sync'
 import type { TerminalEvent, TerminalInfo } from './terminal'
 import type { Transcript, VoiceProvider, VoiceStatus } from './voice'
+import type { ReplyVoice, SpokenAudio, TtsStatus } from './voiceChat'
 import type {
   WebSessionInfo,
   NewChatOptions,
@@ -238,6 +239,11 @@ export function makeApi(t: ApiTransport) {
     saveVoiceKey: (provider: 'gemini' | 'groq', key: string) => inv<VoiceStatus>('voice:saveKey', provider, key),
     removeVoiceKey: (provider: 'gemini' | 'groq') => inv<VoiceStatus>('voice:removeKey', provider),
     onVoiceStatus: (cb: (s: VoiceStatus) => void) => on<VoiceStatus>('voice:status', cb),
+    /** Voice chat: a reply read aloud by Photon's own voice or Gemini (or "use the device's voice", with why) */
+    speak: (text: string, provider: ReplyVoice, voice?: string, speed?: number) => inv<SpokenAudio>('voice:speak', text, provider, voice, speed),
+    ttsStatus: () => inv<TtsStatus>('voice:ttsStatus'),
+    prepareTts: () => inv<TtsStatus>('voice:prepareTts'),
+    onTtsStatus: (cb: (s: TtsStatus) => void) => on<TtsStatus>('voice:ttsStatus', cb),
     /** a scheduled task changed or ran */
     onSchedulesChanged: (cb: () => void) => on<unknown>('schedules:changed', () => cb()),
 

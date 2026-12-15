@@ -34,6 +34,7 @@ import { addMemory, editMemory, removeMemory, setMemory } from '../memory'
 import type { PersonalContext } from '../agent'
 import type { AgentEvent, AppSettings, MemoryItem, PlanUsage, Project } from '../../shared/types'
 import { newTotpSecret, otpauthUrl, verifyTotp } from './totp'
+import { cleanVoiceChat } from '../../shared/voiceChat'
 import { SyncKeys, SyncTombstones } from './sync'
 import { clientKind, clientLabel, ConnectCodes, destination, handBack, keyName, parseAsk, type ConnectAsk } from './connect'
 import { CODEX_FEATURES } from '../../shared/codex'
@@ -59,7 +60,7 @@ export interface PersonalStore {
 }
 
 /** Settings each person keeps for themselves; the rest are the server's and only an admin changes them. */
-export const PERSONAL_SETTINGS = new Set<keyof AppSettings>(['theme', 'replyFont', 'uiFont', 'appearance', 'keybindings', 'userName', 'userAvatar', 'defaultModel', 'defaultPermissionMode', 'showAllChats', 'voiceLanguage', 'voiceProvider', 'codex', 'hiddenEngines'])
+export const PERSONAL_SETTINGS = new Set<keyof AppSettings>(['theme', 'replyFont', 'uiFont', 'appearance', 'keybindings', 'userName', 'userAvatar', 'defaultModel', 'defaultPermissionMode', 'showAllChats', 'voiceLanguage', 'voiceProvider', 'voiceChat', 'codex', 'hiddenEngines'])
 
 /** Settings with others on top, the coding-agent switches merged one by one (an admin's off wins). */
 function cleanCodex(v: unknown): AppSettings['codex'] {
@@ -689,6 +690,7 @@ export class WebServer {
       if (user.role === 'guest' && isUnattendedMode(mine.defaultPermissionMode)) delete mine.defaultPermissionMode
       // only the known switches, as true or false
       if ('codex' in mine) mine.codex = cleanCodex(mine.codex)
+      if ('voiceChat' in mine) mine.voiceChat = cleanVoiceChat(mine.voiceChat)
       if (typeof mine.userName === 'string') {
         mine.userName = mine.userName.trim().slice(0, 60)
         if (mine.userName) this.auth.setName(user.id, mine.userName)
