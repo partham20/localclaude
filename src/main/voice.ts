@@ -2,11 +2,12 @@
 // is downloaded once from Hugging Face on first use and kept in Photon's data folder. Where the admin
 // has added a key and allowed it, Gemini or Groq can write it out instead; only then does the recording
 // leave this computer, and if the service fails (free limit used up, key rejected, offline) Whisper here
-// takes over. The app records the microphone and sends 16 kHz mono audio; only text comes back.
+// takes over. The admin can also point Photon at their own Whisper server (say large-v3 on a computer with
+// a graphics card): the recording goes to that computer only, and Whisper here takes over if it's down. The app records the microphone and sends 16 kHz mono audio; only text comes back.
 import { mkdirSync } from 'node:fs'
 import { log } from './log'
 import type { Transcript, VoiceModel, VoiceProvider, VoiceStatus } from '../shared/voice'
-import { VOICE_MODELS, MAX_VOICE_SECONDS, VOICE_RATE, DEFAULT_GEMINI_MODEL, DEFAULT_GROQ_MODEL } from '../shared/voice'
+import { VOICE_MODELS, MAX_VOICE_SECONDS, VOICE_RATE, DEFAULT_GEMINI_MODEL, DEFAULT_GROQ_MODEL, DEFAULT_SERVER_MODEL, voiceServerUrl } from '../shared/voice'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Asr = (audio: Float32Array, opts: Record<string, unknown>) => Promise<any>
@@ -59,6 +60,8 @@ export class Voice {
       keys?: (provider: 'gemini' | 'groq') => string | undefined
       /** the admin's choice of cloud models (empty for the defaults) */
       models?: () => { gemini?: string; groq?: string }
+      /** the admin's own Whisper server: its address, model name and key (key optional) */
+      server?: () => { url?: string; model?: string; key?: string }
       /** tests: stands in for the network */
       fetch?: typeof fetch
       /** tests: stands in for downloading and loading Whisper */
@@ -77,7 +80,7 @@ export class Voice {
       state: this.loaded?.model === model ? 'ready' : this.loading ? 'loading' : this.error ? 'error' : 'not-downloaded',
       progress: this.loading && total ? Math.min(1, done / total) : undefined,
       error: this.loading ? undefined : this.error,
-      keys: { gemini: !!this.o.keys?.('gemini'), groq: !!this.o.keys?.('groq') }
+      keys: { gemini: !!this.o.keys?.('gemini'), groq: !!this.o.keys?.('groq'), server: !!voiceServerUrl(this.o.server?.()?.url), serverKey: !!this.o.server?.()?.key }
     }
   }
 
@@ -137,7 +140,23 @@ export class Voice {
     // base64 of 16-bit samples: 4 characters per 3 bytes
     if ((pcm.length * 3) / 4 / 2 > (MAX_VOICE_SECONDS + 5) * VOICE_RATE) throw new Error(`Recordings can be up to ${MAX_VOICE_SECONDS / 60} minutes.`)
     let note: string | undefined
-    if (provider === 'gemini' || provider === 'groq') {
+    if (provider === 'server') {
+      const s = this.o.server?.() ?? {}
+      const url = voiceServerUrl(s.url)
+      if (!url) note = 'Our Whisper server isn’t set up, so Whisper here wrote this out.'
+      else {
+        const audio = Buffer.from(pcm, 'base64')
+        if (audio.length < (VOICE_RATE / 4) * 2) return { text: '', via: 'server' }
+        try {
+          const text = await openaiTranscribe(this.o.fetch ?? fetch, url, s.key?.trim() || undefined, s.model?.trim() || DEFAULT_SERVER_MODEL, audio, whisperLanguage(language))
+          return { text: cleanTranscript(text), via: 'server' }
+        } catch (e) {
+          const why = e instanceof CloudError ? e.reason : 'couldn’t be reached'
+          log('warn', `[voice] own server: ${e instanceof Error ? e.message : String(e)}`)
+          note = `Our Whisper server ${why}, so Whisper here wrote this out.`
+        }
+      }
+    } else if (provider === 'gemini' || provider === 'groq') {
       const key = this.o.keys?.(provider)
       const name = provider === 'gemini' ? 'Gemini' : 'Groq'
       if (!key) note = `${name} isn’t set up on this computer, so Whisper here wrote this out.`
@@ -149,7 +168,7 @@ export class Voice {
           const f = this.o.fetch ?? fetch
           const text =
             provider === 'groq'
-              ? await groqTranscribe(f, key, models.groq?.trim() || DEFAULT_GROQ_MODEL, audio, whisperLanguage(language))
+              ? await openaiTranscribe(f, GROQ_URL, key, models.groq?.trim() || DEFAULT_GROQ_MODEL, audio, whisperLanguage(language))
               : await geminiTranscribe(f, key, models.gemini?.trim() || DEFAULT_GEMINI_MODEL, audio, language)
           return { text: cleanTranscript(text), via: provider }
         } catch (e) {
@@ -160,6 +179,21 @@ export class Voice {
       }
     }
     return { text: await this.local(pcm, language), via: 'local', ...(note ? { note } : {}) }
+  }
+
+  /** Admin: a moment of silence to our own Whisper server, to see that it answers (and how fast). */
+  async checkServer(): Promise<{ ok: boolean; ms: number; error?: string }> {
+    const s = this.o.server?.() ?? {}
+    const url = voiceServerUrl(s.url)
+    if (!url) return { ok: false, ms: 0, error: 'Type the server’s address first, like http://inblrpc0025:8178.' }
+    const start = Date.now()
+    try {
+      await openaiTranscribe(this.o.fetch ?? fetch, url, s.key?.trim() || undefined, s.model?.trim() || DEFAULT_SERVER_MODEL, Buffer.alloc(VOICE_RATE * 2), 'en', 30_000)
+      return { ok: true, ms: Date.now() - start }
+    } catch (e) {
+      const why = e instanceof CloudError ? `It ${e.reason} (${e.message.slice(0, 120)}).` : `It couldn’t be reached: ${e instanceof Error ? e.message : String(e)}.`
+      return { ok: false, ms: Date.now() - start, error: why }
+    }
   }
 
   /** Whisper on this computer, one recording at a time. */
@@ -180,7 +214,7 @@ export class Voice {
   }
 }
 
-/** A cloud service said no; `reason` finishes "Gemini …, so Whisper here wrote this out." */
+/** A speech service said no; `reason` finishes "Gemini …, so Whisper here wrote this out." */
 class CloudError extends Error {
   constructor(
     message: string,
@@ -223,19 +257,21 @@ export function wavFile(pcm: Buffer): Buffer {
 
 const CLOUD_TIMEOUT_MS = 60_000
 
-/** Groq's OpenAI-style transcription endpoint (Whisper large). */
-async function groqTranscribe(f: typeof fetch, key: string, model: string, pcm: Buffer, language?: string): Promise<string> {
+const GROQ_URL = 'https://api.groq.com/openai/v1/audio/transcriptions'
+
+/** An OpenAI-style transcription endpoint: Groq (Whisper large), or our own Whisper server (key optional). */
+async function openaiTranscribe(f: typeof fetch, url: string, key: string | undefined, model: string, pcm: Buffer, language?: string, timeout = CLOUD_TIMEOUT_MS): Promise<string> {
   const form = new FormData()
   form.append('file', new Blob([new Uint8Array(wavFile(pcm))], { type: 'audio/wav' }), 'speech.wav')
   form.append('model', model)
   form.append('response_format', 'json')
   form.append('temperature', '0')
   if (language) form.append('language', language)
-  const res = await f('https://api.groq.com/openai/v1/audio/transcriptions', {
+  const res = await f(url, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${key}` },
+    headers: key ? { Authorization: `Bearer ${key}` } : {},
     body: form,
-    signal: AbortSignal.timeout(CLOUD_TIMEOUT_MS)
+    signal: AbortSignal.timeout(timeout)
   })
   if (!res.ok) throw cloudError(res.status, await res.text().catch(() => ''))
   const json = (await res.json()) as { text?: unknown }

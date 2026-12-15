@@ -63,10 +63,14 @@ export interface AppSettings {
   /** voice typing: the language you speak ('auto' or a code like 'en', 'ta', 'hi') */
   voiceLanguage?: string
   /** voice typing: who writes out what you said (cloud services only where the admin allows them) */
-  voiceProvider?: 'local' | 'gemini' | 'groq'
+  voiceProvider?: 'local' | 'gemini' | 'groq' | 'server'
   /** voice typing: the cloud models (admin; empty for the defaults) */
   voiceGeminiModel?: string
   voiceGroqModel?: string
+  /** voice typing: your own Whisper server, e.g. http://inblrpc0025:8178 (admin; empty: none) */
+  voiceServerUrl?: string
+  /** voice typing: the model name sent to that server (admin; empty for large-v3) */
+  voiceServerModel?: string
   /** voice chat: each person's own switch and voice (off until they switch it on) */
   voiceChat?: import('./voiceChat').VoiceChatSettings
   /** voice chat: Gemini's speech model for spoken replies (admin; empty for the default) */

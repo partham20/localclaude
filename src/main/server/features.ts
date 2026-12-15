@@ -34,7 +34,7 @@ export interface FeatureExplained {
 export const ROLE_DEFAULTS: Record<Role, Partial<FeatureMap>> = {
   admin: {},
   member: {},
-  guest: { projects: false, memory: false, export: false, sharing: false, fullAccess: false, terminal: false, scheduled: false, design: false, voiceGemini: false, voiceGroq: false, voiceChatGemini: false, followUps: false, pullRequests: false, attempts: false }
+  guest: { projects: false, memory: false, export: false, sharing: false, fullAccess: false, terminal: false, scheduled: false, design: false, voiceGemini: false, voiceGroq: false, voiceServer: false, voiceChatGemini: false, followUps: false, pullRequests: false, attempts: false }
 }
 
 const GUARDS = new Set(['', 'ask', 'block', 'off'])
@@ -231,7 +231,7 @@ export function featureArgs(ch: string, args: unknown[], access: FeatureAccess):
   // (always named, so the server's own default never picks a service for someone)
   if (ch === 'voice:transcribe') {
     const p = args[2]
-    const ok = (p === 'gemini' && access.features.voiceGemini) || (p === 'groq' && access.features.voiceGroq)
+    const ok = (p === 'gemini' && access.features.voiceGemini) || (p === 'groq' && access.features.voiceGroq) || (p === 'server' && access.features.voiceServer)
     return [args[0], args[1], ok ? p : 'local', ...args.slice(3)]
   }
   // replies read by Gemini only where that's on for this person and device; otherwise the device's voice
