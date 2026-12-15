@@ -230,14 +230,16 @@ export function makeApi(t: ApiTransport) {
     saveSchedule: (input: ScheduleInput) => inv<Schedule>('schedules:save', input),
     deleteSchedule: (id: string) => inv<void>('schedules:delete', id),
     runSchedule: (id: string) => inv<string>('schedules:runNow', id),
-    /** Voice typing: Whisper runs on this computer (the server, in the browser version), or Gemini or Groq where allowed */
+    /** Voice typing: Whisper runs on this computer (the server, in the browser version), or Gemini, Groq or our own Whisper server where allowed */
     voiceStatus: () => inv<VoiceStatus>('voice:status'),
     prepareVoice: () => inv<VoiceStatus>('voice:prepare'),
     /** 16 kHz mono 16-bit PCM, base64 → text (and who wrote it out) */
     transcribe: (pcm: string, language?: string, provider?: VoiceProvider) => inv<Transcript>('voice:transcribe', pcm, language, provider),
     /** admin: a Gemini or Groq API key for voice typing (kept on the server, never read back) */
-    saveVoiceKey: (provider: 'gemini' | 'groq', key: string) => inv<VoiceStatus>('voice:saveKey', provider, key),
-    removeVoiceKey: (provider: 'gemini' | 'groq') => inv<VoiceStatus>('voice:removeKey', provider),
+    saveVoiceKey: (provider: 'gemini' | 'groq' | 'server', key: string) => inv<VoiceStatus>('voice:saveKey', provider, key),
+    removeVoiceKey: (provider: 'gemini' | 'groq' | 'server') => inv<VoiceStatus>('voice:removeKey', provider),
+    /** admin: send a moment of silence to your own Whisper server, to see that it answers */
+    checkVoiceServer: () => inv<{ ok: boolean; ms: number; error?: string }>('voice:checkServer'),
     onVoiceStatus: (cb: (s: VoiceStatus) => void) => on<VoiceStatus>('voice:status', cb),
     /** Voice chat: a reply read aloud by Photon's own voice or Gemini (or "use the device's voice", with why) */
     speak: (text: string, provider: ReplyVoice, voice?: string, speed?: number) => inv<SpokenAudio>('voice:speak', text, provider, voice, speed),

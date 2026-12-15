@@ -4,7 +4,7 @@ import type { AppSettings, PlanUsage, ResponseStyle } from '../../../shared/type
 import { api } from '../api'
 import { UsageIntro } from './Billing'
 import { Icon } from './Icon'
-import { DEFAULT_GEMINI_MODEL, DEFAULT_GROQ_MODEL, VOICE_MODELS, VOICE_PROVIDERS, voiceProviderFor, type VoiceProvider, type VoiceStatus } from '../../../shared/voice'
+import { DEFAULT_GEMINI_MODEL, DEFAULT_GROQ_MODEL, DEFAULT_SERVER_MODEL, VOICE_MODELS, VOICE_PROVIDERS, voiceProviderFor, type VoiceProvider, type VoiceStatus } from '../../../shared/voice'
 import { useFeatures } from '../web/useFeatures'
 import {
   DEFAULT_GEMINI_TTS_MODEL,
@@ -60,7 +60,11 @@ export function VoiceSettings({ settings, onChange, admin }: { settings: AppSett
           : `Not downloaded yet (${status.size}). It downloads the first time anyone uses the mic.`
   const where = api.isWeb ? 'the Photon server' : 'this computer'
   // the services you may pick: Whisper always; a cloud one where it's allowed and has a key
-  const offered = VOICE_PROVIDERS.filter((p) => p.value === 'local' || (p.value === 'gemini' ? can.voiceGemini && status?.keys?.gemini : can.voiceGroq && status?.keys?.groq))
+  const offered = VOICE_PROVIDERS.filter(
+    (p) =>
+      p.value === 'local' ||
+      (p.value === 'gemini' ? can.voiceGemini && status?.keys?.gemini : p.value === 'groq' ? can.voiceGroq && status?.keys?.groq : can.voiceServer && status?.keys?.server)
+  )
   const picked = voiceProviderFor(settings.voiceProvider, can)
   const current = offered.find((p) => p.value === picked) ?? offered[0]
   return (
@@ -126,14 +130,46 @@ export function VoiceSettings({ settings, onChange, admin }: { settings: AppSett
           <ModelField label="Gemini model" value={settings.voiceGeminiModel} placeholder={DEFAULT_GEMINI_MODEL} onSave={(v) => onChange({ voiceGeminiModel: v })} />
           <VoiceKey provider="groq" label="Groq API key" hint="From the Groq console" has={!!status?.keys?.groq} onStatus={setStatus} />
           <ModelField label="Groq model" value={settings.voiceGroqModel} placeholder={DEFAULT_GROQ_MODEL} onSave={(v) => onChange({ voiceGroqModel: v })} />
+          <VoiceServerSettings settings={settings} onChange={onChange} has={!!status?.keys?.server} hasKey={!!status?.keys?.serverKey} onStatus={setStatus} />
         </>
       )}
     </div>
   )
 }
 
+/** Admin: our own Whisper server (say large-v3 on a computer with a graphics card), off until an address is set. */
+function VoiceServerSettings({ settings, onChange, has, hasKey, onStatus }: { settings: AppSettings; onChange: OnChange; has: boolean; hasKey: boolean; onStatus: (s: VoiceStatus) => void }) {
+  const [check, setCheck] = useState<{ ok: boolean; ms: number; error?: string } | 'checking' | null>(null)
+  return (
+    <>
+      <p className="muted small">
+        Our own Whisper server (optional). Point Photon at a computer running a bigger Whisper, like large-v3 on an NVIDIA graphics card, with an
+        OpenAI-style endpoint (whisper.cpp’s server, speaches or faster-whisper-server). Only recordings from people who pick it go there, and Whisper
+        here takes over if it’s down. Setup for Windows: tools/whisper-server in Photon’s repository.
+      </p>
+      <ModelField label="Server address" value={settings.voiceServerUrl} placeholder="http://inblrpc0025:8178" onSave={(v) => onChange({ voiceServerUrl: v }).then(() => api.voiceStatus().then(onStatus))} />
+      <ModelField label="Server model" value={settings.voiceServerModel} placeholder={DEFAULT_SERVER_MODEL} onSave={(v) => onChange({ voiceServerModel: v })} />
+      <VoiceKey provider="server" label="Server key" hint="Only if your server asks for one" has={hasKey} onStatus={onStatus} />
+      {has && (
+        <div className="row gap">
+          <button className="btn small-btn" disabled={check === 'checking'} onClick={() => {
+            setCheck('checking')
+            void api.checkVoiceServer().then(setCheck, (e: unknown) => setCheck({ ok: false, ms: 0, error: e instanceof Error ? e.message : String(e) }))
+          }}>
+            Check the server
+          </button>
+          {check === 'checking' && <span className="muted small">Checking…</span>}
+          {check && check !== 'checking' && (
+            <span className={check.ok ? 'small' : 'small danger-text'}>{check.ok ? `It answered in ${(check.ms / 1000).toFixed(1)} s.` : check.error}</span>
+          )}
+        </div>
+      )}
+    </>
+  )
+}
+
 /** An API key box that saves to the server and never shows the key again. */
-function VoiceKey({ provider, label, hint, has, onStatus }: { provider: 'gemini' | 'groq'; label: string; hint: string; has: boolean; onStatus: (s: VoiceStatus) => void }) {
+function VoiceKey({ provider, label, hint, has, onStatus }: { provider: 'gemini' | 'groq' | 'server'; label: string; hint: string; has: boolean; onStatus: (s: VoiceStatus) => void }) {
   const [key, setKey] = useState('')
   const [error, setError] = useState<string | null>(null)
   const run = (p: Promise<VoiceStatus>): void =>

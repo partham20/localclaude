@@ -37,7 +37,7 @@ interface Vault {
   /** DeepSeek API key for DeepSeek Harness chats; same rules as the Console key */
   deepseekApiKey?: string
   /** voice typing with a cloud speech service: API keys the admin entered (never sent to the app) */
-  voiceKeys?: { gemini?: string; groq?: string }
+  voiceKeys?: { gemini?: string; groq?: string; server?: string }
   /** provider keys for OpenCode chats, by the environment variable OpenCode reads (OPENAI_API_KEY…); same rules as the Console key */
   opencodeKeys?: Record<string, string>
   /** connectors you signed in to (OAuth), by server URL: never sent to the window, never in exports or backups */
@@ -332,10 +332,10 @@ export class SecureStore {
   }
 
   // ---------- voice typing: cloud speech API keys ----------
-  getVoiceKey(provider: 'gemini' | 'groq'): string | undefined {
+  getVoiceKey(provider: 'gemini' | 'groq' | 'server'): string | undefined {
     return this.vault?.voiceKeys?.[provider]
   }
-  setVoiceKey(provider: 'gemini' | 'groq', key: string | undefined): void {
+  setVoiceKey(provider: 'gemini' | 'groq' | 'server', key: string | undefined): void {
     const keys = { ...(this.vault.voiceKeys ?? {}) }
     if (key) keys[provider] = key
     else delete keys[provider]

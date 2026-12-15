@@ -175,7 +175,9 @@ const voice = new Voice({
   model: () => store.getSettings().voiceModel ?? 'base',
   onStatus: (s) => send('voice:status', s),
   keys: (p) => store.getVoiceKey(p),
-  models: () => ({ gemini: store.getSettings().voiceGeminiModel, groq: store.getSettings().voiceGroqModel })
+  models: () => ({ gemini: store.getSettings().voiceGeminiModel, groq: store.getSettings().voiceGroqModel }),
+  // the admin's own Whisper server (e.g. large-v3 on a GPU computer), if they set one
+  server: () => ({ url: store.getSettings().voiceServerUrl, model: store.getSettings().voiceServerModel, key: store.getVoiceKey('server') })
 })
 // voice chat's spoken replies: Supertonic on this computer (downloaded on first use) or Gemini with the
 // same key as voice typing; the device's own voices are the app's business
@@ -632,15 +634,16 @@ function registerIpc(): void {
   )
   // the admin's cloud speech keys: saved here, never read back by the app
   handle('voice:saveKey', (provider: unknown, raw: unknown) => {
-    if (provider !== 'gemini' && provider !== 'groq') throw new Error('Unknown speech service.')
+    if (provider !== 'gemini' && provider !== 'groq' && provider !== 'server') throw new Error('Unknown speech service.')
     const key = typeof raw === 'string' ? raw.trim() : ''
     if (!key || key.length > 500 || /\s/.test(key)) throw new Error('That doesn’t look like an API key.')
     store.setVoiceKey(provider, key)
     send('voice:status', voice.status())
     return voice.status()
   })
+  handle('voice:checkServer', () => voice.checkServer())
   handle('voice:removeKey', (provider: unknown) => {
-    if (provider !== 'gemini' && provider !== 'groq') throw new Error('Unknown speech service.')
+    if (provider !== 'gemini' && provider !== 'groq' && provider !== 'server') throw new Error('Unknown speech service.')
     store.setVoiceKey(provider, undefined)
     send('voice:status', voice.status())
     return voice.status()

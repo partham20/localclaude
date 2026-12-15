@@ -13,7 +13,7 @@ import { MAX_TERMINALS, SCROLLBACK_CHARS, TerminalManager, defaultShell, termina
 import type { TerminalEvent } from '../src/shared/terminal'
 import { researchPrompt } from '../src/shared/research'
 import { Voice, cleanTranscript, geminiPrompt, geminiText, pcmFromBase64, wavFile, whisperLanguage } from '../src/main/voice'
-import { pcm16, speakableText, voiceProviderFor } from '../src/shared/voice'
+import { pcm16, speakableText, voiceProviderFor, voiceServerUrl } from '../src/shared/voice'
 import { Tts, asWav, geminiAudio, wavFromFloat } from '../src/main/tts'
 import { Vad, cleanVoiceChat, isEcho, nextSpeakable, pickDeviceVoice, replyVoiceFor, resampleTo16k, voiceChatSettings } from '../src/shared/voiceChat'
 import { ARTIFACT_TOOLS, createArtifactServer, renderArtifactPage } from '../src/main/artifacts'
@@ -3871,7 +3871,57 @@ async function voiceTyping(): Promise<void> {
     throw new TypeError('fetch failed')
   }
   assert.match((await cloud.transcribe(audio, undefined, 'groq')).note ?? '', /Groq couldn’t be reached/)
-  assert.deepEqual(cloud.status().keys, { gemini: true, groq: true }, 'whether there’s a key, never the key')
+  assert.deepEqual(cloud.status().keys, { gemini: true, groq: true, server: false, serverKey: false }, 'whether there’s a key, never the key')
+
+  // our own Whisper server (large-v3 on a GPU computer): its address, no key unless set, Whisper here when it's down
+  assert.equal(voiceServerUrl('http://inblrpc0025:8178'), 'http://inblrpc0025:8178/v1/audio/transcriptions')
+  assert.equal(voiceServerUrl(' inblrpc0025:8178/ '), 'http://inblrpc0025:8178/v1/audio/transcriptions', 'no scheme: http')
+  assert.equal(voiceServerUrl('https://w.example/v1'), 'https://w.example/v1/audio/transcriptions')
+  assert.equal(voiceServerUrl('http://10.0.0.5:8178/inference'), 'http://10.0.0.5:8178/inference', 'a full path is kept')
+  assert.equal(voiceServerUrl('ftp://x'), undefined)
+  assert.equal(voiceServerUrl('http://u:p@x'), undefined, 'no passwords in the address')
+  assert.equal(voiceServerUrl(''), undefined)
+  const srv: { url?: string; model?: string; key?: string } = {}
+  const own = new Voice({
+    cacheDir: '/nowhere',
+    model: () => model,
+    server: () => srv,
+    fetch: (async (url: string, init: RequestInit) => {
+      calls.push({ url, init })
+      return reply(url)
+    }) as unknown as typeof fetch,
+    loader: async () => async () => ({ text: ' from whisper ' })
+  })
+  const unset = await own.transcribe(audio, undefined, 'server')
+  assert.equal(unset.via, 'local')
+  assert.match(unset.note ?? '', /Whisper server isn’t set up/)
+  assert.match((await own.checkServer()).error ?? '', /address first/)
+  srv.url = 'http://inblrpc0025:8178'
+  assert.equal(own.status().keys?.server, true)
+  reply = () => new Response(JSON.stringify({ text: ' நான் office-க்கு late-ஆ வருவேன். ' }), { status: 200 })
+  const heard = await own.transcribe(audio, 'ta-IN', 'server')
+  assert.deepEqual(heard, { text: 'நான் office-க்கு late-ஆ வருவேன்.', via: 'server' })
+  const sent = calls[calls.length - 1]
+  assert.equal(sent.url, 'http://inblrpc0025:8178/v1/audio/transcriptions')
+  assert.equal((sent.init.headers as Record<string, string>).Authorization, undefined, 'no key unless the admin set one')
+  assert.equal((sent.init.body as FormData).get('model'), 'large-v3')
+  assert.equal((sent.init.body as FormData).get('language'), 'ta')
+  srv.key = 'secret'
+  srv.model = 'Systran/faster-whisper-large-v3'
+  await own.transcribe(audio, undefined, 'server')
+  const keyed = calls[calls.length - 1]
+  assert.equal((keyed.init.headers as Record<string, string>).Authorization, 'Bearer secret')
+  assert.equal((keyed.init.body as FormData).get('model'), 'Systran/faster-whisper-large-v3')
+  assert.equal((keyed.init.body as FormData).get('language'), null, 'auto: the server detects it')
+  const ok = await own.checkServer()
+  assert.equal(ok.ok, true)
+  reply = () => {
+    throw new TypeError('fetch failed')
+  }
+  const down = await own.transcribe(audio, undefined, 'server')
+  assert.equal(down.via, 'local')
+  assert.match(down.note ?? '', /Our Whisper server couldn’t be reached/)
+  assert.match((await own.checkServer()).error ?? '', /couldn’t be reached/)
   // only where the admin allows it, for this person and device
   const all = { features: Object.fromEntries(FEATURE_KEYS.map((k) => [k, true])), guard: '' } as any
   const noCloud = { ...all, features: { ...all.features, voiceGemini: false } }
@@ -3882,7 +3932,11 @@ async function voiceTyping(): Promise<void> {
   assert.equal(featureArgs('voice:transcribe', ['pcm', 'x', 'openai'], all)[2], 'local')
   assert.equal(voiceProviderFor('groq', { voiceGroq: false }), 'local')
   assert.equal(voiceProviderFor('gemini', { voiceGemini: true }), 'gemini')
-  console.log('✓ voice typing: 16 kHz audio in, Whisper loaded once, one transcription at a time, clear errors; Groq and Gemini where allowed, Whisper when they fail; read-aloud text without Markdown')
+  assert.equal(voiceProviderFor('server', { voiceServer: true }), 'server')
+  assert.equal(voiceProviderFor('server', {}), 'local')
+  assert.equal(featureArgs('voice:transcribe', ['pcm', 'ta', 'server'], all)[2], 'server')
+  assert.equal(featureArgs('voice:transcribe', ['pcm', 'ta', 'server'], { ...all, features: { ...all.features, voiceServer: false } })[2], 'local')
+  console.log('✓ voice typing: 16 kHz audio in, Whisper loaded once, one transcription at a time, clear errors; Groq, Gemini and our own Whisper server where allowed, Whisper here when they fail; read-aloud text without Markdown')
 }
 
 async function voiceChat(): Promise<void> {
