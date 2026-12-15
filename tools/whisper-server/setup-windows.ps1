@@ -47,12 +47,21 @@ $bin = Join-Path $Dir 'bin'
 # 1. whisper.cpp's prebuilt CUDA build, from the official release
 $exe = Get-ChildItem -Path $bin -Recurse -Filter 'whisper-server.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $exe) {
-  Say 'Finding the latest whisper.cpp release (github.com/ggml-org/whisper.cpp)'
-  $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/ggml-org/whisper.cpp/releases/latest' -Headers @{ 'User-Agent' = 'photon-setup' }
-  $assets = @($rel.assets | Where-Object { $_.name -match '\.zip$' -and $_.name -match '(cublas|cuda)' -and $_.name -match 'x64' -and $_.name -notmatch 'arm64' })
-  $asset = ($assets | Where-Object { $_.name -match '12\.' } | Select-Object -First 1)
-  if (-not $asset) { $asset = $assets | Select-Object -First 1 }
-  if (-not $asset) { throw "No Windows CUDA x64 build in release $($rel.tag_name). Assets: $(($rel.assets | ForEach-Object name) -join ', ')" }
+  # newest release that has a Windows CUDA x64 build (a fresh release can have no builds attached yet)
+  Say 'Finding a whisper.cpp release with an NVIDIA (CUDA) Windows build (github.com/ggml-org/whisper.cpp)'
+  $rels = Invoke-RestMethod -Uri 'https://api.github.com/repos/ggml-org/whisper.cpp/releases?per_page=20' -Headers @{ 'User-Agent' = 'photon-setup' }
+  $asset = $null
+  $rel = $null
+  foreach ($r in $rels) {
+    if ($r.draft -or $r.prerelease) { continue }
+    $assets = @($r.assets | Where-Object { $_.name -match '\.zip$' -and $_.name -match '(cublas|cuda)' -and $_.name -match 'x64' -and $_.name -notmatch 'arm64' })
+    if ($assets.Count -eq 0) { continue }
+    $asset = $assets | Where-Object { $_.name -match '12\.' } | Select-Object -First 1
+    if (-not $asset) { $asset = $assets | Select-Object -First 1 }
+    $rel = $r
+    break
+  }
+  if (-not $asset) { throw "None of the last $(@($rels).Count) whisper.cpp releases has a Windows CUDA x64 build." }
   Say "Downloading $($asset.name) ($([math]::Round($asset.size / 1MB)) MB) from $($rel.tag_name)"
   $zip = Join-Path $Dir $asset.name
   Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip
