@@ -10,6 +10,7 @@ export type FeatureKey =
   | 'voiceServer'
   | 'voiceChat'
   | 'voiceChatGemini'
+  | 'voiceChatServer'
   | 'queue'
   | 'scheduled'
   | 'retryVariants'
@@ -65,6 +66,12 @@ export const FEATURES: FeatureInfo[] = [
   { key: 'voiceServer', label: 'Voice typing with our own Whisper server', hint: 'Picking the Whisper server the admin set up (like large-v3 on a GPU computer): the recording goes to that computer', group: 'chat' },
   { key: 'voiceChat', label: 'Voice chat', hint: 'Hands-free spoken conversation: talk, hear the reply, talk again (each person also switches it on in Settings)', group: 'chat' },
   { key: 'voiceChatGemini', label: 'Voice chat replies read by Gemini', hint: 'Picking Gemini to read replies aloud: the reply’s text goes to Google', group: 'chat' },
+  {
+    key: 'voiceChatServer',
+    label: 'Replies read by our own speech server',
+    hint: 'Picking the speech server the admin set up (natural English and Tamil voices on a GPU computer) for voice chat and read-aloud: the reply’s text goes to that computer',
+    group: 'chat'
+  },
   { key: 'queue', label: 'Type while Claude works', hint: 'Sending the next message before the reply finishes (it waits its turn)', group: 'chat' },
   { key: 'retryVariants', label: 'Keep earlier replies on retry', hint: 'Retry keeps the old reply, with a 1/2 switcher to go back to it', group: 'chat' },
   { key: 'temporaryChat', label: 'Temporary chats', hint: 'Chats that aren’t saved and don’t touch memory', group: 'chat' },

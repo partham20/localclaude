@@ -19,6 +19,7 @@ const ADMIN_ONLY = new Set([
   'voice:saveKey',
   'voice:removeKey',
   'voice:checkServer',
+  'voice:checkSpeechServer',
   'app:resetData',
   'log:reveal',
   // Claude, DeepSeek and OpenCode sign-ins and keys

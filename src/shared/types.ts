@@ -75,6 +75,8 @@ export interface AppSettings {
   voiceChat?: import('./voiceChat').VoiceChatSettings
   /** voice chat: Gemini's speech model for spoken replies (admin; empty for the default) */
   ttsGeminiModel?: string
+  /** voice chat and read-aloud: our own speech server, e.g. http://inblrpc0025:8179 (admin; empty: none) */
+  ttsServerUrl?: string
   /** Claude can create artifacts (pages, apps, diagrams, documents) shown in a side panel */
   artifacts: boolean
   /** Claude keeps a memory of useful facts across chats (per project, and global) */

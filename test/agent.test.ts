@@ -15,7 +15,7 @@ import { researchPrompt } from '../src/shared/research'
 import { Voice, cleanTranscript, geminiPrompt, geminiText, pcmFromBase64, wavFile, whisperLanguage } from '../src/main/voice'
 import { pcm16, speakableText, voiceProviderFor, voiceServerUrl } from '../src/shared/voice'
 import { Tts, asWav, geminiAudio, wavFromFloat } from '../src/main/tts'
-import { Vad, cleanVoiceChat, isEcho, nextSpeakable, pickDeviceVoice, replyVoiceFor, resampleTo16k, voiceChatSettings } from '../src/shared/voiceChat'
+import { Vad, cleanVoiceChat, isEcho, nextSpeakable, pickDeviceVoice, replyVoiceFor, replyVoiceName, resampleTo16k, speechServerUrl, voiceChatSettings } from '../src/shared/voiceChat'
 import { ARTIFACT_TOOLS, createArtifactServer, renderArtifactPage } from '../src/main/artifacts'
 import { designPrompt, withDesignBridge } from '../src/main/design'
 import { streamingFields } from '../src/shared/partialJson'
@@ -4047,6 +4047,60 @@ async function voiceChat(): Promise<void> {
   assert.equal(asWav(wavFromFloat(new Float32Array(10), 8000).toString('base64')).readUInt32LE(24), 8000, 'a WAV file stays as it is')
   rmSync(dir, { recursive: true, force: true })
 
+  // our own speech server: off until the admin sets an address; one OpenAI-style call per piece; down → the device reads
+  assert.equal(speechServerUrl('inblrpc0025:8179'), 'http://inblrpc0025:8179/v1/audio/speech')
+  assert.equal(speechServerUrl('http://10.0.0.5:8179/v1/'), 'http://10.0.0.5:8179/v1/audio/speech')
+  assert.equal(speechServerUrl('https://tts.example/api/speak?x=1'), 'https://tts.example/api/speak')
+  assert.equal(speechServerUrl('ftp://x'), undefined)
+  assert.equal(speechServerUrl('http://u:p@x'), undefined)
+  assert.equal(speechServerUrl(''), undefined)
+  assert.equal(replyVoiceFor('server', { voiceChatServer: false }, true), 'device')
+  assert.equal(replyVoiceFor('server', { voiceChatServer: true }, true, false), 'device', 'no address, no server')
+  assert.equal(replyVoiceFor('server', { voiceChatServer: true }, false), 'server')
+  assert.equal(voiceChatSettings({ serverVoice: 'bm_george', serverTamilVoice: 'Kavitha' }).serverVoice, 'bm_george')
+  assert.equal(voiceChatSettings({ serverVoice: 'evil voice' }).serverVoice, 'af_heart')
+  assert.deepEqual(replyVoiceName('server', voiceChatSettings({ serverTamilVoice: 'Kavitha' })), { voice: 'af_heart', tamilVoice: 'Kavitha' })
+  assert.deepEqual(replyVoiceName('gemini', voiceChatSettings({})), { voice: 'Kore' })
+  let address: string | undefined
+  const sCalls: { url: string; init?: RequestInit }[] = []
+  let sAnswer: () => Response = () => new Response(wavFromFloat(new Float32Array(240), 24_000))
+  const srv = new Tts({
+    cacheDir: tmpdir(),
+    server: () => address,
+    fetch: (async (url: string | URL, init?: RequestInit) => {
+      sCalls.push({ url: String(url), init })
+      if (String(url).endsWith('/health')) return new Response(JSON.stringify({ ok: true, tamil: true }))
+      return sAnswer()
+    }) as unknown as typeof fetch
+  })
+  assert.equal(srv.status().server, false)
+  const none = await srv.speak('Hello', 'server')
+  assert.equal(none.via, 'device')
+  assert.match(none.note ?? '', /No speech server/)
+  assert.deepEqual(await srv.checkServer(), { ok: false, ms: 0, error: 'Set the server’s address first.' })
+  address = 'inblrpc0025:8179'
+  assert.equal(srv.status().server, true)
+  const spoken = await srv.speak('வணக்கம். Hello!', 'server', 'am_michael', 1.15, 'Kavitha')
+  assert.equal(spoken.via, 'server')
+  assert.equal(Buffer.from(spoken.audio, 'base64').toString('ascii', 0, 4), 'RIFF')
+  assert.equal(sCalls.at(-1)!.url, 'http://inblrpc0025:8179/v1/audio/speech')
+  assert.deepEqual(JSON.parse(String(sCalls.at(-1)!.init!.body)), { model: 'photon', input: 'வணக்கம். Hello!', voice: 'am_michael', tamil_voice: 'Kavitha', speed: 1.15, response_format: 'wav' })
+  await srv.speak('Hi', 'server', 'not-a-voice', 1, '<script>')
+  const odd = JSON.parse(String(sCalls.at(-1)!.init!.body))
+  assert.equal(odd.voice, 'af_heart', 'only known voices are sent')
+  assert.equal(odd.tamil_voice, 'Jaya')
+  const checked = await srv.checkServer()
+  assert.equal(checked.ok, true)
+  assert.equal(checked.tamil, true)
+  assert.ok(sCalls.some((c) => c.url === 'http://inblrpc0025:8179/health'))
+  sAnswer = () => new Response('nope', { status: 404 })
+  const lost = await srv.speak('Hello', 'server')
+  assert.equal(lost.via, 'device')
+  assert.match(lost.note ?? '', /isn’t at that address/)
+  sAnswer = () => new Response('{"not":"audio"}')
+  assert.match((await srv.speak('Hello', 'server')).note ?? '', /sent no audio/)
+  assert.equal((await srv.checkServer()).ok, false)
+
   // an admin decides: voice chat and Gemini's voice are features; without Gemini, the device reads
   assert.equal(featureOfCall('voice:speak', ['hi', 'local']), 'voiceChat')
   assert.equal(featureOfCall('voice:prepareTts', []), 'voiceChat')
@@ -4056,6 +4110,9 @@ async function voiceChat(): Promise<void> {
   assert.equal(featureArgs('voice:speak', ['hi', 'gemini', 'Kore'], noGemini)[1], 'device')
   assert.equal(featureArgs('voice:speak', ['hi', 'local'], noGemini)[1], 'local')
   assert.equal(featureArgs('voice:speak', ['hi', 'openai'], all)[1], 'device')
+  const noServer = { ...all, features: { ...all.features, voiceChatServer: false } }
+  assert.equal(featureArgs('voice:speak', ['hi', 'server', 'af_heart', 1, 'Jaya'], all)[1], 'server')
+  assert.deepEqual(featureArgs('voice:speak', ['hi', 'server', 'af_heart', 1, 'Jaya'], noServer), ['hi', 'device', 'af_heart', 1, 'Jaya'])
   console.log('✓ voice chat: replies read a sentence at a time, hears when you start and stop, echo isn’t you; Photon’s voice loaded once, Gemini where allowed, the device’s voice when either fails')
 }
 

@@ -1,8 +1,12 @@
 // Voice typing in the reply box: record the microphone, turn it into 16 kHz mono audio here, and let
-// Whisper (on this computer, or the home server) write it out. Read-aloud uses the browser's own voices.
+// Whisper (on this computer, or the home server) write it out. Read-aloud uses the voice you picked for
+// voice chat's replies (Photon's voice, Gemini or our own speech server, where you may use it), and the
+// browser's own voices otherwise.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { MAX_VOICE_SECONDS, VOICE_RATE, pcm16, speakableText, type VoiceProvider } from '../../shared/voice'
+import { nextSpeakable, replyVoiceFor, replyVoiceName, voiceChatSettings } from '../../shared/voiceChat'
 import { api } from './api'
+import { features } from './web/useFeatures'
 
 function base64(bytes: Uint8Array): string {
   let s = ''
@@ -125,16 +129,78 @@ const tell = (id: string | null): void => {
 }
 export const readAloudSupported = (): boolean => typeof window !== 'undefined' && 'speechSynthesis' in window
 
+/** what's playing now, so a second press (or another reply) stops it */
+let reading = 0
+let playing: HTMLAudioElement | null = null
+
+function stopReading(): void {
+  reading++
+  window.speechSynthesis?.cancel()
+  if (playing) {
+    playing.onended = playing.onerror = null
+    playing.pause()
+    playing = null
+  }
+}
+
+function onDevice(text: string, lang: string | undefined, rate = 1): Promise<void> {
+  return new Promise((done) => {
+    if (!('speechSynthesis' in window)) return done()
+    const u = new SpeechSynthesisUtterance(text)
+    if (lang && lang !== 'auto') u.lang = lang
+    u.rate = rate
+    u.onend = u.onerror = () => done()
+    window.speechSynthesis.speak(u)
+  })
+}
+
+function play(b64: string, mime: string): Promise<void> {
+  return new Promise((done) => {
+    const a = new Audio(`data:${mime};base64,${b64}`)
+    playing = a
+    a.onended = a.onerror = () => done()
+    a.play().catch(() => done())
+  })
+}
+
+/**
+ * Read with the voice picked for voice chat's replies, sentence by sentence (the next one is fetched
+ * while this one plays). False when that's the device's voice, so the caller reads it as before.
+ */
+async function withPickedVoice(token: number, markdown: string, lang: string | undefined): Promise<boolean> {
+  const can = features()
+  if (!can.voiceChat) return false
+  const s = voiceChatSettings((await api.getSettings().catch(() => undefined))?.voiceChat)
+  const reply = replyVoiceFor(s.reply, can, true)
+  if (reply === 'device' || token !== reading) return false
+  const names = replyVoiceName(reply, s)
+  const { pieces } = nextSpeakable(speakableText(markdown), 0, true)
+  const fetch = (t: string): ReturnType<typeof api.speak> => api.speak(t, reply, names.voice, s.speed, names.tamilVoice).catch(() => ({ audio: '', mime: '', via: 'device' as const }))
+  let next = pieces.length ? fetch(pieces[0]) : null
+  for (let i = 0; i < pieces.length && next && token === reading; i++) {
+    const r = await next
+    next = i + 1 < pieces.length ? fetch(pieces[i + 1]) : null
+    if (token !== reading) break
+    if (r.audio) await play(r.audio, r.mime)
+    else await onDevice(pieces[i], lang, s.speed)
+  }
+  return true
+}
+
 /** Read a reply aloud (again: stop). One at a time. */
 export function toggleReadAloud(id: string, markdown: string, lang?: string): void {
-  const synth = window.speechSynthesis
-  synth.cancel()
-  if (speaking === id) return tell(null)
-  const u = new SpeechSynthesisUtterance(speakableText(markdown))
-  if (lang && lang !== 'auto') u.lang = lang
-  u.onend = u.onerror = () => speaking === id && tell(null)
+  const again = speaking === id
+  stopReading()
+  if (again) return tell(null)
+  const token = reading
   tell(id)
-  synth.speak(u)
+  const end = (): void => {
+    if (token === reading && speaking === id) tell(null)
+  }
+  void withPickedVoice(token, markdown, lang)
+    .catch(() => false)
+    .then((done) => (done || token !== reading ? undefined : onDevice(speakableText(markdown), lang)))
+    .then(end)
 }
 export function useSpeaking(): string | null {
   const [id, setId] = useState(speaking)

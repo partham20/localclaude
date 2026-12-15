@@ -34,7 +34,7 @@ export interface FeatureExplained {
 export const ROLE_DEFAULTS: Record<Role, Partial<FeatureMap>> = {
   admin: {},
   member: {},
-  guest: { projects: false, memory: false, export: false, sharing: false, fullAccess: false, terminal: false, scheduled: false, design: false, voiceGemini: false, voiceGroq: false, voiceServer: false, voiceChatGemini: false, followUps: false, pullRequests: false, attempts: false }
+  guest: { projects: false, memory: false, export: false, sharing: false, fullAccess: false, terminal: false, scheduled: false, design: false, voiceGemini: false, voiceGroq: false, voiceServer: false, voiceChatGemini: false, voiceChatServer: false, followUps: false, pullRequests: false, attempts: false }
 }
 
 const GUARDS = new Set(['', 'ask', 'block', 'off'])
@@ -234,10 +234,11 @@ export function featureArgs(ch: string, args: unknown[], access: FeatureAccess):
     const ok = (p === 'gemini' && access.features.voiceGemini) || (p === 'groq' && access.features.voiceGroq) || (p === 'server' && access.features.voiceServer)
     return [args[0], args[1], ok ? p : 'local', ...args.slice(3)]
   }
-  // replies read by Gemini only where that's on for this person and device; otherwise the device's voice
+  // replies read by Gemini or our own speech server only where that's on for this person and device;
+  // otherwise the device's voice
   if (ch === 'voice:speak') {
     const p = args[1]
-    const ok = p === 'local' || (p === 'gemini' && access.features.voiceChatGemini)
+    const ok = p === 'local' || (p === 'gemini' && access.features.voiceChatGemini) || (p === 'server' && access.features.voiceChatServer)
     return [args[0], ok ? p : 'device', ...args.slice(2)]
   }
   if (ch === 'chat:rewind' && !access.features.retryVariants) {

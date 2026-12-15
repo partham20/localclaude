@@ -185,7 +185,9 @@ const tts = new Tts({
   cacheDir: join(app.getPath('userData'), 'models'),
   onStatus: (s) => send('voice:ttsStatus', s),
   geminiKey: () => store.getVoiceKey('gemini'),
-  geminiModel: () => store.getSettings().ttsGeminiModel
+  geminiModel: () => store.getSettings().ttsGeminiModel,
+  // our own speech server (Kokoro and Indic Parler on a GPU computer), if the admin set one
+  server: () => store.getSettings().ttsServerUrl
 })
 // the integrated terminal: shells in the chat's folder (on the server, in server mode)
 const terminals = new TerminalManager((e) => send('terminal:event', e))
@@ -624,9 +626,16 @@ function registerIpc(): void {
   handle('artifacts:all', () => artifactRefs())
   handle('voice:status', () => voice.status())
   handle('voice:prepare', () => voice.prepare())
-  handle('voice:speak', (text: unknown, provider: unknown, voiceName: unknown, speed: unknown) =>
-    tts.speak(String(text ?? ''), (provider === 'local' || provider === 'gemini' ? provider : 'device') as ReplyVoice, typeof voiceName === 'string' ? voiceName : undefined, typeof speed === 'number' ? speed : 1)
+  handle('voice:speak', (text: unknown, provider: unknown, voiceName: unknown, speed: unknown, tamilVoice: unknown) =>
+    tts.speak(
+      String(text ?? ''),
+      (provider === 'local' || provider === 'gemini' || provider === 'server' ? provider : 'device') as ReplyVoice,
+      typeof voiceName === 'string' ? voiceName : undefined,
+      typeof speed === 'number' ? speed : 1,
+      typeof tamilVoice === 'string' ? tamilVoice : undefined
+    )
   )
+  handle('voice:checkSpeechServer', () => tts.checkServer())
   handle('voice:ttsStatus', () => tts.status())
   handle('voice:prepareTts', () => tts.prepare())
   handle('voice:transcribe', (pcm: string, language?: string, provider?: VoiceProvider) =>
