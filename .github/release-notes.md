@@ -1,6 +1,12 @@
 Photon for Windows, macOS and Linux: your Photon account in its own window, with the same sign-in as the website, the phone app and VS Code. See the [README](https://github.com/partham20/localclaude#readme) for everything it does.
 
-## What's new in 1.26.0
+## What's new in 1.27.0
+
+- **Voice chat.** Talk with Claude hands-free and hear the reply, like the Claude app's voice mode. Switch it on in **Settings → General → Voice chat**, then press the waveform button beside an empty reply box: talk, pause, and your words are sent; the reply is read aloud a sentence at a time as it arrives. Talk over it to interrupt (best with headphones), tap the orb to stop it or send without waiting, and mute or end with the buttons or Esc. On a phone it fills the screen.
+- **Pick the voice.** Replies are read by your device's own voice (the default: instant and free), by Photon's voice (Supertonic, a natural English voice run on your computer or server, downloaded once), or by Gemini (many languages, using the admin's Gemini key; the reply's text then goes to Google). Speed and how long a pause ends your turn are in the same place.
+- **Off until you switch it on.** Admins can turn voice chat, and Gemini's voice, on or off per role, person or device in **Admin → Features**.
+
+## In 1.26.0
 
 - **One sign-in, on the desktop too.** After you install it, the desktop app opens straight on your Photon account's sign-in at chat.quarks.stream, exactly the page the website, the phone app and the VS Code extension use, and then shows the same app. There are no other choices on first launch any more: no Claude sign-in, token or API key on your computer. Your chats are kept on the server and show up on every device, you stay signed in after a restart, links to other sites open in your browser, and if the server can't be reached the window says so and opens by itself once it's back. Your devices list calls it **Photon app**. To use your own server, see "The desktop app" in the README.
 - **Closing the window keeps Photon running in the tray.** Click the tray icon to open it again; its menu has Open, New chat and Quit. On a Mac it stays in the menu bar and the Dock.
