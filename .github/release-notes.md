@@ -1,6 +1,12 @@
 Photon for Windows, macOS and Linux: your Photon account in its own window, with the same sign-in as the website, the phone app and VS Code. See the [README](https://github.com/partham20/localclaude#readme) for everything it does.
 
-## What's new in 1.28.0
+## What's new in 1.29.0
+
+- **Natural English and Tamil voices from your own computer.** Admins can point Photon at a speech server on a PC with a graphics card: Kokoro reads English and Indic Parler reads Tamil, sentence by sentence, so mixed replies work. Set it up with `tools/speech-server/setup-windows.ps1` (see its README), then in **Settings → General → Voice chat** enter the **Speech server address** and press **Check the speech server**. People then pick **Our own speech server** under "Replies read by", with an English and a Tamil voice. The text goes to that computer only, and if it can't be reached, the device's own voice reads instead.
+- **Read aloud uses your voice.** The Read aloud button under a reply now reads with the voice you picked for voice chat's replies.
+- **Off until an admin turns it on.** Admins can allow it per role, person or device in **Admin → Features** (guests are off).
+
+## In 1.28.0
 
 - **Voice typing with a bigger Whisper on your own computer.** Admins can point Photon at a Whisper server on a PC with a graphics card (for example large-v3, which is much better with Tamil and English mixed). Set it up with `tools/whisper-server/setup-windows.ps1` (see its README), then in **Settings → General → Voice typing** enter the server's address and press **Check the server**. People then pick **Whisper on our own server**; the recording goes to that computer only, and if it can't be reached, Whisper on the device writes it out instead.
 - **Off until an admin turns it on.** Admins can allow it per role, person or device in **Admin → Features**.
