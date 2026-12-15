@@ -132,6 +132,7 @@ export class PushStore {
     if (!sub || typeof sub.endpoint !== 'string' || !/^https:\/\//.test(sub.endpoint) || typeof sub.keys?.p256dh !== 'string' || typeof sub.keys?.auth !== 'string') {
       throw new Error('Not a valid push subscription')
     }
+    if (!isPushService(sub.endpoint)) throw new Error('Not a known push service')
     if (unb64u(sub.keys.p256dh).length !== 65 || unb64u(sub.keys.auth).length < 16) throw new Error('Not a valid push subscription')
     this.data.subs = this.data.subs.filter((s) => s.endpoint !== sub.endpoint)
     // a person can't fill the file: their 20 newest devices
@@ -200,4 +201,22 @@ export class PushStore {
     }
     return sent
   }
+}
+
+/**
+ * Browsers' push services. The server POSTs to a subscription's endpoint, so only these are taken: anything else
+ * would let someone make the server send requests into its own network.
+ */
+const PUSH_HOSTS = ['fcm.googleapis.com', 'android.googleapis.com', 'updates.push.services.mozilla.com', 'push.services.mozilla.com', 'push.apple.com', 'notify.windows.com']
+
+export function isPushService(endpoint: string): boolean {
+  let u: URL
+  try {
+    u = new URL(endpoint)
+  } catch {
+    return false
+  }
+  if (u.protocol !== 'https:' || u.port || u.username || u.password) return false
+  const h = u.hostname.toLowerCase()
+  return PUSH_HOSTS.some((d) => h === d || h.endsWith('.' + d))
 }

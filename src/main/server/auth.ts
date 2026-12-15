@@ -69,6 +69,8 @@ export interface WebDevice {
   name?: string
   agent: string
   ip: string
+  /** where it was last used from, when the proxy in front says ("Chennai, India") */
+  place?: string
   firstSeen: number
   lastSeen: number
   /** pending: waiting for an admin (when new devices need approval); blocked: sign-in refused */
@@ -455,6 +457,35 @@ export class WebAuth {
     return true
   }
 
+  /** The password alone (to set the authenticator up again when the old one is lost). */
+  checkPasswordOf(userId: string, password: string): boolean {
+    const u = this.getUser(userId)
+    // same work whether or not the account exists
+    const ok = checkPassword(password, u?.password ?? DUMMY_HASH)
+    return ok && !!u
+  }
+
+  /**
+   * A new authenticator in place of the old one (lost or replaced phone). The caller has checked the
+   * password or a passkey and a code from the new app; the old app's codes stop working at once.
+   */
+  replaceTotp(userId: string, secret: string, step: number): void {
+    const u = this.getUser(userId)
+    if (!u) throw new Error('That account no longer exists.')
+    u.totp = this.seal(secret)
+    u.totpLastStep = step
+    this.write()
+  }
+
+  /** A passkey just proved who someone is while signed in: note its use. */
+  notePasskeyUse(id: string, signCount: number, now = Date.now()): void {
+    const k = this.findPasskey(id)
+    if (!k) return
+    k.signCount = signCount
+    k.lastUsedAt = now
+    this.write()
+  }
+
   changePassword(userId: string, current: string, code: string, next: string): string | null {
     const u = this.getUser(userId)
     if (!u || !this.reverify(u, current, code)) return 'The current password or code is wrong.'
@@ -704,6 +735,14 @@ export class WebAuth {
     return null
   }
 
+  /** Remember where a device is being used from (only written when it changes). */
+  notePlace(id: string, place: string): void {
+    const d = this.getDevice(id)
+    if (!d || !place || d.place === place) return
+    d.place = place.slice(0, 80)
+    this.write()
+  }
+
   /** An admin lets a waiting device in, or blocks a device (its sessions end and it can't sign in again). */
   setDeviceStatus(actorId: string, id: string, status: 'approved' | 'blocked'): string | null {
     if (this.getUser(actorId)?.role !== 'admin') return 'Only an admin can approve or block devices.'
@@ -738,8 +777,8 @@ export class WebAuth {
   }
 
   /** Everyone's sessions but one (an admin's "sign out everyone else"). */
-  endAllSessionsExcept(keepHash: string): number {
-    const ended = [...this.sessions.keys()].filter((h) => h !== keepHash)
+  endAllSessionsExcept(keepHash: string, keepUser?: (userId: string) => boolean): number {
+    const ended = [...this.sessions.entries()].filter(([h, s]) => h !== keepHash && !keepUser?.(s.userId)).map(([h]) => h)
     for (const h of ended) this.sessions.delete(h)
     if (ended.length) {
       this.persist()
@@ -758,8 +797,12 @@ export class WebAuth {
     return f && f.until > now ? Math.ceil((f.until - now) / 1000) : 0
   }
 
-  recordFailure(ip: string, now = Date.now()): void {
-    this.globalFails.push(now)
+  /**
+   * A wrong try from this address. A miss on a share or invite link (opts.global false) counts for that address only:
+   * a plain GET costs nothing, so it must not let anyone lock every sign-in on the server.
+   */
+  recordFailure(ip: string, now = Date.now(), opts: { global?: boolean } = {}): void {
+    if (opts.global !== false) this.globalFails.push(now)
     const f = this.failures.get(ip) ?? { count: 0, until: 0, first: now }
     if (now - f.first > 3600_000) Object.assign(f, { count: 0, first: now })
     f.count++

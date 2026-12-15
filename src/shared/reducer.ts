@@ -44,7 +44,7 @@ export function applyEvent(history: ChatMessage[], e: AgentEvent): ChatMessage[]
     case 'tool-input-delta':
       return updateMessage(history, e.messageId, (m) =>
         setPart(m, e.partIndex, (p) =>
-          p && p.kind === 'tool' ? { ...p, inputJsonPartial: (p.inputJsonPartial ?? '') + e.json } : (p as ContentPart)
+          p && p.kind === 'tool' ? { ...p, inputJsonPartial: (p.inputJsonPartial ?? '') + e.json } : (p ?? { kind: 'text', text: '' })
         )
       )
 

@@ -3,7 +3,8 @@
 // a chat with a streamed reply, an artifact, a permission prompt, a file upload, accounts with roles
 // (an invited member and guest, what each may do), sign-out, wrong-code lockout and sign-in again. Run with `npm run test:web` (after `npm run build`).
 import { spawn } from 'node:child_process'
-import { createHmac } from 'node:crypto'
+import { createHash, createHmac, randomBytes } from 'node:crypto'
+import { createServer } from 'node:http'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -620,6 +621,52 @@ try {
     await lee.c.close()
   })
 
+  // ---- usage by device: each device's own limit, checked alongside its owner's
+  await step('usage by device: a device limit warns, then stops that device; By device lists show it', async () => {
+    const ann = await signUp(await invite('member'), 'ann')
+    const p = ann.p
+    const mine = (await call(p, 'web:usage')).value
+    const dev = mine.devices.find((d) => d.current)
+    if (!dev || dev.place !== 'This computer' || mine.manage !== '/account#by-device') throw new Error('web:usage: ' + JSON.stringify(mine))
+    // the admin sets 20 tokens a day on that one device
+    await page.goto(BASE + '/admin/usage')
+    await page.waitForSelector(`li[data-device-usage="${dev.id}"]:has-text("ann")`)
+    const form = `li[data-device-usage="${dev.id}"] form:has(input[name=scope][value="device:${dev.id}"])`
+    await page.click(`li[data-device-usage="${dev.id}"] summary`)
+    await page.fill(`${form} input[name=dailyTokens]`, '20')
+    await page.click(`${form} button:has-text("Save")`)
+    await page.waitForSelector('.ok:has-text("Limits saved for")')
+    await p.goto(BASE + '/')
+    await p.click('.side-new')
+    const say = async (text) => {
+      await p.waitForSelector('.composer-input')
+      await p.fill('.composer-input', text)
+      await p.press('.composer-input', 'Enter')
+    }
+    await say('first')
+    await p.waitForFunction(() => [...document.querySelectorAll('.turn')].some((t) => t.innerText.includes('Echo: first')) && !document.querySelector('.send.stop'))
+    await say('second')
+    await p.waitForSelector('text=/used 90% of this device’s token limit for today/')
+    await p.waitForFunction(() => [...document.querySelectorAll('.turn')].some((t) => t.innerText.includes('Echo: second')) && !document.querySelector('.send.stop'))
+    const sid = (await call(p, 'sessions:list')).value[0].id
+    const r = await call(p, 'chat:send', { sessionId: sid, text: 'third', attachments: [] })
+    if (r.ok || !/This device has reached its token limit for today/.test(r.error)) throw new Error('over the device limit: ' + JSON.stringify(r))
+    // Settings → Usage in the app lists the device with its limit
+    const after = (await call(p, 'web:usage')).value.devices.find((d) => d.id === dev.id)
+    if (after.today.tokens !== 36 || after.limits[0]?.limit !== 20) throw new Error('web:usage after: ' + JSON.stringify(after))
+    // their account page: By device, with the bar
+    await p.goto(BASE + '/account')
+    await p.waitForSelector(`li[data-device-usage="${dev.id}"]:has-text("This computer") .qbar:has-text("36 of 20")`)
+    // the dashboard: the device's row, then back to the default (none), and messages go again
+    await page.goto(BASE + '/admin/usage?days=7')
+    await page.waitForSelector(`li[data-device-usage="${dev.id}"]:has-text("36")`)
+    await page.click(`${form} button:has-text("Use default")`)
+    await page.waitForSelector('.ok:has-text("Limits saved for")')
+    const again = await call(p, 'chat:send', { sessionId: sid, text: 'fourth', attachments: [] })
+    if (!again.ok) throw new Error('after the device limit was lifted: ' + JSON.stringify(again))
+    await ann.c.close()
+  })
+
   // ---- activity: the audit log of sign-ins, admin actions and refused calls
   await step('the activity log records sign-ins, admin actions and refused calls; wrong sign-ins are told to the owner', async () => {
     await page.goto(BASE + '/admin/activity?days=1')
@@ -754,6 +801,106 @@ try {
     await pat.c.close()
   })
 
+  await step('lost phone: the authenticator is set up again from the account page with the password, no old code; the old app stops working, backup codes are new, other browsers are told', async () => {
+    const lo = await signUp(await invite('member'), 'lo')
+    // backup codes from before
+    await lo.p.goto(BASE + '/account')
+    await lo.p.fill('#bc-pw', PASSWORD + ' lo')
+    await lo.p.fill('#bc-code', totp(lo.secret, 1))
+    await lo.p.click('form[action="/account/backup-codes"] button')
+    await lo.p.waitForSelector('#backup-codes ol.codes li')
+    const oldCodes = await lo.p.$$eval('#backup-codes ol.codes code', (els) => els.map((e) => e.textContent))
+    // a second browser of theirs (signed in with a backup code: the phone is gone), with the app open, hears about it
+    const other = await browser.newContext()
+    const op = await other.newPage()
+    await op.goto(BASE + '/login')
+    await op.fill('#user', 'lo')
+    await op.fill('#pw', PASSWORD + ' lo')
+    await op.fill('#code', oldCodes[0])
+    await op.click('button[type=submit]')
+    await op.waitForSelector('.side-new', { timeout: 20000 })
+    // the password is needed: a wrong one is refused and logged
+    await lo.p.fill('#ta-pw', 'not my password at all')
+    await lo.p.click('#totp-reset button')
+    await lo.p.waitForSelector('.err:has-text("That password is wrong")')
+    await lo.p.fill('#ta-pw', PASSWORD + ' lo')
+    await lo.p.click('#totp-reset button')
+    await lo.p.waitForSelector('.qr svg')
+    const fresh = (await lo.p.textContent('.secret')).replace(/\s/g, '')
+    if (fresh === lo.secret) throw new Error('the same secret again')
+    // a code from the old app doesn't finish it
+    await lo.p.fill('#code', totp(lo.secret))
+    await lo.p.click('button[type=submit]')
+    await lo.p.waitForSelector('.err:has-text("That code is wrong")')
+    await lo.p.fill('#code', totp(fresh))
+    await lo.p.click('button[type=submit]')
+    await lo.p.waitForSelector('.ok:has-text("Your new authenticator is set up")')
+    await lo.p.waitForSelector('#backup-codes ol.codes li')
+    const newCodes = await lo.p.$$eval('#backup-codes ol.codes code', (els) => els.map((e) => e.textContent))
+    if (newCodes.length !== 10 || newCodes.some((c) => oldCodes.includes(c))) throw new Error('backup codes were not made again')
+    // this browser stays signed in; the page can't be opened again
+    const again = await lo.p.evaluate(async () => (await fetch('/account/totp', { redirect: 'manual' })).status)
+    if (again !== 302 && again !== 303 && again !== 0) throw new Error('the QR page is still there: ' + again)
+    await op.waitForSelector('text=/authenticator app was changed/i', { timeout: 10000 })
+    await lo.p.goto(BASE + '/account')
+    await lo.p.waitForSelector('table.activity td:has-text("Set up a new authenticator app")')
+    await lo.p.waitForSelector('table.activity td:has-text("setting up the authenticator again")')
+    // signing in: the old app's code and the old backup codes fail, the new app's code works
+    const signIn = async (code) => {
+      const c = await browser.newContext()
+      const p = await c.newPage()
+      await p.goto(BASE + '/login')
+      await p.fill('#user', 'lo')
+      await p.fill('#pw', PASSWORD + ' lo')
+      await p.fill('#code', code)
+      await p.click('button[type=submit]')
+      return { c, p }
+    }
+    for (const code of [totp(lo.secret, 1), oldCodes[1]]) {
+      const x = await signIn(code)
+      await x.p.waitForSelector('text=The username, password or code is wrong.')
+      await x.c.close()
+    }
+    const ok = await signIn(totp(fresh, 1))
+    await ok.p.waitForSelector('.side-new', { timeout: 20000 })
+    await ok.c.close()
+    await other.close()
+    await lo.c.close()
+    // the admin sees it in the activity log
+    await page.goto(BASE + '/admin/activity?days=1')
+    await page.waitForSelector('td:has-text("Set up a new authenticator app")')
+  })
+
+  await step('the authenticator can be set up again with a passkey instead of the password; the passkey route needs a fresh challenge', async () => {
+    const LOCAL = `http://localhost:${PORT}`
+    const link = (await invite('member')).replace(BASE, LOCAL)
+    const pk = await signUp(link, 'pk')
+    const p = pk.p
+    const cdp = await pk.c.newCDPSession(p)
+    await cdp.send('WebAuthn.enable')
+    await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } })
+    await p.goto(LOCAL + '/account')
+    // no passkey yet: only the password way
+    if (await p.$('#totp-pk')) throw new Error('passkey button without a passkey')
+    await p.fill('#pk-name', 'Phone key')
+    await p.fill('#pk-code', totp(pk.secret, 1))
+    await p.click('#pk-add button')
+    await p.waitForSelector('.ok:has-text("Passkey added")')
+    await p.click('#totp-pk')
+    await p.waitForURL(/\/account\/totp$/)
+    await p.waitForSelector('.qr svg')
+    const fresh = (await p.textContent('.secret')).replace(/\s/g, '')
+    await p.fill('#code', totp(fresh))
+    await p.click('button[type=submit]')
+    await p.waitForSelector('.ok:has-text("Your new authenticator is set up")')
+    await p.goto(LOCAL + '/account')
+    await p.waitForSelector('table.activity td:has-text("confirmed with a passkey")')
+    // the passkey route can't be used without a fresh challenge, or by a script from elsewhere
+    const r = await p.evaluate(async () => (await fetch('/account/totp/passkey', { method: 'POST', headers: { 'content-type': 'application/json', 'x-localclaude': '1' }, body: '{}' })).status)
+    if (r !== 400) throw new Error('passkey confirm with no challenge: ' + r)
+    await pk.c.close()
+  })
+
   await step('as a phone app: icons and the service worker load before sign-in, the app works offline-aware, a notification link opens its chat', async () => {
     for (const f of ['/icon-192.png', '/icon-maskable-512.png', '/apple-touch-icon.png', '/badge-96.png']) {
       const r = await fetch(BASE + f)
@@ -788,7 +935,7 @@ try {
     // notifications on this device: the server's key, then this device on and off
     const key = await call(page, 'web:push', 'key')
     if (!key.ok || Buffer.from(key.value, 'base64url').length !== 65) throw new Error('push key: ' + JSON.stringify(key))
-    const fake = { endpoint: 'https://push.example.com/e2e', keys: { p256dh: key.value, auth: Buffer.from('0123456789abcdef').toString('base64url') } }
+    const fake = { endpoint: 'https://fcm.googleapis.com/e2e', keys: { p256dh: key.value, auth: Buffer.from('0123456789abcdef').toString('base64url') } }
     if (!(await call(page, 'web:push', 'on', fake, 'Mozilla/5.0 (Linux; Android 15) Chrome/130')).ok) throw new Error('push on')
     if ((await call(page, 'web:push', 'state', fake.endpoint)).value !== true) throw new Error('push state')
     await call(page, 'web:push', 'off', fake.endpoint)
@@ -822,7 +969,10 @@ try {
     // Settings from the open sidebar: the sidebar closes instead of staying over the page
     await page.click('.header-actions .icon-btn[title^="Show sidebar"]')
     await page.waitForSelector('.sidebar.overlay:not(.collapsed)')
-    await page.click('.sidebar .account-settings')
+    // phones: the drawer is laid out like the Claude app's: a dock with your picture (its menu has Settings), Search and new chat
+    for (const sel of ['.ph-drawer .ph-side-title', '.ph-drawer .ph-search-pill', '.ph-drawer .ph-compose', '.ph-tabbar .ph-tab.on']) await page.waitForSelector(sel)
+    await page.click('.ph-drawer .account-menu > .menu-trigger')
+    await page.click('.menu-pop .menu-item:has-text("Settings")')
     await page.waitForSelector('.settings-modal')
     await page.waitForSelector('.sidebar.overlay.collapsed', { state: 'attached' })
     if (await page.$('.sidebar-backdrop')) throw new Error('the sidebar backdrop stayed over Settings')
@@ -914,6 +1064,91 @@ try {
     await sy.p.waitForSelector('text=/can no longer sync/')
     if ((await call('GET', '/sync/v1/heads')).status !== 401) throw new Error('a revoked key still works')
     await sy.c.close()
+  })
+
+  await step('browser sign-in for apps: signed out, sign in, Allow with the code, the app trades the code once for a key; its stream hears changed chats', async () => {
+    const cn = await signUp(await invite('member'), 'cn')
+    // the app's side: waits on this computer for the code
+    const hits = []
+    let onHit = () => {}
+    const app = createServer((req, res) => {
+      hits.push(new URL(req.url, 'http://x'))
+      res.end('ok')
+      onHit()
+    })
+    await new Promise((ok) => app.listen(0, '127.0.0.1', ok))
+    const cb = `http://127.0.0.1:${app.address().port}/callback`
+    const verifier = randomBytes(40).toString('base64url')
+    const challenge = createHash('sha256').update(verifier).digest('base64url')
+    const link = (client, redirect = cb) =>
+      `${BASE}/connect?` + new URLSearchParams({ client, redirect_uri: redirect, state: 'state-' + client, code_challenge: challenge, code_challenge_method: 'S256', name: 'E2E desk' })
+    const c2 = await browser.newContext()
+    const p2 = await c2.newPage()
+    p2.setDefaultTimeout(15000)
+    // signed out: sign in first, then back to the approve page
+    await p2.goto(link('desktop'))
+    await p2.waitForURL(/\/login$/)
+    await p2.fill('#user', 'cn')
+    await p2.fill('#pw', PASSWORD + ' cn')
+    await p2.fill('#code', totp(cn.secret, 1))
+    await p2.click('button[type=submit]')
+    await p2.waitForSelector('h1:has-text("Allow Photon desktop app?")')
+    if (!(await p2.textContent('main')).includes('E2E desk')) throw new Error('the device name is missing')
+    await p2.fill('#code', '000000')
+    await p2.click('button[value=allow]')
+    await p2.waitForSelector('text=/authenticator code isn’t right/')
+    // the next 30-second step, so the code is a fresh one
+    const step0 = Math.floor(Date.now() / 30000)
+    while (Math.floor(Date.now() / 30000) === step0) await new Promise((ok) => setTimeout(ok, 250))
+    const got = new Promise((ok) => (onHit = ok))
+    await p2.fill('#code', totp(cn.secret, 1))
+    await p2.click('button[value=allow]')
+    await got
+    const back = hits.at(-1)
+    if (back.searchParams.get('state') !== 'state-desktop' || !/^lcc_/.test(back.searchParams.get('code') ?? '')) throw new Error('hand-back: ' + back)
+    const trade = (code, v = verifier) => fetch(BASE + '/connect/token', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, code_verifier: v }) })
+    const ok = await trade(back.searchParams.get('code'))
+    if (ok.status !== 200) throw new Error('token: ' + ok.status + ' ' + (await ok.text()))
+    const tok = await ok.json()
+    if (!/^lcs_/.test(tok.key) || tok.kind !== 'sync' || tok.user !== 'cn') throw new Error('token: ' + JSON.stringify(tok))
+    if ((await trade(back.searchParams.get('code'))).status !== 400) throw new Error('a code worked twice')
+    const hello = await (await fetch(BASE + '/sync/v1/hello', { headers: { authorization: 'Bearer ' + tok.key } })).json()
+    if (hello.user !== 'cn') throw new Error('hello: ' + JSON.stringify(hello))
+    // listed on the Account page like a pasted key
+    await cn.p.goto(BASE + '/account')
+    await cn.p.waitForSelector('text=E2E desk (Desktop app)')
+    // the stream: a chat started in the browser is heard within seconds
+    const ctl = new AbortController()
+    const stream = await fetch(BASE + '/sync/v1/events', { headers: { authorization: 'Bearer ' + tok.key }, signal: ctl.signal })
+    if (stream.status !== 200) throw new Error('events: ' + stream.status)
+    const reader = stream.body.getReader()
+    const dec = new TextDecoder()
+    let text = ''
+    const made = await cn.p.evaluate(async () => (await (await fetch('/api/invoke', { method: 'POST', headers: { 'x-localclaude': '1' }, body: '{"ch":"sessions:create","args":[]}' })).json()).value)
+    const until = Date.now() + 10000
+    while (!text.includes('event: changed') || !text.includes(made.id)) {
+      if (Date.now() > until) throw new Error('no change heard: ' + text)
+      const { value, done } = await Promise.race([reader.read(), new Promise((ok) => setTimeout(() => ok({ value: undefined, done: false }), 500))])
+      if (done) throw new Error('the stream ended')
+      if (value) text += dec.decode(value, { stream: true })
+    }
+    ctl.abort()
+    // someone else's chats are never heard about
+    if (text.includes(adminChat)) throw new Error('heard about someone else’s chat')
+    // Deny: the app is told, and gets no code
+    const denied = new Promise((ok) => (onHit = ok))
+    await p2.goto(link('vscode'))
+    await p2.waitForSelector('h1:has-text("Allow Photon for VS Code?")')
+    await p2.click('button[value=deny]')
+    await denied
+    if (hits.at(-1).searchParams.get('error') !== 'access_denied' || hits.at(-1).searchParams.get('code')) throw new Error('deny: ' + hits.at(-1))
+    await p2.waitForURL(/\/callback\?/)
+    // a hand-back address Photon doesn’t trust
+    await p2.goto(link('vscode', 'https://evil.example/cb'))
+    await p2.waitForSelector('text=/doesn’t trust/')
+    await c2.close()
+    await cn.c.close()
+    app.close()
   })
 
   await step('an app key: VS Code and the command line use the account like the browser does, until it’s revoked', async () => {

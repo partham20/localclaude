@@ -53,6 +53,7 @@ import {
   setFakeSignedIn,
   setSavedConsoleKey,
   setSavedOAuthToken,
+  signInTravels,
   startLogin,
   subscriptionEnv
 } from './claude'
@@ -103,7 +104,9 @@ import { serverConfig } from './server/config'
 import { TerminalManager } from './terminals'
 import { ChatSyncSide } from './chatSync'
 import { SyncController } from './syncController'
+import { cancelBrowserSignIn, signInWithBrowser } from './connectBrowser'
 import { transcriptExists as claudeTranscriptExists } from './transcripts'
+import { accountUrl, focusAccountWindow, openAccountWindow } from './accountWindow'
 
 // Artifact previews load from artifact://view/<chat>/<artifact>/<version> in a sandboxed frame;
 // chat images from lcimg://chat/<chat>/<image> (decrypted on request).
@@ -130,6 +133,11 @@ if (!app.requestSingleInstanceLock()) app.quit()
 if (process.platform === 'win32') app.setAppUserModelId('com.parthasarathym.localclaude')
 /** End-to-end tests: hidden window, no global shortcut, no notifications. */
 const TEST_MODE = !!process.env.LOCALCLAUDE_TEST_MODE
+/**
+ * The desktop app signs in to your Photon account, like the website, phone and VS Code (see accountWindow.ts),
+ * and runs nothing else on this computer. Null: the local app (--local, development and tests).
+ */
+const ACCOUNT = SERVER ? null : accountUrl({ argv: process.argv, env: process.env, userData: app.getPath('userData') })
 captureMainProcess()
 
 let win: BrowserWindow | null = null
@@ -247,10 +255,10 @@ function createWindow(): void {
     return { action: 'deny' }
   })
   win.webContents.on('will-navigate', (e, url) => {
-    if (!url.startsWith('http://localhost') && !url.startsWith('file://')) {
-      e.preventDefault()
-      if (/^https?:\/\//.test(url)) void shell.openExternal(url)
-    }
+    if (isAppPage(url)) return
+    // anything else (a link, a dropped file, http://localhost.evil.com) never loads in the app window: it has window.api
+    e.preventDefault()
+    if (/^https?:\/\//.test(url)) void shell.openExternal(url)
   })
 
   // The app preview shows only addresses on this computer, with no Node and no preload; links elsewhere
@@ -594,10 +602,10 @@ function registerIpc(): void {
     return p
   }
   handle('projects:list', () => store.listProjects())
-  handle('projects:create', (input: { name: string; description?: string; cwd?: string }) => createProject(store, input))
-  handle('projects:update', (id: string, patch: Partial<Pick<Project, 'name' | 'description' | 'instructions' | 'cwd' | 'pinned'>>) => {
+  handle('projects:create', (input: { name: string; description?: string; cwd?: string; icon?: string; color?: string }) => createProject(store, input))
+  handle('projects:update', (id: string, patch: Partial<Pick<Project, 'name' | 'description' | 'instructions' | 'cwd' | 'pinned' | 'icon' | 'color'>>) => {
     const p = updateProject(store, id, patch)
-    return Object.keys(patch).every((k) => k === 'pinned') ? p : projectChanged(p)
+    return Object.keys(patch).every((k) => k === 'pinned' || k === 'icon' || k === 'color') ? p : projectChanged(p)
   })
   // Artifacts from every chat (or a project's chats), newest first.
   const artifactRefs = (projectId?: string): ProjectArtifactRef[] =>
@@ -816,6 +824,8 @@ function registerIpc(): void {
   if (!SERVER) {
     handle('sync:status', () => chatSync?.status() ?? { configured: false, running: false })
     handle('sync:connect', (url: string, key: string) => chatSync!.connect(String(url ?? ''), String(key ?? '')))
+    handle('sync:signIn', (url: string) => chatSync!.signIn(String(url ?? ''), (u) => signInWithBrowser(u, { open: (href) => shell.openExternal(href) })))
+    handle('sync:cancelSignIn', () => cancelBrowserSignIn())
     handle('sync:disconnect', () => chatSync!.disconnect())
     handle('sync:now', () => chatSync!.run())
   }
@@ -1293,6 +1303,11 @@ function applyQuickShortcut(accelerator: string): void {
 
 app.whenReady().then(() => {
   log('info', `Photon ${app.getVersion()} starting (Electron ${process.versions.electron}, ${process.platform} ${process.arch})`)
+  if (ACCOUNT) {
+    log('info', `account app: ${ACCOUNT}`)
+    openAccountWindow(ACCOUNT, { testMode: TEST_MODE, iconPath: join(__dirname, '../renderer/icon.png') })
+    return
+  }
   store.open()
   if (!store.lock.ok) log('warn', 'data locked:', store.lock.reason ?? '')
   else {
@@ -1325,6 +1340,8 @@ app.whenReady().then(() => {
       notify(e)
       syncToVault(e)
       if (e.type === 'turn-done') chatSync?.later()
+      // a reply streaming in: your other devices see it as it comes (every few seconds)
+      else if (chatSync && (e.type === 'text-delta' || e.type === 'message-start' || e.type === 'message-final' || e.type === 'tool-result')) chatSync.live()
       if (e.type === 'error') log('warn', `chat ${e.sessionId.slice(0, 8)}: ${e.text.slice(0, 500)}`)
     },
     {
@@ -1371,7 +1388,7 @@ app.whenReady().then(() => {
   serveImages()
   serveProtocol('lcmod', (req) => serveModFile(req.url, (id) => store.lock.ok && !!store.getSettings().mods?.[id]))
   if (SERVER) {
-    web = new WebServer({ ...SERVER, handlers, protocols, personal: store, rendererDir: join(__dirname, '../renderer'), version: app.getVersion(), sync: store.lock.ok ? { side: syncSide, settings: () => store.getSettings() } : undefined })
+    web = new WebServer({ ...SERVER, handlers, protocols, personal: store, signInTravels, onLinuxUsersChange: () => manager.restartAllSoon(), rendererDir: join(__dirname, '../renderer'), version: app.getVersion(), sync: store.lock.ok ? { side: syncSide, settings: () => store.getSettings() } : undefined })
     // each chat runs with its owner's memory, name and settings
     const server = web
     manager.setPersonal((id) => server.personalFor(id))
@@ -1389,7 +1406,7 @@ app.whenReady().then(() => {
   scheduler.start()
 })
 
-app.on('second-instance', () => bringToFront())
+app.on('second-instance', () => (ACCOUNT ? focusAccountWindow() : bringToFront()))
 // server mode has no windows; it runs until stopped
 if (SERVER) process.on('SIGTERM', () => app.quit())
 
@@ -1403,5 +1420,25 @@ app.on('before-quit', () => {
 })
 app.on('will-quit', () => globalShortcut.unregisterAll())
 app.on('window-all-closed', () => {
+  // (the account app's window hides to the tray instead of closing, so this means Quit: see accountWindow.ts)
   if (!SERVER) app.quit()
 })
+
+/** The app's own page: the dev server's origin, or the built index.html (any query or hash). */
+function isAppPage(url: string): boolean {
+  let u: URL
+  try {
+    u = new URL(url)
+  } catch {
+    return false
+  }
+  const dev = process.env.ELECTRON_RENDERER_URL
+  if (dev) {
+    try {
+      return u.origin === new URL(dev).origin
+    } catch {
+      return false
+    }
+  }
+  return u.protocol === 'file:' && decodeURIComponent(u.pathname) === decodeURIComponent(pathToFileURL(join(__dirname, '../renderer/index.html')).pathname)
+}

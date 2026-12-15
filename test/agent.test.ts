@@ -28,14 +28,14 @@ import { testMcpServer } from '../src/main/mcpCheck'
 import { claudeCodeMcpServers, enabledPluginMcpServers, importSkill, installedPlugins, listSkills, saveSkill, skillOverrides, skillsForChat, skillsPreamble } from '../src/main/extensions'
 import { withMcpAuth } from '../src/main/mcpAuth'
 import { formatSkillMd, parseSkillMd, skillNameError } from '../src/shared/extensions'
-import { addProjectDir, createProject, removeProjectDir, setProjectMainDir } from '../src/main/projects'
+import { addProjectDir, createProject, removeProjectDir, setProjectMainDir, updateProject } from '../src/main/projects'
 import { RemoteControl, isFolderTrusted, readRemoteOutput, trustFolder } from '../src/main/remoteControl'
 import { fakeRemoteCommand } from '../src/main/fakeRemote'
 import type { RemoteState } from '../src/shared/types'
 import { pathToFileURL } from 'node:url'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { encryptPayload, PushStore, vapidHeader, deviceName } from '../src/main/server/push'
+import { encryptPayload, PushStore, vapidHeader, deviceName, isPushService } from '../src/main/server/push'
 import { serviceWorker } from '../src/main/server/pwa'
 import { publicUrl } from '../src/main/server/config'
 import { CHAT_TOOLS, ChatIndex, chatText, createChatsServer, snippet, terms } from '../src/main/chatSearch'
@@ -51,11 +51,14 @@ import { WebAuth, checkPassword, hashPassword, passwordProblem, usernameProblem 
 import { checkCall, filterResult, guestArgs, maySee, type Scope } from '../src/main/server/roles'
 import { Workspaces } from '../src/main/server/workspaces'
 import { ServerBackups, UpdateCheck, isNewer, metricsText } from '../src/main/server/ops'
-import { markdownHtml } from '../src/main/server/pages'
+import { markdownHtml, planShare } from '../src/main/server/pages'
+import { PlanMeter, shares } from '../src/main/server/planShare'
+import { turnUsage } from '../src/main/turnUsage'
 import { ChatOwners } from '../src/main/server/owners'
 import { FeaturePolicy, accessKey, emptyWhenOff, featureArgs, featureOfCall, featureOffText, settingsOverlay } from '../src/main/server/features'
 import { FEATURES, FEATURE_KEYS } from '../src/shared/features'
-import { describeAgent } from '../src/main/server/devices'
+import { describeAgent, placeFromHeaders, placeName, placeOfIp } from '../src/main/server/devices'
+import { DEFAULT_ACCOUNT_URL, accountOrigin, accountUrl, offlinePage } from '../src/main/accountWindow'
 import { UsageLog, dayStart, limitFromForm, toCsv, type UsageEvent } from '../src/main/server/usage'
 import { AuditLog, auditCsv, describeCall } from '../src/main/server/audit'
 import { cborDecode, coseToJwk, rpIdFor, verifyAssertion, verifyRegistration } from '../src/main/server/webauthn'
@@ -75,7 +78,9 @@ import { configPath, loadConfig } from '../cli/src/config'
 import { Renderer, transcript } from '../cli/src/render'
 import { run as runCli, type Io as CliIo } from '../cli/src/main'
 import { createServer as createHttpServer } from 'node:http'
-import { allowedSyncUrl, httpRemote } from '../src/main/syncController'
+import { allowedSyncUrl, httpRemote, listenForChanges, SyncController } from '../src/main/syncController'
+import { allowedRedirect, ConnectCodes, CONNECT_CODE_MS, handBack, keyName, parseAsk, s256 } from '../src/main/server/connect'
+import { signInWithBrowser } from '../src/main/connectBrowser'
 import { fitToScreens } from '../src/main/windowState'
 import { resolveStyle } from '../src/shared/styles'
 import { DeepSeekSession, cleanDeepSeekKey, displayTool, dshPermissionMode, toolOutput } from '../src/main/deepseek'
@@ -91,7 +96,7 @@ import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { MODEL_ALIASES, claudeModelMenu } from '../src/shared/models'
 import { DEFAULTS_VERSION, upgradeDefaults } from '../src/shared/defaults'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { DEFAULT_EXPORT_OPTIONS } from '../src/shared/types'
@@ -105,6 +110,8 @@ import { applyEvent } from '../src/shared/reducer'
 import { COMPUTER_TOOL, stepText, summarize } from '../src/shared/steps'
 import { countChanges, diffStrings, linesFromPatch } from '../src/shared/diff'
 import assert from 'node:assert/strict'
+import { homePathFor, insideDir, personEnv, wrapCommand, type RunAs } from '../src/main/runAs'
+import { folderName, nextUid, outsideProblem, ownFolderArgs, pathsIn, readHelperConf, realPath } from '../src/main/server/linuxUsers'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { agentEnv, authStatus, checkConsoleKey, cleanConsoleKey, cleanOAuthToken, setApiKeyOnly, setSavedConsoleKey, setSavedOAuthToken, subscriptionEnv } from '../src/main/claude'
@@ -1199,8 +1206,17 @@ function projectFolders() {
   p = removeProjectDir(st, 'pf', app)
   assert.ok(!('cwd' in p), 'no folders left: chats use the default folder')
   assert.equal(createProject(st, { name: 'Gadgets', cwd: docs }).cwd, docs, 'a project can start from a folder')
+  // a project's look: only a known icon and colour, and it doesn't count as an edit
+  const looked = createProject(st, { name: 'Look', icon: 'atom', color: 'amber' })
+  assert.deepEqual([looked.icon, looked.color], ['atom', 'amber'])
+  const before = looked.updatedAt
+  const re = updateProject(st, looked.id, { icon: 'rocket', color: 'teal' })
+  assert.deepEqual([re.icon, re.color, re.updatedAt], ['rocket', 'teal', before], 'a new look keeps the sort order')
+  const bad = updateProject(st, looked.id, { icon: '<script>', color: 'red; background:url(x)' } as never)
+  assert.deepEqual([bad.icon, bad.color], [undefined, undefined], 'unknown icons and colours are dropped')
+  assert.ok(Array.isArray(updateProject(st, looked.id, { files: 'x' } as never).files), 'only a project\'s own fields change')
   rmSync(dir, { recursive: true, force: true })
-  console.log('✓ project folders: main folder, more folders, every chat in the project gets them, removing and replacing')
+  console.log('✓ project folders: main folder, more folders, every chat in the project gets them, removing and replacing; icon and colour')
 }
 
 /** DeepSeek Harness: dsh's tools shown like Claude Code's, its sandbox modes, the key check, switching a chat's harness, and a real ACP exchange with the scripted dsh. */
@@ -1502,7 +1518,7 @@ async function acpRewind() {
   assert.equal(saved.c.at(-1).files.length, 0)
 
   // a real OpenCode chat: edits are kept, and rewind undoes them and goes back in the conversation
-  const work = mkdtempSync(join(tmpdir(), 'lc-acp-rw-'))
+  const work = realpathSync(mkdtempSync(join(tmpdir(), 'lc-acp-rw-'))) // macOS: /var is a link to /private/var
   writeFileSync(join(work, 'notes.txt'), 'original\n')
   const st: any = memStore()
   st._s.settings.defaultEngine = 'opencode'
@@ -2110,6 +2126,9 @@ async function serverMode(): Promise<void> {
   assert.ok(auth.lockedFor('9.9.9.9', t0) > 800)
   assert.equal(auth.lockedFor('8.8.8.8', t0), 0)
   assert.equal(auth.lockedFor('9.9.9.9', t0 + 16 * 60_000), 0)
+  // missed share or invite links (plain GETs) lock that address, never everyone
+  for (let i = 0; i < 40; i++) auth.recordFailure('11.0.0.' + i, t0, { global: false })
+  assert.equal(auth.lockedFor('8.8.8.8', t0), 0)
   // many failures from many addresses lock everyone out for a while
   for (let i = 0; i < 30; i++) auth.recordFailure('10.0.0.' + i, t0)
   assert.ok(auth.lockedFor('8.8.8.8', t0) > 0)
@@ -2175,12 +2194,47 @@ async function serverMode(): Promise<void> {
     const t6 = da.createSession(boss.id, true, 'x', 'x', bossDev.id)
     assert.equal(da.check(t6, Date.now() + 11 * 60_000), null, 'shared computers use their own, shorter timeout')
     assert.equal(da.sessionMaxAge(false), 7 * 86_400, 'the cookie lasts as long as a sign-in can')
+    // its sessions are written now, not by a timer after the folder is gone
+    da.flush()
     rmSync(ddir, { recursive: true, force: true })
   }
   assert.equal(describeAgent('Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15').label, 'Safari on macOS')
   assert.equal(describeAgent('Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Mobile Safari/537.36 EdgA/140.0').label, 'Edge on Android')
   assert.equal(describeAgent('Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0').label, 'Firefox on Linux')
   assert.equal(describeAgent('').label, 'Unknown browser')
+  assert.equal(describeAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0 Safari/537.36 PhotonDesktop/1.26.0').label, 'Photon app on Windows')
+  // the installed desktop app signs in to your account; --local and tests run the local app
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'lc-account-'))
+    const at = (argv: string[], env: NodeJS.ProcessEnv): string | null => accountUrl({ argv, env, userData: dir })
+    assert.equal(at([], {}), DEFAULT_ACCOUNT_URL)
+    assert.equal(DEFAULT_ACCOUNT_URL, 'https://chat.quarks.stream')
+    assert.equal(at(['--local'], {}), null)
+    assert.equal(at([], { LOCALCLAUDE_LOCAL: '1' }), null)
+    assert.equal(at([], { LOCALCLAUDE_TEST_MODE: '1' }), null)
+    assert.equal(at([], { LOCALCLAUDE_TEST_MODE: '1', LOCALCLAUDE_ACCOUNT_URL: 'http://127.0.0.1:9000/x' }), 'http://127.0.0.1:9000')
+    writeFileSync(join(dir, 'account.json'), JSON.stringify({ server: 'chat.example.com/' }))
+    assert.equal(at([], {}), 'https://chat.example.com')
+    writeFileSync(join(dir, 'account.json'), JSON.stringify({ server: 'http://evil.example.com' }))
+    assert.equal(at([], {}), DEFAULT_ACCOUNT_URL, 'plain http only for this computer')
+    assert.equal(accountOrigin('https://user:pw@chat.example.com'), null)
+    assert.equal(accountOrigin('javascript:alert(1)'), null)
+    assert.match(decodeURIComponent(offlinePage('https://chat.example.com', 'Offline <b>')), /Can’t reach chat\.example\.com[\s\S]*Offline &#60;b&#62;/)
+    rmSync(dir, { recursive: true, force: true })
+  }
+  // where a device is: from the proxy's headers (Cloudflare's, or our Worker's with the shared secret)
+  assert.equal(placeName('Chennai', 'Tamil Nadu', 'IN'), 'Chennai, India')
+  assert.equal(placeName('', 'Karnataka', 'in'), 'Karnataka, India')
+  assert.equal(placeName('', '', 'XX'), '')
+  assert.equal(placeFromHeaders({ 'cf-ipcity': 'Bengaluru', 'cf-ipcountry': 'IN' }, { trustProxy: false }), '', 'not without trusting the proxy')
+  assert.equal(placeFromHeaders({ 'cf-ipcity': 'Bengaluru', 'cf-ipcountry': 'IN' }, { trustProxy: true }), 'Bengaluru, India')
+  const proxySecret = 's'.repeat(20)
+  assert.equal(placeFromHeaders({ 'x-photon-proxy-secret': proxySecret, 'x-photon-city': 'S%C3%A3o%20Paulo', 'x-photon-country': 'BR' }, { trustProxy: false, proxySecret }), 'São Paulo, Brazil')
+  assert.equal(placeFromHeaders({ 'x-photon-proxy-secret': 'wrong', 'x-photon-city': 'Fake', 'x-photon-country': 'US' }, { trustProxy: false, proxySecret }), '', 'the secret has to match')
+  assert.equal(placeOfIp('100.101.102.103'), 'Tailscale')
+  assert.equal(placeOfIp('192.168.1.20'), 'Local network')
+  assert.equal(placeOfIp('::1'), 'This computer')
+  assert.equal(placeOfIp('49.37.1.2'), '')
 
   // usage: per person, device and model; limits with a warning at 80%; CSV
   {
@@ -2211,6 +2265,26 @@ async function serverMode(): Promise<void> {
     log.settings.users.u1 = { monthlyCost: 0.6 }
     assert.equal(log.check('u1', 'member', now).state, 'warn')
     assert.deepEqual(log.progress('u1', 'member', now), [{ label: 'Spent this month', used: 0.5, limit: 0.6, unit: 'usd' }])
+    // a device's own limits, checked alongside its owner's
+    log.settings.users.u1 = {}
+    assert.deepEqual(log.check('u1', 'member', now, 'd1'), { state: 'ok' })
+    log.settings.deviceDefault = { dailyTokens: 900 }
+    assert.deepEqual(log.check('u1', 'member', now, 'd1'), { state: 'warn', what: 'this device’s token limit for today', pct: 800 / 900, device: true }, 'the default for every device')
+    assert.deepEqual(log.check('u1', 'member', now), { state: 'ok' }, 'without a device only the account counts')
+    log.settings.devices.d1 = { dailyTokens: 500 }
+    assert.deepEqual(log.check('u1', 'member', now, 'd1'), { state: 'blocked', what: 'this device’s token limit for today', device: true }, "a device's own replace the default")
+    assert.equal(log.check('u2', 'guest', now, 'd2').state, 'blocked', 'd2 used 1000 of the default 900')
+    log.settings.devices.d2 = {}
+    assert.equal(log.check('u2', 'guest', now, 'd2').state, 'ok', 'an empty own limit means none')
+    log.settings.users.u1 = { dailyTokens: 700 }
+    assert.deepEqual(log.check('u1', 'member', now, 'd1'), { state: 'blocked', what: 'today’s token limit' }, 'the account is checked first')
+    assert.deepEqual(log.deviceProgress('d1', now), [{ label: 'Tokens today', used: 800, limit: 500, unit: 'tokens' }])
+    assert.equal(log.onDevice(dayStart(now), 'd1').length, 2)
+    log.forgetDevice('d1')
+    assert.equal(log.settings.devices.d1, undefined)
+    log.settings.users.u1 = { monthlyCost: 0.6 }
+    log.settings.deviceDefault = {}
+    log.settings.devices = {}
     assert.equal(limitFromForm(''), undefined)
     assert.equal(limitFromForm('0'), undefined)
     assert.equal(limitFromForm('$1,000'), 1000)
@@ -2218,9 +2292,78 @@ async function serverMode(): Promise<void> {
     assert.equal(new UsageLog(join(udir, 'usage.jsonl')).settings.users.u1.monthlyCost, 0.6)
     // CSV: one row per event; values that a spreadsheet would run as formulas are quoted
     const csv = toCsv([ev({ in: 1, out: 2, cost: 0.1 })], { user: () => '=HYPERLINK("x")', device: () => 'Chrome, laptop' })
-    assert.match(csv, /^time_utc,kind,user,device,chat,engine,model,input_tokens,output_tokens,estimated_cost_usd\r\n/)
-    assert.ok(csv.includes(`"'=HYPERLINK(""x"")","Chrome, laptop",c1,claude,opus,1,2,0.100000`), csv)
+    assert.match(csv, /^time_utc,kind,user,device,chat,engine,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,estimated_cost_usd\r\n/)
+    assert.ok(csv.includes(`"'=HYPERLINK(""x"")","Chrome, laptop",c1,claude,opus,1,2,,,0.100000`), csv)
+    assert.ok(toCsv([ev({ in: 10, out: 2, cr: 7, cw: 1, cost: 0.1 })], { user: () => 'a', device: () => 'b' }).includes(',10,2,7,1,0.100000'))
+
+    // a share of the Claude plan: each one's part of the cost in the window × the account's % used
+    const plan = new PlanMeter(async () => ({
+      available: true,
+      subscription: 'max',
+      windows: [
+        { key: 'five_hour', label: '', utilization: 20, resetsAt: new Date(now + 3_600_000).toISOString() },
+        { key: 'seven_day', label: '', utilization: 62, resetsAt: new Date(now + 2 * 86_400_000).toISOString() }
+      ],
+      extra: null,
+      fetchedAt: now
+    }))
+    await plan.fresh(1000, now)
+    const [five, week] = plan.windows(now)
+    assert.deepEqual([five.utilization, week.utilization, week.start], [20, 62, now + 2 * 86_400_000 - 7 * 86_400_000])
+    const pe = [ev({ cost: 0.4 }), ev({ deviceId: 'd2', cost: 0.6 }), ev({ engine: 'deepseek', cost: 5 }), ev({ kind: 'message', cost: 0 })]
+    const sh = shares(pe, (e) => e.deviceId!, week.utilization)
+    assert.equal(sh.total, 1, 'other engines and messages are not on the plan')
+    assert.ok(Math.abs(sh.by.get('d1')!.share - 0.4) < 1e-9 && Math.abs(sh.by.get('d1')!.planPct! - 24.8) < 1e-9, '40% of the 62% spent')
+    // a rate-limit note newer than the last read wins; a window past its reset starts again at 0
+    plan.note({ rateLimitType: 'five_hour', utilization: 0.5, resetsAt: Math.floor((now + 1_800_000) / 1000) }, now + 1)
+    assert.equal(plan.windows(now + 2)[0].utilization, 50)
+    assert.equal(plan.windows(now + 3_600_000)[0].utilization, 0)
+    // a broken read: no plan %, shares still work
+    const broken = new PlanMeter(async () => Promise.reject(new Error('nope')))
+    await broken.fresh(1000, now)
+    assert.deepEqual([broken.status().available, broken.status().error, broken.windows(now)[1].utilization], [false, 'nope', null])
+    // limits as a share of the plan
+    const pl = new UsageLog(join(udir, 'plan.jsonl'))
+    pl.planWindow = (k) => plan.windows(now).find((w) => w.key === k)
+    pl.add(ev({ cost: 0.4 }))
+    pl.add(ev({ userId: 'u2', deviceId: 'd2', cost: 0.6 }))
+    pl.settings.users.u1 = { weeklyPlanPct: 25 }
+    assert.equal(pl.check('u1', 'member', now).state, 'warn', '24.8 of 25')
+    pl.settings.users.u1 = { weeklyPlanPct: 20 }
+    assert.deepEqual(pl.check('u1', 'member', now), { state: 'blocked', what: 'the share of the Claude plan’s weekly limit' })
+    pl.settings.devices.d2 = { sessionPlanPct: 10 }
+    assert.equal(pl.check('u2', 'member', now, 'd2').state, 'blocked', '60% of the 5-hour 20% is 12')
+    pl.planWindow = () => undefined
+    assert.equal(pl.check('u2', 'member', now, 'd2').state, 'ok', 'not checked while the plan % is unknown')
+    const html = planShare(
+      {
+        available: true,
+        windows: [{ key: 'seven_day', label: 'Weekly limit', utilization: 62, resetsAt: null, total: 1 }],
+        devices: [{ key: 'd1', label: 'Laptop', by: { seven_day: { cost: 0.4, share: 0.4, planPct: 24.8 } } }],
+        you: { seven_day: { cost: 0.4, share: 0.4, planPct: 24.8 } }
+      },
+      { now, mine: true }
+    )
+    assert.ok(html.includes('You used <b>40%</b> of the 62% spent this week (about 25% of the plan).'), html)
+    assert.ok(html.includes('data-plan-share="d1"'))
     rmSync(udir, { recursive: true, force: true })
+  }
+
+  // a reply's own tokens and cost from Claude Code's running totals
+  {
+    const m = (i: number, o: number, cr: number, cw: number, cost: number) => ({ inputTokens: i, outputTokens: o, cacheReadInputTokens: cr, cacheCreationInputTokens: cw, costUSD: cost })
+    const first = turnUsage({ usage: { input_tokens: 10, output_tokens: 5 }, modelUsage: { opus: m(100, 50, 1000, 200, 1), haiku: m(10, 1, 0, 0, 0.01) } }, { models: {} })
+    assert.deepEqual(first.turn, { input: 110, output: 51, cacheRead: 1000, cacheWrite: 200, cost: 1.01, exact: true }, 'a new chat: everything so far is this reply, subagents included')
+    const second = turnUsage({ modelUsage: { opus: m(130, 60, 3000, 250, 1.5), haiku: m(10, 1, 0, 0, 0.01) } }, first.base)
+    assert.deepEqual(second.turn, { input: 30, output: 10, cacheRead: 2000, cacheWrite: 50, cost: 0.5, exact: true }, 'the change since the last reply')
+    // resumed without known totals, or totals that went back (/clear, a rewind): the main loop's own tokens, priced at the model's rate
+    const unknown = turnUsage({ usage: { input_tokens: 10, output_tokens: 2, cache_read_input_tokens: 100, cache_creation_input_tokens: 4 }, modelUsage: { opus: m(100, 0, 0, 0, 1) } }, undefined)
+    assert.equal(unknown.turn.exact, false)
+    assert.deepEqual([unknown.turn.input, unknown.turn.cacheRead, unknown.turn.cacheWrite], [10, 100, 4])
+    assert.ok(Math.abs(unknown.turn.cost - (10 + 10 + 5 + 10) / 100) < 1e-9, 'weighted tokens × $0.01 per input token')
+    assert.equal(turnUsage({ usage: { input_tokens: 1 }, modelUsage: { opus: m(5, 0, 0, 0, 0.05) } }, second.base).turn.exact, false, 'went back')
+    const crash = turnUsage({ usage: {}, modelUsage: {} }, second.base)
+    assert.deepEqual([crash.turn.cost, crash.base], [0, second.base], 'zeroed totals keep the old ones')
   }
 
   // what each role may call: every chat and project has an owner, and others only reach what's shared with them
@@ -2955,8 +3098,11 @@ async function webPush(): Promise<void> {
     return { status }
   }
   assert.throws(() => store.subscribe('u1', { endpoint: 'http://insecure', keys: { p256dh, auth } }, 'x'), /valid push/)
-  store.subscribe('u1', { endpoint: 'https://push.example.com/a', keys: { p256dh, auth } }, deviceName('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1'))
-  store.subscribe('u2', { endpoint: 'https://push.example.com/b', keys: { p256dh, auth } }, 'Android · Chrome')
+  assert.throws(() => store.subscribe('u1', { endpoint: 'https://10.0.0.5:8443/admin', keys: { p256dh, auth } }, 'x'), /push service/, 'only browsers’ push services')
+  for (const e of ['https://fcm.googleapis.com/fcm/send/x', 'https://updates.push.services.mozilla.com/wpush/v2/x', 'https://web.push.apple.com/x', 'https://wns2-db5p.notify.windows.com/w/?token=x']) assert.ok(isPushService(e), e)
+  for (const e of ['https://localhost/x', 'https://127.0.0.1/x', 'https://evilfcm.googleapis.com.attacker.net/x', 'https://fcm.googleapis.com:8443/x', 'http://fcm.googleapis.com/x']) assert.ok(!isPushService(e), e)
+  store.subscribe('u1', { endpoint: 'https://fcm.googleapis.com/a', keys: { p256dh, auth } }, deviceName('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1'))
+  store.subscribe('u2', { endpoint: 'https://fcm.googleapis.com/b', keys: { p256dh, auth } }, 'Android · Chrome')
   assert.deepEqual(store.devices('u1').map((d) => d.device), ['iPhone · Safari'])
   assert.equal(await store.notify(['u1'], { title: 'Fix the bug', body: 'Claude finished.', url: '/?chat=c1', tag: 'chat-c1' }), 1)
   assert.equal(sent.length, 1, 'only that person’s devices')
@@ -2967,7 +3113,7 @@ async function webPush(): Promise<void> {
   assert.ok(m, sent[0].headers.Authorization)
   assert.equal(m[4], store.publicKey)
   const claims = JSON.parse(Buffer.from(m[2], 'base64url').toString())
-  assert.equal(claims.aud, 'https://push.example.com')
+  assert.equal(claims.aud, 'https://fcm.googleapis.com')
   assert.equal(claims.sub, 'https://claude.example.com')
   const pub = Buffer.from(store.publicKey, 'base64url')
   const key = createPublicKey({ key: { kty: 'EC', crv: 'P-256', x: pub.subarray(1, 33).toString('base64url'), y: pub.subarray(33).toString('base64url') }, format: 'jwk' })
@@ -2977,11 +3123,11 @@ async function webPush(): Promise<void> {
   status = 410
   assert.equal(await store.notify(['u1', 'u2'], { title: 't', body: 'b', url: '/', tag: 't' }), 0)
   assert.equal(store.devices('u1').length + store.devices('u2').length, 0)
-  store.subscribe('u1', { endpoint: 'https://push.example.com/a', keys: { p256dh, auth } }, 'x')
-  store.unsubscribe('u2', 'https://push.example.com/a')
-  assert.ok(store.isOn('u1', 'https://push.example.com/a'), 'someone else can’t turn your device off')
+  store.subscribe('u1', { endpoint: 'https://fcm.googleapis.com/a', keys: { p256dh, auth } }, 'x')
+  store.unsubscribe('u2', 'https://fcm.googleapis.com/a')
+  assert.ok(store.isOn('u1', 'https://fcm.googleapis.com/a'), 'someone else can’t turn your device off')
   store.forgetUser('u1')
-  assert.ok(!store.isOn('u1', 'https://push.example.com/a'))
+  assert.ok(!store.isOn('u1', 'https://fcm.googleapis.com/a'))
   // the service worker names its version (so a new release clears the old files) and shows notifications
   const sw = serviceWorker('1.18.0')
   assert.ok(sw.includes("'lc-1.18.0'") && sw.includes('showNotification') && sw.includes('/offline.html'))
@@ -3334,6 +3480,7 @@ await extensionsAndConnectors()
 designMode()
 streamingJson()
 featureAccess()
+separateLinuxUsers()
 await chatExtras()
 await schedulesAndResearch()
 await voiceTyping()
@@ -3342,6 +3489,7 @@ await remoteControl()
 await integratedTerminal()
 await photonClient()
 await photonCli()
+await liveSyncAndBrowserSignIn()
 await serverMode()
 await chatSync()
 await webPush()
@@ -4016,14 +4164,33 @@ async function chatSync(): Promise<void> {
   r = await pass()
   assert.ok(!desk.metas.has(copy!.id))
   assert.ok(srv.metas.has('d1'), 'changed after the delete: nothing is lost')
-  // a chat Claude is replying in waits for the next sync
+  // a chat Claude is replying in here: what's there so far goes up as it streams in
   desk.say('d1', 'one more')
   desk.busy.add('d1')
   r = await pass()
-  assert.equal(r.waiting, 1)
+  assert.deepEqual([r.live, r.waiting, r.pushed], [1, 0, 0])
+  assert.match(JSON.stringify(srv.hist.get('d1')), /one more/)
+  r = await pass()
+  assert.deepEqual([r.live ?? 0, r.waiting], [0, 1], 'nothing new since: nothing sent')
+  // changed on the server meanwhile: it waits for the reply to finish, then both versions are compared
+  desk.say('d1', 'still streaming')
+  srv.say('d1', 'typed in the browser')
+  r = await pass()
+  assert.deepEqual([r.live ?? 0, r.waiting], [0, 1])
+  assert.doesNotMatch(JSON.stringify(srv.hist.get('d1')), /still streaming/)
   desk.busy.delete('d1')
   r = await pass()
-  assert.equal(r.pushed, 1)
+  assert.equal(r.conflicts, 1)
+  r = await pass()
+  r = await pass()
+  assert.deepEqual([r.pushed, r.pulled, r.conflicts], [0, 0, 0], 'settled')
+  // a new chat started here while Claude replies reaches the server at once
+  desk.add('d9', 'Started on the desk', ['quick question'])
+  desk.busy.add('d9')
+  r = await pass()
+  assert.equal(r.live, 1)
+  assert.ok(srv.metas.has('d9'))
+  desk.busy.delete('d9')
   // a pushed change that names an old version waits (someone changed it meanwhile)
   assert.ok('conflict' in (await remote.put('d1', desk.s.read('d1')!, 'old')))
   assert.ok(sameContent(desk.s.read('d1')!, srv.s.read('d1')!))
@@ -4250,7 +4417,9 @@ async function photonClient(): Promise<void> {
   assert.ok(html.includes('<b>bold</b>') && html.includes('<code>&lt;i&gt;</code>'))
   assert.ok(!html.includes('javascript:alert(1)"') && !/href="javascript/.test(html), 'no script links')
   assert.ok(html.includes('<a href="https://e.com">y</a>'))
-  assert.ok(html.includes('if (a &lt; b) {}') && html.includes('<ul><li>one</li><li>two</li></ul>'))
+  // code blocks are highlighted (in spans) and still escaped
+  assert.ok(html.replace(/<\/?span[^>]*>/g, '').includes('if (a &lt; b) {}') && html.includes('<span class="tok-k">if</span>') && !html.includes('a < b'))
+  assert.ok(html.includes('<ul><li>one</li><li>two</li></ul>'))
   console.log('✓ Photon client (VS Code, command line): addresses and keys checked, bearer calls with undefined kept, events streamed, app keys separate from sync keys; tool lines and safe Markdown')
 }
 
@@ -4437,4 +4606,209 @@ async function photonCli(): Promise<void> {
   server.closeAllConnections?.()
   await new Promise<void>((ok) => server.close(() => ok()))
   console.log('✓ photon command line: words and flags, chats by number, id or title; key kept private and checked first; replies streamed with tool lines; permission asked at a terminal and refused with nobody there; delete asks first')
+}
+
+/** Browser sign-in for apps (/connect), the server's stream of changed chats, and the desktop's sign-in. */
+async function liveSyncAndBrowserSignIn(): Promise<void> {
+  // ---- where a sign-in may go back to
+  assert.ok(allowedRedirect('http://127.0.0.1:53111/callback'))
+  assert.ok(allowedRedirect('http://localhost:9/cb'))
+  assert.ok(!allowedRedirect('http://127.0.0.1/callback'), 'a port is needed')
+  assert.ok(!allowedRedirect('http://evil.example:80/cb'))
+  assert.ok(allowedRedirect('vscode://partham20.photon/auth') && allowedRedirect('vscode-insiders://x/y') && allowedRedirect('cursor://x/y'))
+  assert.ok(allowedRedirect('https://vscode.dev/callback') && allowedRedirect('https://abc-123.github.dev/cb'))
+  assert.ok(!allowedRedirect('https://evil.example/cb') && !allowedRedirect('https://vscode.dev.evil.example/cb'))
+  assert.ok(allowedRedirect('https://chat.example.com/x', 'https://chat.example.com') && !allowedRedirect('https://chat.example.com/x'))
+  assert.ok(!allowedRedirect('javascript:alert(1)') && !allowedRedirect('file:///etc/passwd') && !allowedRedirect('http://user:pw@127.0.0.1:9/'))
+
+  const verifier = randomBytes(40).toString('base64url')
+  const q = (o: Record<string, string>) => new URLSearchParams({ client: 'desktop', redirect_uri: 'http://127.0.0.1:5000/callback', state: 'abcdefgh12', code_challenge: s256(verifier), code_challenge_method: 'S256', name: 'Work\u0007 laptop', ...o })
+  const ask = parseAsk(q({}))
+  assert.ok(typeof ask !== 'string')
+  assert.equal(ask.name, 'Work laptop', 'control characters are dropped')
+  assert.equal(keyName(ask), 'Work laptop (Desktop app)')
+  assert.match(parseAsk(q({ client: 'other' })) as string, /which Photon app/)
+  assert.match(parseAsk(q({ redirect_uri: 'https://evil.example/' })) as string, /doesn’t trust/)
+  assert.match(parseAsk(q({ state: 'x' })) as string, /state/)
+  assert.match(parseAsk(q({ code_challenge_method: 'plain' })) as string, /PKCE/)
+  assert.equal(handBack(ask, { code: 'c 1' }), 'http://127.0.0.1:5000/callback?code=c+1&state=abcdefgh12')
+
+  // ---- one-time codes: once, with the right verifier, before they expire
+  let now = 1_000
+  const codes = new ConnectCodes(() => now)
+  const c1 = codes.issue(ask, 'u1')
+  assert.equal(codes.redeem(c1, 'w'.repeat(43)), null, 'a wrong verifier')
+  assert.equal(codes.redeem(c1, verifier), null, 'and the code is used up by it')
+  const c2 = codes.issue(ask, 'u1')
+  assert.equal(codes.redeem(c2, verifier)?.userId, 'u1')
+  assert.equal(codes.redeem(c2, verifier), null, 'only once')
+  const c3 = codes.issue(ask, 'u1')
+  now += CONNECT_CODE_MS + 1
+  assert.equal(codes.redeem(c3, verifier), null, 'expired')
+
+  // ---- the server's stream of changed chats, as the desktop reads it
+  const enc = new TextEncoder()
+  let pushChunk: (s: string) => void = () => {}
+  let endStream: () => void = () => {}
+  let opened = 0
+  const streamFetch = (async (url: string, init: any) => {
+    assert.equal(url, 'https://chat.example.com/sync/v1/events')
+    assert.equal(init.headers.authorization, 'Bearer lcs_k')
+    opened++
+    const body = new ReadableStream<Uint8Array>({
+      start(ctl) {
+        pushChunk = (t) => ctl.enqueue(enc.encode(t))
+        endStream = () => ctl.close()
+      }
+    })
+    return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  }) as unknown as typeof fetch
+  const heard: string[][] = []
+  const states: boolean[] = []
+  const stop = listenForChanges('https://chat.example.com', 'lcs_k', (ids) => heard.push(ids), streamFetch, (l) => states.push(l))
+  const tick = (ms = 20) => new Promise((ok) => setTimeout(ok, ms))
+  await tick()
+  pushChunk('retry: 5000\nevent: hello\ndata: {"user":"sam"}\n\n: ping\n\nevent: chan')
+  pushChunk('ged\ndata: {"ids":["a","b"]}\n\n')
+  await tick()
+  assert.deepEqual(heard, [[], ['a', 'b']], 'once on connecting (to catch up), then each change; split chunks are put together')
+  assert.deepEqual(states, [true])
+  endStream()
+  await tick()
+  assert.deepEqual(states, [true, false])
+  stop()
+  await tick()
+  assert.equal(opened, 1, 'stopped: no reconnect')
+  // an older server has no stream: nothing breaks
+  const old = listenForChanges('https://chat.example.com', 'lcs_k', () => assert.fail('no events'), (async () => new Response('', { status: 404 })) as unknown as typeof fetch)
+  await tick()
+  old()
+
+  // ---- the controller: live while the stream is open, a pass soon after a change there
+  let syncState: any = { url: 'https://chat.example.com', key: 'lcs_k', pairs: {}, deleted: {} }
+  const ctlFetch = (async (url: string, init: any) => (url.endsWith('/events') ? streamFetch(url, init) : new Response(encodeWire({ heads: [], deleted: [] }), { status: 200 }))) as unknown as typeof fetch
+  const statuses: any[] = []
+  const fakeSide = { heads: () => [], isBusy: () => false } as unknown as ChatSyncSide
+  const ctl = new SyncController({ side: fakeSide, get: () => syncState, set: (p) => (syncState = { ...syncState, ...p }), clear: () => (syncState = {}), status: (st) => statuses.push(st), fetchFn: ctlFetch })
+  ctl.start()
+  await tick(50)
+  assert.equal(ctl.status().live, true)
+  await tick(400)
+  assert.ok(syncState.lastAt, 'a pass ran right after the stream opened')
+  ctl.stop()
+  assert.equal(ctl.status().live, false)
+
+  // ---- "Sign in with your browser": the app waits on this computer for the code, then trades it
+  const tokenCalls: any[] = []
+  const tokenFetch = (async (url: string, init: any) => {
+    tokenCalls.push({ url, body: JSON.parse(init.body) })
+    return new Response(JSON.stringify({ key: 'lcs_' + 'k'.repeat(43), kind: 'sync', user: 'sam' }), { status: 200 })
+  }) as unknown as typeof fetch
+  let opened2 = ''
+  const got = await signInWithBrowser('https://chat.example.com', {
+    deviceName: 'Desk',
+    fetchFn: tokenFetch,
+    open: async (href) => {
+      opened2 = href
+      const u = new URL(href)
+      assert.equal(u.pathname, '/connect')
+      assert.equal(u.searchParams.get('client'), 'desktop')
+      assert.equal(u.searchParams.get('name'), 'Desk')
+      const back = new URL(u.searchParams.get('redirect_uri')!)
+      // a stranger's state is refused; the server's answer goes through
+      assert.equal((await fetch(back.href + '?code=x&state=wrong')).status, 400)
+      const ok = await fetch(back.href + '?code=lcc_abc&state=' + u.searchParams.get('state'))
+      assert.match(await ok.text(), /Signed in/)
+    }
+  })
+  assert.deepEqual(got, { key: 'lcs_' + 'k'.repeat(43), user: 'sam' })
+  assert.equal(tokenCalls[0].url, 'https://chat.example.com/connect/token')
+  assert.equal(tokenCalls[0].body.code, 'lcc_abc')
+  assert.equal(s256(tokenCalls[0].body.code_verifier), new URL(opened2).searchParams.get('code_challenge'), 'the verifier matches the challenge sent')
+  // Deny on the server
+  await assert.rejects(
+    signInWithBrowser('https://chat.example.com', {
+      fetchFn: tokenFetch,
+      open: async (href) => {
+        const u = new URL(href)
+        await fetch(u.searchParams.get('redirect_uri') + '?error=access_denied&state=' + u.searchParams.get('state'))
+      }
+    }),
+    /Deny/
+  )
+  // nobody answers
+  await assert.rejects(signInWithBrowser('https://chat.example.com', { fetchFn: tokenFetch, open: () => {}, waitMs: 50 }), /timed out/)
+  console.log('✓ live sync and browser sign-in: only trusted hand-back addresses, codes once with PKCE, the change stream read in pieces, the desktop waits on 127.0.0.1 and checks state')
+}
+
+/** Separate Linux users: who runs as whom, where their files are, and what a call may reach. */
+function separateLinuxUsers(): void {
+  // Linux paths throughout (it's only on Linux)
+  if (process.platform === 'win32') return
+  const r: RunAs = { uid: 50001, home: '/workspace/users/alice', login: 'photon-alice', helper: '/usr/local/lib/photon/photon-runas', moved: { '/workspace/app': '/workspace/users/alice/app' } }
+  assert.ok(insideDir('/workspace/users/alice/x', r.home))
+  assert.ok(insideDir(r.home, r.home))
+  assert.ok(!insideDir('/workspace/users/alice2', r.home), 'a name that only starts the same is outside')
+  assert.ok(!insideDir('/workspace/users/alice/../bob', r.home))
+  assert.ok(!insideDir('', r.home))
+  // folders that were copied in follow; anything else becomes their home
+  assert.equal(homePathFor(r, '/workspace/app/src'), '/workspace/users/alice/app/src')
+  assert.equal(homePathFor(r, '/workspace/app'), '/workspace/users/alice/app')
+  assert.equal(homePathFor(r, '/workspace/other'), r.home)
+  assert.equal(homePathFor(r, '/workspace/users/alice/a'), '/workspace/users/alice/a')
+  // their programs get their own home and Claude folder, and none of the server's own secrets
+  const env = personEnv(r, { PATH: '/bin', LOCALCLAUDE_SECRET: 's', LOCALCLAUDE_SECRET_FILE: '/f', HOME: '/data/home', CLAUDE_CONFIG_DIR: '/data/home/.claude', CLAUDE_CODE_OAUTH_TOKEN: 't', XDG_CONFIG_HOME: '/x', TMPDIR: '/data/tmp', GONE: undefined })
+  assert.deepEqual(env, { PATH: '/bin', HOME: r.home, CLAUDE_CONFIG_DIR: '/workspace/users/alice/.claude', CLAUDE_CODE_OAUTH_TOKEN: 't', USER: 'photon-alice', LOGNAME: 'photon-alice' })
+  assert.deepEqual(wrapCommand(r, 'git', ['status'], '/workspace/users/alice/p/'), { bin: r.helper, args: ['exec', '50001', '/workspace/users/alice/p', 'git', 'status'] })
+  assert.deepEqual(wrapCommand(r, 'claude', [], ''), { bin: r.helper, args: ['exec', '50001', r.home, 'claude'] })
+  // the helper's settings, as the entrypoint writes them
+  assert.deepEqual(readHelperConf('caller_uid=1000\ncaller_gid=1000\nuid_min=50000\nuid_max=59999\nusers_dir=/workspace/users\n'), { callerUid: 1000, callerGid: 1000, uidMin: 50000, uidMax: 59999, usersDir: '/workspace/users' })
+  assert.equal(readHelperConf('caller_uid=1000\nuid_min=50000\nuid_max=59999\nusers_dir=/w'), null, 'incomplete')
+  assert.equal(readHelperConf('caller_uid=1000\ncaller_gid=1000\nuid_min=50000\nuid_max=59999\nusers_dir=relative'), null)
+  // folder names the helper accepts, never taken twice
+  assert.equal(folderName('Alice', new Set()), 'alice')
+  assert.equal(folderName('Alice', new Set(['alice'])), 'alice-2')
+  assert.equal(folderName('Jo Ann!', new Set()), 'jo-ann-')
+  assert.equal(folderName('...', new Set()), 'user')
+  assert.equal(folderName('தமிழ்', new Set()), 'user')
+  assert.match(folderName('x'.repeat(60), new Set()), /^x{28}$/)
+  for (const n of ['Alice', '-x', '_y', 'A.B', 'lost+found']) assert.match(folderName(n, new Set()), /^[a-z0-9][a-z0-9._-]{0,31}$/)
+  assert.equal(nextUid([], 50000, 50002), 50000)
+  assert.equal(nextUid([50000, 50002], 50000, 50002), 50001)
+  assert.equal(nextUid([50000, 50001, 50002], 50000, 50002), null)
+  // the paths a call names
+  assert.deepEqual(pathsIn('sessions:create', ['/a', 'p1']), ['/a'])
+  assert.deepEqual(pathsIn('projects:create', [{ name: '/not', cwd: '/b' }]), ['/b'])
+  assert.deepEqual(pathsIn('files:readImages', [['/c', '/d']]), ['/c', '/d'])
+  assert.deepEqual(pathsIn('schedules:save', [{ cwd: '~/x', dirs: ['/e'] }]), ['~/x', '/e'])
+  assert.deepEqual(pathsIn('search:chats', ['/etc']), [], 'a search is words, not a path')
+  assert.deepEqual(pathsIn('chat:send', ['id', { text: '/compact' }]), [])
+  assert.deepEqual(pathsIn('projects:addFiles', ['p1', ['../../root/.claude/.credentials.json', 'notes/a.md']]), ['../../root/.claude/.credentials.json', 'notes/a.md'], 'relative paths are resolved on the server, so they count')
+  assert.deepEqual(pathsIn('web:listDir', ['../..']), ['../..'])
+  assert.deepEqual(pathsIn('projects:create', [{ cwd: 'here' }]), [])
+  assert.deepEqual(pathsIn('projects:create', [{ cwd: './here' }]), ['./here'])
+  assert.deepEqual(pathsIn('shell:openExternal', ['https://example.com/a/../b']), [], 'a web address is not a path')
+  // only their own folder (and uploads); a link in their folder that leads out is outside
+  const allowed = [r.home, '/data/web/uploads']
+  const real = (p: string): string => {
+    if (p === '/workspace/users/alice/link' || p.startsWith('/workspace/users/alice/link/')) return '/data' + p.slice('/workspace/users/alice/link'.length)
+    if (p.startsWith('/workspace/users/alice/new')) throw new Error('ENOENT')
+    return p
+  }
+  assert.equal(realPath('/workspace/users/alice/new/deeper', real), '/workspace/users/alice/new/deeper')
+  assert.equal(realPath('/workspace/users/alice/link/web', real), '/data/web')
+  assert.equal(outsideProblem('sessions:create', [r.home + '/p'], allowed, real), null)
+  assert.equal(outsideProblem('files:readImages', [['/data/web/uploads/2026-12-09/ab/x.png']], allowed, real), null)
+  assert.equal(outsideProblem('sessions:create', [r.home + '/new/thing'], allowed, real), null, 'a folder that doesn’t exist yet')
+  assert.match(outsideProblem('sessions:create', ['/workspace/users/bob'], allowed, real) ?? '', /outside/)
+  assert.match(outsideProblem('projects:create', [{ name: 'x', cwd: '/data' }], allowed, real) ?? '', /outside/)
+  assert.match(outsideProblem('web:listDir', ['/workspace/users/alice/link/web'], allowed, real) ?? '', /outside/, 'a link that leads out')
+  assert.match(outsideProblem('web:listDir', ['~'], allowed, real) ?? '', /outside/)
+  assert.match(outsideProblem('sessions:create', [r.home + '/../bob'], allowed, real) ?? '', /outside/)
+  // a new chat starts in their folder
+  assert.deepEqual(ownFolderArgs('sessions:create', [], r.home), [r.home])
+  assert.deepEqual(ownFolderArgs('sessions:create', [undefined, undefined, undefined, { temporary: true }], r.home), [r.home, undefined, undefined, { temporary: true }])
+  assert.deepEqual(ownFolderArgs('sessions:create', [r.home + '/p', 'proj'], r.home), [r.home + '/p', 'proj'])
+  assert.deepEqual(ownFolderArgs('projects:list', [], r.home), [])
+  console.log('✓ separate Linux users: their own home and environment, folder names and uids, and calls kept inside their folder')
 }

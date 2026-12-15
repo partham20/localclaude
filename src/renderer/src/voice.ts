@@ -34,6 +34,9 @@ export function useVoiceTyping(onText: (text: string) => void, language?: string
   const [seconds, setSeconds] = useState(0)
   const rec = useRef<{ mr: MediaRecorder; stream: MediaStream; timer: number; started: number } | null>(null)
   const cancelled = useRef(false)
+  // a tap while the mic permission is still being asked, and leaving before it answers, must not leave the mic on
+  const starting = useRef(false)
+  const alive = useRef(true)
   const textRef = useRef(onText)
   textRef.current = onText
 
@@ -52,15 +55,19 @@ export function useVoiceTyping(onText: (text: string) => void, language?: string
   }, [])
 
   const start = useCallback(async (): Promise<void> => {
-    if (rec.current) return
+    if (rec.current || starting.current) return
     setError(null)
     if (!voiceSupported()) return setError(window.isSecureContext ? 'This browser can’t record audio.' : 'The microphone needs a secure (https) address.')
     let stream: MediaStream
+    starting.current = true
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } })
     } catch {
       return setError('Microphone access was blocked. Allow it for this site and try again.')
+    } finally {
+      starting.current = false
     }
+    if (!alive.current) return stream.getTracks().forEach((t) => t.stop())
     // start loading the model while you talk (the first time, it downloads); a cloud service needs none
     if (provider === 'local') void api.prepareVoice().catch(() => {})
     const chunks: Blob[] = []
@@ -95,11 +102,15 @@ export function useVoiceTyping(onText: (text: string) => void, language?: string
   }, [language, provider, stop])
 
   // leaving the chat stops the mic
-  useEffect(() => () => {
-    cancelled.current = true
-    const r = rec.current
-    if (r && r.mr.state !== 'inactive') r.mr.stop()
-    cleanup()
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+      cancelled.current = true
+      const r = rec.current
+      if (r && r.mr.state !== 'inactive') r.mr.stop()
+      cleanup()
+    }
   }, [])
 
   return { state, error, seconds, start, stop, clearError: () => setError(null) }

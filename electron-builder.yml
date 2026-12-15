@@ -57,4 +57,18 @@ nsis:
   perMachine: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
+mac:
+  files:
+    - '!node_modules/onnxruntime-node/bin/napi-v*/{linux,win32}/**'
+  target:
+    - dmg
+    # unzip and drag Photon.app to Applications
+    - zip
+  icon: build/icon.png
+  category: public.app-category.developer-tools
+  # not notarized: signed ad hoc so it runs on Apple silicon (first open: right-click → Open)
+  identity: '-'
+  artifactName: ${productName}-${version}-mac-${arch}.${ext}
+dmg:
+  artifactName: ${productName}-${version}-${arch}.${ext}
 publish: null

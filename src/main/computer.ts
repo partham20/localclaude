@@ -166,11 +166,24 @@ class WinHelper {
       }
     })
     this.ready = new Promise<void>((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error('The input helper took too long to start.')), 30000)
+      // a helper that didn't start is stopped and forgotten, so the next try starts a fresh one
+      const giveUp = (e: Error): void => {
+        if (this.proc === proc) {
+          this.proc = undefined
+          this.ready = undefined
+        }
+        try {
+          proc.kill()
+        } catch {
+          /* gone */
+        }
+        reject(e)
+      }
+      const t = setTimeout(() => giveUp(new Error('The input helper took too long to start.')), 30000)
       this.waiters.push((line) => {
         clearTimeout(t)
         if (line.trim() === 'ready') resolve()
-        else reject(new Error('Input helper failed to start: ' + line))
+        else giveUp(new Error('Input helper failed to start: ' + line))
       })
       proc.on('exit', (code) => {
         clearTimeout(t)

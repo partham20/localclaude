@@ -1,8 +1,8 @@
 {
   "name": "photon-vscode",
   "displayName": "Photon",
-  "description": "Your Photon's chats in VS Code: Claude Code, DeepSeek and OpenCode chats on your own Photon server, in a side panel.",
-  "version": "0.1.0",
+  "description": "Photon in VS Code: your Photon's Claude Code, DeepSeek and OpenCode chats in the side bar, beside your code, or full screen.",
+  "version": "0.2.0",
   "publisher": "photon-local",
   "private": true,
   "license": "UNLICENSED",
@@ -14,7 +14,11 @@
     "Chat"
   ],
   "main": "./dist/extension.js",
-  "activationEvents": [],
+  "activationEvents": [
+    "onWebviewPanel:photon.panel",
+    "onUri",
+    "onStartupFinished"
+  ],
   "contributes": {
     "viewsContainers": {
       "activitybar": [
@@ -30,29 +34,136 @@
         {
           "type": "webview",
           "id": "photon.chat",
-          "name": "Chat"
+          "name": "Chat",
+          "icon": "media/icon.svg"
         }
       ]
     },
     "commands": [
-      { "command": "photon.signIn", "title": "Sign in", "category": "Photon" },
-      { "command": "photon.signOut", "title": "Sign out", "category": "Photon" },
-      { "command": "photon.newChat", "title": "New chat", "category": "Photon", "icon": "$(add)" },
-      { "command": "photon.askAboutSelection", "title": "Ask about the selection", "category": "Photon" },
-      { "command": "photon.addFile", "title": "Add this file to the message", "category": "Photon" }
+      {
+        "command": "photon.open",
+        "title": "Open",
+        "category": "Photon",
+        "icon": "media/photon-tab.svg"
+      },
+      {
+        "command": "photon.openBeside",
+        "title": "Open beside the editor",
+        "category": "Photon",
+        "icon": "$(split-horizontal)"
+      },
+      {
+        "command": "photon.openInTab",
+        "title": "Open in an editor tab",
+        "category": "Photon",
+        "icon": "$(window)"
+      },
+      {
+        "command": "photon.openFullScreen",
+        "title": "Open full screen",
+        "category": "Photon",
+        "icon": "$(screen-full)"
+      },
+      {
+        "command": "photon.toggleMaximize",
+        "title": "Fill the window / restore",
+        "category": "Photon"
+      },
+      {
+        "command": "photon.newChat",
+        "title": "New chat",
+        "category": "Photon",
+        "icon": "$(add)"
+      },
+      {
+        "command": "photon.history",
+        "title": "Chat history",
+        "category": "Photon",
+        "icon": "$(history)"
+      },
+      {
+        "command": "photon.signIn",
+        "title": "Sign in",
+        "category": "Photon"
+      },
+      {
+        "command": "photon.signInWithKey",
+        "title": "Sign in with an app key",
+        "category": "Photon"
+      },
+      {
+        "command": "photon.signOut",
+        "title": "Sign out",
+        "category": "Photon"
+      },
+      {
+        "command": "photon.askAboutSelection",
+        "title": "Ask about the selection",
+        "category": "Photon"
+      },
+      {
+        "command": "photon.addFile",
+        "title": "Add this file to the message",
+        "category": "Photon"
+      }
     ],
     "keybindings": [
-      { "command": "photon.askAboutSelection", "key": "ctrl+alt+p", "mac": "cmd+alt+p", "when": "editorTextFocus" }
+      {
+        "command": "photon.open",
+        "key": "ctrl+alt+k",
+        "mac": "cmd+alt+k"
+      },
+      {
+        "command": "photon.askAboutSelection",
+        "key": "ctrl+alt+p",
+        "mac": "cmd+alt+p",
+        "when": "editorTextFocus"
+      },
+      {
+        "command": "photon.newChat",
+        "key": "ctrl+alt+n",
+        "mac": "cmd+alt+n",
+        "when": "activeWebviewPanelId == photon.panel || focusedView == photon.chat"
+      }
     ],
     "menus": {
       "view/title": [
-        { "command": "photon.newChat", "when": "view == photon.chat", "group": "navigation" }
+        {
+          "command": "photon.openBeside",
+          "when": "view == photon.chat",
+          "group": "navigation@1"
+        },
+        {
+          "command": "photon.openFullScreen",
+          "when": "view == photon.chat",
+          "group": "navigation@2"
+        },
+        {
+          "command": "photon.signOut",
+          "when": "view == photon.chat",
+          "group": "z"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "photon.open",
+          "when": "resourceScheme == file && config.photon.showEditorButton",
+          "group": "navigation@100"
+        }
       ],
       "editor/context": [
-        { "command": "photon.askAboutSelection", "when": "editorHasSelection", "group": "photon" }
+        {
+          "command": "photon.askAboutSelection",
+          "when": "editorHasSelection",
+          "group": "photon"
+        }
       ],
       "explorer/context": [
-        { "command": "photon.addFile", "when": "!explorerResourceIsFolder", "group": "photon" }
+        {
+          "command": "photon.addFile",
+          "when": "!explorerResourceIsFolder",
+          "group": "photon"
+        }
       ]
     },
     "configuration": {
@@ -67,6 +178,28 @@
           "type": "string",
           "default": "",
           "markdownDescription": "The folder on your Photon where new chats start. Empty: the folder open in VS Code (best when VS Code is connected to that machine, for example over Remote-SSH)."
+        },
+        "photon.openIn": {
+          "type": "string",
+          "enum": [
+            "sidebar",
+            "beside",
+            "tab",
+            "full"
+          ],
+          "enumDescriptions": [
+            "The Photon side bar",
+            "An editor tab beside your code",
+            "An editor tab in the current group",
+            "An editor tab that fills the window"
+          ],
+          "default": "beside",
+          "markdownDescription": "Where **Photon: Open** (Ctrl+Alt+K) and the status bar button open the chat."
+        },
+        "photon.showEditorButton": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Show the Photon button at the top right of the editor."
         }
       }
     }
@@ -82,5 +215,10 @@
     "@vscode/vsce": "^3.2.1",
     "esbuild": "^0.25.0",
     "typescript": "^5.6.0"
+  },
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#1a1410",
+    "theme": "dark"
   }
 }

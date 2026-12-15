@@ -4,10 +4,14 @@ import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import type { GitStatus } from '../shared/types'
+import { personEnv, runAsForPath, wrapCommand } from './runAs'
 
 function git(cwd: string, args: string[], timeout = 5000): Promise<string> {
+  // separate Linux users: git in a person's folder runs as them (their repository's settings and hooks are theirs)
+  const r = runAsForPath(cwd)
+  const cmd = r ? wrapCommand(r, 'git', args, cwd) : { bin: 'git', args }
   return new Promise((resolve, reject) =>
-    execFile('git', args, { cwd, timeout, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
+    execFile(cmd.bin, cmd.args, { cwd: r ? undefined : cwd, env: r ? personEnv(r, process.env) : undefined, timeout, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
       if (err) reject(new Error((stderr || err.message).trim().split('\n').pop() || 'git failed'))
       else resolve(stdout)
     })

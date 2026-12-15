@@ -25,6 +25,7 @@
 @import './styles/customize.css';
 @import './styles/setup.css';
 @import './styles/claude-look.css';
+@import './styles/app-look.css';
 @import './styles/voice-chat.css';
 @import './styles/responsive.css';
 

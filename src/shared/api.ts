@@ -194,11 +194,11 @@ export function makeApi(t: ApiTransport) {
     saveArtifact: (sessionId: string, artifactId: string, version: number) => inv<boolean>('artifacts:save', sessionId, artifactId, version),
 
     listProjects: () => inv<Project[]>('projects:list'),
-    createProject: (input: { name: string; description?: string; cwd?: string }) => inv<Project>('projects:create', input),
+    createProject: (input: { name: string; description?: string; cwd?: string; icon?: string; color?: string }) => inv<Project>('projects:create', input),
     addProjectDir: (id: string, folder?: string) => inv<Project | null>('projects:addDir', id, folder),
     removeProjectDir: (id: string, folder: string) => inv<Project>('projects:removeDir', id, folder),
     setProjectMainDir: (id: string) => inv<Project | null>('projects:setMainDir', id),
-    updateProject: (id: string, patch: Partial<Pick<Project, 'name' | 'description' | 'instructions' | 'cwd' | 'pinned'>>) =>
+    updateProject: (id: string, patch: Partial<Pick<Project, 'name' | 'description' | 'instructions' | 'cwd' | 'pinned' | 'icon' | 'color'>>) =>
       inv<Project>('projects:update', id, patch),
     deleteProject: (id: string) => inv<void>('projects:delete', id),
     addProjectFiles: (id: string, paths: string[]) => inv<{ project: Project; skipped: string[] }>('projects:addFiles', id, paths),
@@ -277,6 +277,9 @@ export function makeApi(t: ApiTransport) {
     /** desktop app: chat sync with your server (Settings → Sync) */
     syncStatus: () => inv<SyncStatus>('sync:status'),
     syncConnect: (url: string, key: string) => inv<SyncStatus>('sync:connect', url, key),
+    /** sign in on the server's page in your browser (no key to copy) */
+    syncSignIn: (url: string) => inv<SyncStatus>('sync:signIn', url),
+    syncCancelSignIn: () => inv<void>('sync:cancelSignIn'),
     syncDisconnect: () => inv<SyncStatus>('sync:disconnect'),
     syncNow: () => inv<SyncStatus>('sync:now'),
     onSyncStatus: (cb: (s: SyncStatus) => void) => on<SyncStatus>('sync:status', cb),

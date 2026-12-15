@@ -43,6 +43,8 @@ export function FindBar(props: { container: RefObject<HTMLElement | null>; initi
   const [ranges, setRanges] = useState<Range[]>([])
   const [index, setIndex] = useState(0)
   const input = useRef<HTMLInputElement>(null)
+  // scroll to a match only when you move to it or type, not each time a streaming reply finds it again
+  const scrolledTo = useRef<{ query: string; index: number } | null>(null)
 
   useEffect(() => {
     input.current?.focus()
@@ -66,9 +68,13 @@ export function FindBar(props: { container: RefObject<HTMLElement | null>; initi
     const cur = ranges[index]
     if (cur) {
       CSS.highlights.set('lc-find-current', new Highlight(cur))
-      cur.startContainer.parentElement?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      const last = scrolledTo.current
+      if (!last || last.query !== query || last.index !== index) {
+        cur.startContainer.parentElement?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+        scrolledTo.current = { query, index }
+      }
     } else CSS.highlights.delete('lc-find-current')
-  }, [ranges, index])
+  }, [ranges, index, query])
 
   useEffect(
     () => () => {

@@ -79,6 +79,19 @@ h3{font-size:14px;margin:18px 0 4px}
 .pills a{padding:5px 12px;border:1px solid var(--border);border-radius:999px;text-decoration:none;color:var(--muted);font-size:13px}
 .pills a[aria-current]{background:var(--accent);border-color:var(--accent);color:#fff}
 .bars{margin:8px 0}
+.dlist{list-style:none;padding:0;margin:8px 0}
+.dlist>li{border-top:1px solid var(--border);padding:12px 0}
+.dlist>li:last-child{border-bottom:1px solid var(--border)}
+.dhead{display:flex;gap:12px;justify-content:space-between;align-items:flex-start}
+.dname{font-weight:600}
+.dnums{text-align:right;white-space:nowrap;font-size:14px}
+.dnums b{font-size:16px}
+.share{height:4px;border-radius:2px;background:rgba(128,128,128,.14);overflow:hidden;margin-top:8px}
+.share>span{display:block;height:100%;background:var(--accent);opacity:.55}
+.dlist details{margin-top:6px;font-size:14px}
+.dlist summary{cursor:pointer;color:var(--accent);font-size:13px}
+.dlist .quota{margin-top:6px}
+@media (max-width:520px){.dhead{flex-direction:column;gap:4px}.dnums{text-align:left}}
 .qbar{margin:6px 0;font-size:13px}
 .qrow{display:flex;justify-content:space-between;gap:8px}
 @media (hover:none) and (pointer:coarse){select,input.small-input{font-size:16px}}
@@ -255,10 +268,12 @@ export function linkGonePage(): string {
 export function accountPage(o: {
   user: { username: string; name: string; role: RoleName; expiresAt?: number }
   devices: DeviceRow[]
-  usage?: { today: UsageTotalsView; month: UsageTotalsView; bars: QuotaBar[] }
+  usage?: { today: UsageTotalsView; month: UsageTotalsView; bars: QuotaBar[]; devices: DeviceUsageRow[]; admin: boolean; plan?: PlanShareView }
   activity?: AuditRow[]
   passkeys?: PasskeyRow[]
   backup?: { left: number; madeAt?: number; fresh?: string[] }
+  /** "Set up your authenticator again": offered to everyone; with a passkey too when they have one */
+  authenticator?: { passkey: boolean }
   sync?: SyncSection
   apps?: SyncSection
   notice?: string
@@ -277,10 +292,11 @@ ${u.role === 'admin' ? '<p><a href="/admin">Accounts and invite links</a></p>' :
 <p>Browsers you've signed in from. Name them so you can tell them apart, and sign out any you don't use.</p>
 ${myDevices(o.devices, now)}
 ${o.passkeys ? myPasskeys(o.passkeys, now) : ''}
+${o.authenticator ? myAuthenticator(o.authenticator) : ''}
 ${o.backup ? myBackupCodes(o.backup, now) : ''}
 ${o.sync ? mySyncKeys(o.sync, now) : ''}
 ${o.apps ? myAppKeys(o.apps, now) : ''}
-${o.usage ? myUsage(o.usage) : ''}
+${o.usage ? myUsage(o.usage, now) : ''}
 ${
   o.activity
     ? `<h2>Recent activity</h2>
@@ -310,6 +326,37 @@ ${err(o.error)}
 </div>
 <p style="margin-top:20px"><a href="/">Back to Photon</a></p>`,
     true
+  )
+}
+
+// ---------------------------------------------------------------- the authenticator app
+function myAuthenticator(a: { passkey: boolean }): string {
+  return `<h2>Authenticator app</h2>
+<p>Lost your phone, or moved to a new one? Set up your authenticator again here without a code from the old one. Confirm it's you with your password${a.passkey ? ' or a passkey' : ''}, then scan a new QR code. The old app stops working, you get new backup codes, and your other browsers are told.</p>
+<form method="post" action="/account/totp/start" class="narrow" id="totp-reset" autocomplete="off">
+<label for="ta-pw">Password</label>
+<input id="ta-pw" name="password" type="password" autocomplete="current-password" required>
+<button type="submit" class="secondary">Set up authenticator again</button>
+</form>
+${a.passkey ? '<div id="totp-pk-box" class="narrow" hidden><div class="or">or</div><button type="button" class="secondary" id="totp-pk">Confirm with a passkey</button><div class="err" id="totp-pk-err" role="alert"></div></div>' : ''}`
+}
+
+/** The new authenticator's QR code, while signed in (the old one is lost or replaced). */
+export function newTotpPage(qrSvg: string, secret: string, minutesLeft: number, error?: string): string {
+  return page(
+    'New authenticator',
+    `<h1>Add your new authenticator</h1>
+<p>Scan this with the authenticator app on your new phone, then type the code it shows. Until you do, your old authenticator keeps working.</p>
+<div class="qr">${qrSvg}</div>
+<p>Can't scan? Enter this key:</p>
+<div class="secret">${esc(secret.replace(/(.{4})/g, '$1 ').trim())}</div>
+<form method="post" action="/account/totp" autocomplete="off">
+<label for="code">Code from the new app</label>
+<input id="code" class="code" name="code" type="text" inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7" autocomplete="one-time-code" required autofocus>
+${err(error)}
+<button type="submit">Use this authenticator</button>
+</form>
+<p class="muted small" style="margin-top:14px">This page works for ${minutesLeft} more minute${minutesLeft === 1 ? '' : 's'}. <a href="/account">Cancel</a></p>`
   )
 }
 
@@ -359,7 +406,7 @@ function mySyncKeys(o: SyncSection, now: number): string {
         .join('')}</table>`
     : ''
   return `<h2 id="sync">Desktop app sync</h2>
-<p>Keep your chats the same in the desktop app and here. Make a key, then paste it in the desktop app's Settings → Sync. It can only reach your own chats, and only for syncing them.</p>
+<p>Keep your chats the same in the desktop app and here. Easiest: in the desktop app, open Settings → Sync and choose <b>Sign in with your browser</b>. Or make a key here and paste it there. A key can only reach your own chats, and only for syncing them.</p>
 ${fresh}${list}
 <form method="post" action="/account/sync-key" class="narrow" autocomplete="off">
 ${hidden('action', 'create')}
@@ -574,6 +621,8 @@ export interface DeviceRow {
   /** "Chrome on Windows" when the owner renamed it */
   detail: string
   ip: string
+  /** "Chennai, India", "Tailscale", "Local network", or empty */
+  place?: string
   firstSeen: number
   lastSeen: number
   status: 'approved' | 'pending' | 'blocked'
@@ -598,7 +647,7 @@ function myDevices(devices: DeviceRow[], now: number): string {
   if (!devices.length) return '<p class="muted">No devices yet.</p>'
   return `<table class="devices">${devices
     .map(
-      (d) => `<tr data-device="${esc(d.id)}"><td><b>${esc(d.name)}</b>${d.current ? ' <span class="muted">(this one)</span>' : ''}<br><small class="muted">${d.name === d.detail ? '' : esc(d.detail) + ' · '}${esc(d.ip)}</small><br><small>${deviceStatus(d, now)}</small></td>
+      (d) => `<tr data-device="${esc(d.id)}"><td><b>${esc(d.name)}</b>${d.current ? ' <span class="muted">(this one)</span>' : ''}<br><small class="muted">${d.name === d.detail ? '' : esc(d.detail) + ' · '}${d.place ? esc(d.place) + ' · ' : ''}${esc(d.ip)}</small><br><small>${deviceStatus(d, now)}</small></td>
 <td><div class="row">
 <form method="post" action="/account/device" class="row">${hidden('id', d.id)}${hidden('action', 'rename')}<input type="text" name="name" class="plain small-input" maxlength="60" placeholder="Name it" aria-label="Name for ${esc(d.name)}" value="${esc(d.name === d.detail ? '' : d.name)}"><button type="submit" class="secondary btn-sm">Rename</button></form>
 ${d.sessions && !d.current ? `<form method="post" action="/account/device">${hidden('id', d.id)}${hidden('action', 'signout')}<button type="submit" class="secondary btn-sm">Sign out</button></form>` : ''}
@@ -641,7 +690,7 @@ export function adminDevicesPage(o: { devices: DeviceRow[]; rules: RulesView; no
   const row = (d: DeviceRow): string => `<tr data-device="${esc(d.id)}" data-owner="${esc(d.owner ?? '')}">
 <td><b>${esc(d.name)}</b>${d.current ? ' <span class="muted">(this one)</span>' : ''}${d.name === d.detail ? '' : `<br><small class="muted">${esc(d.detail)}</small>`}</td>
 <td>${esc(d.owner ?? '')}</td>
-<td><small>${esc(d.ip)}<br><span class="muted">first seen ${relative(d.firstSeen, now)}</span></small></td>
+<td><small>${d.place ? `${esc(d.place)}<br>` : ''}${esc(d.ip)}<br><span class="muted">first seen ${relative(d.firstSeen, now)}</span></small></td>
 <td><small>${deviceStatus(d, now)}</small></td>
 <td><div class="row">
 ${d.status === 'pending' ? btn(d, 'approve', 'Approve', 'primary') : ''}
@@ -695,18 +744,20 @@ export interface QuotaBar {
   label: string
   used: number
   limit: number
-  unit: 'tokens' | 'usd'
+  unit: 'tokens' | 'usd' | 'pct'
 }
 
+const fmtPct = (n: number): string => (n > 0 && n < 1 ? n.toFixed(1) : String(Math.round(n))) + '%'
+
 export const fmtTokens = (n: number): string => (n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(n >= 1e4 ? 0 : 1) + 'k' : String(Math.round(n)))
-export const fmtUsd = (n: number): string => (n === 0 ? '$0' : n < 0.01 ? '<$0.01' : '$' + n.toFixed(n < 10 ? 2 : n < 1000 ? 1 : 0))
+export const fmtUsd = (n: number): string => (n === 0 ? '$0' : n < 0.01 ? '<$0.01' : Number.isInteger(n) ? '$' + n : '$' + n.toFixed(n < 10 ? 2 : n < 1000 ? 1 : 0))
 
 function bars(list: QuotaBar[]): string {
   if (!list.length) return ''
   return `<div class="bars">${list
     .map((b) => {
       const pct = Math.min(100, Math.round((b.used / b.limit) * 100))
-      const f = b.unit === 'usd' ? fmtUsd : fmtTokens
+      const f = b.unit === 'usd' ? fmtUsd : b.unit === 'pct' ? fmtPct : fmtTokens
       return `<div class="qbar"><div class="qrow"><span>${esc(b.label)}</span><span class="${pct >= 100 ? 'over' : pct >= 80 ? 'near' : 'muted'}">${f(b.used)} of ${f(b.limit)} · ${pct}%</span></div><div class="track"><div class="fill${pct >= 100 ? ' over' : pct >= 80 ? ' near' : ''}" style="width:${pct}%"></div></div></div>`
     })
     .join('')}</div>`
@@ -716,11 +767,97 @@ function cards(t: UsageTotalsView, label: string): string {
   return `<div class="card"><div class="card-label">${esc(label)}</div><div class="card-num">${t.messages}</div><div class="muted small">messages · ${fmtTokens(t.in + t.out)} tokens · ${fmtUsd(t.cost)}</div></div>`
 }
 
+// ---------------------------------------------------------------- share of the Claude plan
+export interface PlanShareCell {
+  cost: number
+  share: number
+  planPct: number | null
+}
+
+export interface PlanShareRow {
+  key: string
+  label: string
+  detail?: string
+  current?: boolean
+  by: { five_hour?: PlanShareCell; seven_day?: PlanShareCell }
+}
+
+export interface PlanShareView {
+  /** false: the account's % used couldn't be read */
+  available: boolean
+  error?: string
+  fetchedAt?: number
+  subscription?: string | null
+  windows: { key: 'five_hour' | 'seven_day'; label: string; utilization: number | null; resetsAt: number | null; total: number }[]
+  /** admins: everyone who used the plan in either window */
+  people?: PlanShareRow[]
+  devices: PlanShareRow[]
+  /** the account page: your own share */
+  you?: PlanShareRow['by']
+}
+
+function untilText(t: number, now: number): string {
+  const m = Math.max(0, Math.round((t - now) / 60_000))
+  if (m < 60) return `${m} min`
+  const h = Math.round(m / 60)
+  return h < 48 ? `${h} hour${h === 1 ? '' : 's'}` : `${Math.round(h / 24)} days`
+}
+
+/** "40% of use · ≈25% of the plan" for one window. */
+function shareCell(c: PlanShareCell | undefined): string {
+  if (!c || !(c.share > 0)) return '<span class="muted">—</span>'
+  const s = Math.round(c.share * 100)
+  return `<b>${s}%</b> of use${c.planPct !== null ? `<br><small class="muted">≈${esc(fmtPct(c.planPct))} of the plan</small>` : ''}<div class="share" title="${s}% of what replies here cost in this window"><span style="width:${Math.min(100, s)}%"></span></div>`
+}
+
+/** One sentence: "This device used 40% of the 62% spent this week." */
+function shareSentence(who: string, c: PlanShareCell | undefined, w: PlanShareView['windows'][number]): string {
+  const when = w.key === 'five_hour' ? 'in the current 5 hours' : 'this week'
+  if (!c || !(c.share > 0)) return `${who} haven’t used the plan ${when}.`
+  return w.utilization !== null
+    ? `${who} used <b>${Math.round(c.share * 100)}%</b> of the ${esc(fmtPct(w.utilization))} spent ${when} (about ${esc(fmtPct(c.planPct ?? 0))} of the plan).`
+    : `${who} used <b>${Math.round(c.share * 100)}%</b> of what was spent here ${when}.`
+}
+
+/** "Share of the Claude plan": the account's 5-hour and weekly % used, and each person's and device's part of it. */
+export function planShare(v: PlanShareView, o: { now: number; heading?: string; mine?: boolean }): string {
+  const now = o.now
+  const card = (w: PlanShareView['windows'][number]): string =>
+    `<div class="card"><div class="card-label">${esc(w.label)}</div><div class="card-num">${w.utilization === null ? '—' : esc(fmtPct(w.utilization))}</div><div class="muted small">${w.utilization === null ? 'of the plan used: unknown' : 'of the plan used'}${w.resetsAt ? ` · resets in ${esc(untilText(w.resetsAt, now))}` : ''}<br>${fmtUsd(w.total)} here at API prices</div></div>`
+  const table = (rows: PlanShareRow[], first: string): string =>
+    rows.length
+      ? `<table class="plan-share"><tr><th>${first}</th>${v.windows.map((w) => `<th>${esc(w.label)}</th>`).join('')}</tr>${rows
+          .map(
+            (r) =>
+              `<tr data-plan-share="${esc(r.key || 'none')}"><td><b>${esc(r.label)}</b>${r.current ? ' <span class="muted small">(this one)</span>' : ''}${r.detail ? `<br><small class="muted">${esc(r.detail)}</small>` : ''}</td>${v.windows.map((w) => `<td>${shareCell(r.by[w.key])}</td>`).join('')}</tr>`
+          )
+          .join('')}</table>`
+      : '<p class="muted">Nothing used the plan in these windows.</p>'
+  const why = v.available
+    ? ''
+    : `<p class="warn small" role="status">Couldn’t read how much of the plan is used${v.error ? ` (${esc(v.error)})` : ''}, so only shares of the use here are shown. Claude reports it through a request it marks experimental.</p>`
+  return `<h2 id="plan">${esc(o.heading ?? 'Share of the Claude plan')}</h2>
+<p class="small muted" style="margin-top:0">Everyone here uses one Claude subscription. Claude only says how much of its limits the whole account has used; each share below is that part of what replies here cost at API prices, which follows the limits far better than token counts.</p>
+${why}<div class="cards">${v.windows.map(card).join('')}</div>
+${o.mine && v.you ? `<p>${v.windows.map((w) => shareSentence('You', v.you![w.key], w)).join('<br>')}</p>` : ''}
+${v.people ? `<h3>By person</h3>${table(v.people, 'Person')}` : ''}
+<h3>By device</h3>${table(v.devices, 'Device')}
+<p class="muted small">The account’s % also counts Claude used outside Photon (claude.ai, Claude Code on your own computers), so “of the plan” figures are an upper estimate. Other engines (DeepSeek, OpenCode, Gemini, Codex) don’t use the plan and aren’t counted.</p>`
+}
+
 /** "Your usage" on the account page. */
-export function myUsage(o: { today: UsageTotalsView; month: UsageTotalsView; bars: QuotaBar[] }): string {
+export function myUsage(o: { today: UsageTotalsView; month: UsageTotalsView; bars: QuotaBar[]; devices?: DeviceUsageRow[]; admin?: boolean; plan?: PlanShareView }, now = Date.now()): string {
   return `<h2>Your usage</h2>
 <div class="cards">${cards(o.today, 'Today')}${cards(o.month, 'This month')}</div>
-${o.bars.length ? bars(o.bars) : '<p class="muted small">No limits are set for your account.</p>'}`
+${o.bars.length ? bars(o.bars) : '<p class="muted small">No limits are set for your account.</p>'}
+${o.plan ? planShare(o.plan, { now, heading: 'Your share of the Claude plan', mine: true }) : ''}
+${
+  o.devices
+    ? `<h3 id="by-device">By device</h3>
+<p class="small muted" style="margin:0">What each of your devices used this month.${o.devices.some((d) => d.bars.length) ? ' Some have their own limits, on top of your account’s.' : ''}</p>
+${deviceUsageList(o.devices, { period: 'this month', now, editLink: o.admin ? '/admin/usage#by-device' : undefined })}`
+    : ''
+}`
 }
 
 /** Inline SVG bar chart of tokens per day, no scripts. */
@@ -752,7 +889,7 @@ export interface UsageRow {
 export interface QuotaForm {
   scope: string
   label: string
-  quota: { dailyTokens?: number; dailyCost?: number; monthlyCost?: number }
+  quota: { dailyTokens?: number; dailyCost?: number; monthlyCost?: number; sessionPlanPct?: number; weeklyPlanPct?: number }
   inherited?: boolean
 }
 
@@ -763,8 +900,50 @@ function quotaForm(f: QuotaForm): string {
 <div><label>Tokens a day</label><input type="text" inputmode="numeric" name="dailyTokens" class="plain" placeholder="No limit" value="${v(f.quota.dailyTokens)}" aria-label="Tokens a day for ${esc(f.label)}"></div>
 <div><label>$ a day</label><input type="text" inputmode="decimal" name="dailyCost" class="plain" placeholder="No limit" value="${v(f.quota.dailyCost)}" aria-label="Dollars a day for ${esc(f.label)}"></div>
 <div><label>$ a month</label><input type="text" inputmode="decimal" name="monthlyCost" class="plain" placeholder="No limit" value="${v(f.quota.monthlyCost)}" aria-label="Dollars a month for ${esc(f.label)}"></div>
-<div class="row" style="align-items:flex-end"><button type="submit" class="secondary btn-sm">Save</button>${f.scope.startsWith('user:') && !f.inherited ? `<button type="submit" name="inherit" value="1" class="secondary btn-sm">Use role’s</button>` : ''}</div>
+<div><label>% of plan, 5 hours</label><input type="text" inputmode="decimal" name="sessionPlanPct" class="plain" placeholder="No limit" value="${v(f.quota.sessionPlanPct)}" aria-label="Percent of the plan's 5-hour limit for ${esc(f.label)}"></div>
+<div><label>% of plan, week</label><input type="text" inputmode="decimal" name="weeklyPlanPct" class="plain" placeholder="No limit" value="${v(f.quota.weeklyPlanPct)}" aria-label="Percent of the plan's weekly limit for ${esc(f.label)}"></div>
+<div class="row" style="align-items:flex-end"><button type="submit" class="secondary btn-sm">Save</button>${(f.scope.startsWith('user:') || f.scope.startsWith('device:')) && !f.inherited ? `<button type="submit" name="inherit" value="1" class="secondary btn-sm">${f.scope.startsWith('device:') ? 'Use default' : 'Use role’s'}</button>` : ''}</div>
 </div></form>`
+}
+
+/** One device on a "By device" list: who and where, its usage in the period, and its own limits. */
+export interface DeviceUsageRow {
+  /** device id, key:<app key id>, or '' (from before devices were counted) */
+  key: string
+  name: string
+  /** "Chrome on Windows", "App key", … */
+  detail: string
+  place: string
+  owner?: string
+  lastSeen?: number
+  current?: boolean
+  online?: boolean
+  status?: 'approved' | 'pending' | 'blocked'
+  totals: UsageTotalsView
+  today: UsageTotalsView
+  /** this device's share of the period's tokens, 0 to 1 */
+  share: number
+  bars: QuotaBar[]
+  /** admins: the device's limits form */
+  quota?: QuotaForm
+}
+
+/** The "By device" list, as in Claude's settings: name and place, when it was last used, and what it used. */
+export function deviceUsageList(rows: DeviceUsageRow[], o: { period: string; now: number; editLink?: string }): string {
+  if (!rows.length) return '<p class="muted">No devices have been used in this period.</p>'
+  return `<ul class="dlist">${rows
+    .map((r) => {
+      const where = [r.name === r.detail ? '' : r.detail, r.place, r.owner].filter((x): x is string => !!x).map(esc).join(' · ')
+      const seen = r.status === 'pending' ? '<span class="badge admin">Waiting for approval</span>' : r.status === 'blocked' ? '<span class="badge off">Blocked</span>' : r.online ? '<span class="badge on">Online now</span>' : r.lastSeen ? `Last used ${esc(relative(r.lastSeen, o.now))}` : ''
+      const t = r.totals
+      return `<li data-device-usage="${esc(r.key || 'none')}"><div class="dhead"><div><div class="dname">${esc(r.name)}${r.current ? ' <span class="muted small">(this one)</span>' : ''}</div>${where ? `<div class="muted small">${where}</div>` : ''}<div class="muted small">${seen}</div></div>
+<div class="dnums"><b>${fmtTokens(t.in + t.out)}</b> tokens<br><span class="muted small">${t.messages} message${t.messages === 1 ? '' : 's'} · ${fmtUsd(t.cost)} ${esc(o.period)}</span>${r.today.messages || r.today.in + r.today.out ? `<br><span class="muted small">today ${fmtTokens(r.today.in + r.today.out)} · ${fmtUsd(r.today.cost)}</span>` : ''}</div></div>
+<div class="share" title="${Math.round(r.share * 100)}% of the estimated cost ${esc(o.period)}"><span style="width:${Math.round(Math.min(1, r.share) * 100)}%"></span></div>
+${r.bars.length ? bars(r.bars) : ''}
+${r.quota ? `<details${r.quota.inherited ? '' : ' open'}><summary>${r.quota.inherited ? (r.bars.length ? 'Limits for this device (uses the default for every device)' : 'Set limits for this device') : r.bars.length ? 'Limits for this device (own)' : 'No limits on this device (its own setting)'}</summary>${quotaForm(r.quota)}</details>` : ''}
+</li>`
+    })
+    .join('')}</ul>${o.editLink ? `<p class="small"><a href="${esc(o.editLink)}">Set limits for each device</a></p>` : ''}`
 }
 
 export function adminUsagePage(o: {
@@ -773,9 +952,12 @@ export function adminUsagePage(o: {
   totals: { today: UsageTotalsView; week: UsageTotalsView; range: UsageTotalsView }
   chart: { day: number; tokens: number; cost: number; messages: number }[]
   people: (UsageRow & { quota: QuotaForm })[]
-  devices: UsageRow[]
+  devices: DeviceUsageRow[]
   models: UsageRow[]
   roleQuotas: QuotaForm[]
+  deviceDefault: QuotaForm
+  plan?: PlanShareView
+  now?: number
   rates: { engine: string; label: string; in: number; out: number }[]
   notice?: string
   error?: string
@@ -800,18 +982,25 @@ ${notice(o.notice)}${err(o.error)}
 ${dayChart(o.chart)}
 <p class="muted small">Costs are estimates: Claude Code reports what a reply would cost at API prices (on a subscription you don't pay that per reply), and DeepSeek and OpenCode use the rates below. Days are in UTC.</p>
 
-<h2>People</h2>
+<nav class="pills" aria-label="On this page" style="margin:14px 0 0">${o.plan ? '<a href="#plan">Share of plan</a>' : ''}<a href="#by-person">By person</a><a href="#by-device">By device</a><a href="#models">Models</a><a href="#limits">Limits</a></nav>
+${o.plan ? planShare(o.plan, { now: o.now ?? Date.now() }) : ''}
+
+<h2 id="by-person">By person</h2>
 ${table(o.people, 'Person')}
 
-<h2>Devices</h2>
-${table(o.devices, 'Device')}
+<h2 id="by-device">By device</h2>
+<p class="small">Every browser and app key that's signed in or was used, most used first. A device can have its own limits, checked alongside its owner's: a message stops at whichever is reached first.</p>
+${deviceUsageList(o.devices, { period: `in ${o.days} days`, now: o.now ?? Date.now() })}
 
-<h2>Engines and models</h2>
+<h2 id="models">Engines and models</h2>
 ${table(o.models, 'Model')}
 
-<h2>Limits</h2>
-<p>A message is refused once someone reaches a limit, and they get a warning at 80%. Leave a box empty for no limit. Limits for a person replace their role's.</p>
+<h2 id="limits">Limits</h2>
+<p>A message is refused once someone reaches a limit, and they get a warning at 80%. Leave a box empty for no limit. Limits for a person replace their role's. A “% of plan” limit is their share of the plan’s 5-hour or weekly limit, worked out as under Share of the Claude plan; it isn’t checked while the plan’s % can’t be read.</p>
 ${o.roleQuotas.map((f) => `<h3>${esc(f.label)}</h3>${quotaForm(f)}`).join('')}
+<h3 id="device-default">${esc(o.deviceDefault.label)}</h3>
+<p class="small muted" style="margin:0">Applies to each device on its own, on top of its owner's limits. A device's own limits (under By device) replace this.</p>
+${quotaForm(o.deviceDefault)}
 ${o.people.map((p) => `<h3>${esc(p.label)} <span class="muted small">${p.quota.inherited ? '(uses the role’s limits)' : '(own limits)'}</span></h3>${quotaForm(p.quota)}`).join('')}
 
 <h2>Rates for cost estimates</h2>
@@ -1092,7 +1281,40 @@ const fmtUptime = (s: number): string => {
   return d ? `${d} day${d === 1 ? '' : 's'}, ${h} hour${h === 1 ? '' : 's'}` : h ? `${h} hour${h === 1 ? '' : 's'}, ${m} min` : `${Math.max(1, m)} min`
 }
 
-export function adminServerPage(o: { info: HealthInfo; pendingDevices: number; notice?: string; error?: string; now?: number }): string {
+/** Separate Linux users (Admin → Server). */
+export interface LinuxUsersView {
+  /** the container can switch users */
+  available: boolean
+  why?: string
+  on: boolean
+  /** turned on, even if this server can't do it now */
+  savedOn: boolean
+  /** the Claude sign-in is a token or key, which reaches other Linux users */
+  signInTravels: boolean
+  usersDir: string
+  people: { username: string; role: string; uid: number; folder: string; note?: string }[]
+}
+
+function linuxUsersSection(l: LinuxUsersView): string {
+  const people = l.people.length
+    ? `<table class="health">${l.people.map((p) => `<tr><td>${esc(p.username)}<br><small class="muted">${esc(p.role)} · uid ${p.uid}</small></td><td><code>${esc(p.folder)}</code>${p.note ? `<br><small class="muted">${esc(p.note)}</small>` : ''}</td></tr>`).join('')}</table>`
+    : ''
+  const state = l.on
+    ? '<p><b>On.</b> Members and guests each work as their own Linux user, in their own folder. Admins work as the server, in every folder.</p>'
+    : l.savedOn
+      ? `<div class="warn" role="alert"><b>Turned on, but this server can’t switch users now:</b> ${esc(l.why ?? 'unknown')}. Chats run as the server until it can.</div>`
+      : '<p><b>Off.</b> Everyone’s chats run as the server, which can open every folder.</p>'
+  const button = l.on || l.savedOn
+    ? `<form method="post" action="/admin/server" class="row">${hidden('action', 'linux-off')}<button type="submit" class="secondary btn-sm">Turn off</button></form>`
+    : l.available
+      ? `<form method="post" action="/admin/server" class="row">${hidden('action', 'linux-on')}<button type="submit" class="btn-sm"${l.signInTravels ? '' : ' disabled'}>Turn on</button></form>${l.signInTravels ? '' : '<p class="muted small">Claude is signed in through the browser here, and that sign-in stays with the server’s account. Sign in with a token from <code>claude setup-token</code> (Settings → Account) to turn this on.</p>'}`
+      : `<p class="muted small">This server can’t switch users: ${esc(l.why ?? 'unknown')}</p><form method="post" action="/admin/server">${hidden('action', 'linux-check')}<button type="submit" class="secondary btn-sm">Check again</button></form>`
+  return `<h2>Separate Linux users</h2>
+<p>One Claude sign-in for everyone, but each member and guest gets a Linux user of their own and a folder in <code>${esc(l.usersDir)}</code> that only they and admins can open. Their Claude Code, harnesses and git run as them, so they can’t read each other’s files or the server’s.</p>
+${state}${button}${people}`
+}
+
+export function adminServerPage(o: { info: HealthInfo; pendingDevices: number; linux?: LinuxUsersView; notice?: string; error?: string; now?: number }): string {
   const now = o.now ?? Date.now()
   const i = o.info
   const up = i.update
@@ -1143,6 +1365,7 @@ ${i.backupError ? `<div class="err" role="alert">The last backup failed: ${esc(i
 <form method="post" action="/admin/server">${hidden('action', 'backup')}<button type="submit" class="secondary btn-sm">Back up now</button></form>
 ${backups}
 <p class="muted small">To restore: stop Photon, unzip the backup into the data folder (it fills <code>web/</code>), and start it again.</p>
+${o.linux ? linuxUsersSection(o.linux) : ''}
 <h2>Chats, projects and memory</h2>
 <p>${
       i.chatBackups?.hasPassword
@@ -1238,4 +1461,40 @@ ${notice(o.notice)}${err(o.error)}
 <p style="margin-top:24px"><a href="/account">Your account</a> · <a href="/">Back to Photon</a></p>`,
     true
   )
+}
+
+/** Browser sign-in for Photon's apps: which app on which device is asking, and Allow / Deny. */
+export function connectPage(o: { app: string; device: string; to: string; username: string; name: string; kind: 'sync' | 'app'; form: Record<string, string>; error?: string }): string {
+  const hidden = Object.entries(o.form)
+    .map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`)
+    .join('')
+  const what =
+    o.kind === 'sync'
+      ? 'It will keep your chats the same on that computer and here: your chats there are uploaded once, and new ones show up on every device.'
+      : 'It will use your account like this browser does: your chats, sending messages and your settings.'
+  return page(
+    'Allow access',
+    `<div class="mark">Photon</div>
+<h1>Allow ${esc(o.app)}?</h1>
+<p>${o.device ? `<b>${esc(o.device)}</b> is asking` : 'An app is asking'} to sign in as <b>${esc(o.name)}</b> (${esc(o.username)}). ${what}</p>
+<p style="font-size:13px">Your sign-in goes back to <b>${esc(o.to)}</b>. Only allow this if you just asked for it. You can revoke it any time on your Account page.</p>
+<form method="post" action="/connect">${hidden}${codeField(true)}
+${err(o.error)}<button type="submit" name="decision" value="allow">Allow</button><button type="submit" name="decision" value="deny" class="secondary" formnovalidate>Deny</button></form>`
+  )
+}
+
+/** After Allow or Deny: back to the app (a link too, in case the browser asks first or blocks it). */
+export function connectDonePage(o: { to: string; href: string; allowed: boolean; app: string }): string {
+  return page(
+    o.allowed ? 'Signed in' : 'Not allowed',
+    `<meta http-equiv="refresh" content="0;url=${esc(o.href)}">
+<div class="mark">Photon</div>
+<h1>${o.allowed ? `Going back to ${esc(o.to)}` : 'Not allowed'}</h1>
+<p>${o.allowed ? `${esc(o.app)} is signing in. If your browser asks, let it open ${esc(o.to)}. You can close this tab afterwards.` : `${esc(o.app)} wasn’t given access.`}</p>
+<p><a href="${esc(o.href)}">${o.allowed ? 'Open it now' : 'Back to the app'}</a></p>`
+  )
+}
+
+export function connectErrorPage(text: string): string {
+  return page('Can’t sign in', `<div class="mark">Photon</div><h1>Can’t sign in this app</h1>${err(text)}<p style="margin-top:16px">Start again from the app.</p>`)
 }

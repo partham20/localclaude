@@ -1,6 +1,37 @@
-A personal desktop app for Claude on Windows and Linux, powered by Claude Code and your own Claude Pro or Max subscription. See the [README](https://github.com/partham20/localclaude#readme) for everything it does.
+Photon for Windows, macOS and Linux: your Photon account in its own window, with the same sign-in as the website, the phone app and VS Code. See the [README](https://github.com/partham20/localclaude#readme) for everything it does.
 
-## What's new in 1.21.0
+## What's new in 1.26.0
+
+- **One sign-in, on the desktop too.** After you install it, the desktop app opens straight on your Photon account's sign-in at chat.quarks.stream, exactly the page the website, the phone app and the VS Code extension use, and then shows the same app. There are no other choices on first launch any more: no Claude sign-in, token or API key on your computer. Your chats are kept on the server and show up on every device, you stay signed in after a restart, links to other sites open in your browser, and if the server can't be reached the window says so and opens by itself once it's back. Your devices list calls it **Photon app**. To use your own server, see "The desktop app" in the README.
+- **Closing the window keeps Photon running in the tray.** Click the tray icon to open it again; its menu has Open, New chat and Quit. On a Mac it stays in the menu bar and the Dock.
+- **Photon for macOS.** A .dmg and a .zip for Apple silicon (arm64) and Intel (x64). It isn't notarized by Apple yet, so the first time, right-click Photon in Applications and choose **Open** (or run `xattr -cr /Applications/Photon.app`).
+
+## In 1.25.0
+
+- **A phone layout like the Claude mobile app.** On a phone, an empty chat shows the Photon mark and a greeting by the time of day ("Up late, Partha?"), with just two round buttons at the top: the menu and temporary chat. The reply box is one pill with **+**, the mic and a round send button; **+** opens a sheet with attach, research, response style, model and permissions. Tabs along the bottom go to Chats, Projects, Design and Artifacts.
+- **A new phone drawer.** The app's name at the top, your pinned projects in their colours, then Recents, and a dock with your picture (its menu has Settings and your account), Search and a new chat button.
+- **Projects get an icon and a colour.** Pick from 22 icons and 10 colours when you create a project, or tap its icon later. They show in the sidebar, on the Projects page and at the top of the project.
+- **A project's chats, by what needs you.** The project page groups chats into Waiting on you (a permission prompt), Working and Idle, each with a status mark, when it last changed and chips for its artifacts, and shows the project's artifacts in a row of cards. On a phone, the project's icon sits over its name at the top.
+- **A greeting on the desktop too.** New chats greet you by name on every screen size. On a computer the browser version keeps the desktop app's layout.
+
+## In 1.24.0
+
+- **Every chat, on every device, live.** Your chats are kept on your server and show up on the website, the phone app, VS Code and the desktop app. A chat started on one shows up on the others within seconds, and a reply Claude is writing shows up as it streams in. The desktop app listens to the server instead of checking every few minutes, and sends a chat it's replying in every few seconds.
+- **Sign in with your browser.** In the desktop app, Settings → Sync → **Sign in with your browser**: the server opens in your browser, you choose Allow, and the chats on this computer are uploaded once. No key to copy. The VS Code extension and the command line can sign in the same way (`/connect`, see the README).
+
+## In 1.23.0
+
+- **Each person's and device's share of your Claude plan, on your server.** Claude only tells you how much of the plan's 5-hour and weekly limits the whole account has used. Photon now splits that by what each person's and device's replies cost, for example "Laptop used 40% of the 62% spent this week". See it under Accounts → Usage → **Share of plan**, on your account page and in Settings → Usage.
+- **Limits as a share of the plan.** Admins can cap a role, a person or a device at a % of the plan's 5-hour or weekly limit, next to the token and dollar limits.
+- **Exact usage per reply.** Each reply now records its own fresh input, output, cache-write and cache-read tokens (subagents included) and its own cost. Before, a reply in a long chat counted the chat's running cost so far, so costs in Accounts → Usage were too high; replies from before this update keep the old figures.
+
+## In 1.22.0
+
+- **Usage by device, on your server.** See what each phone, computer and app key used: its name, browser, where it was used from (city and country, when Cloudflare says), when it was last used, and its messages, tokens and estimated cost. It's in Settings → Usage (**Where you use Photon**, for today, 7 or 30 days), on your account page, and for admins under Accounts → Usage → **By device**.
+- **Limits per device.** Admins can give each device its own daily token, daily spending and monthly spending limits, or one default for every device. They count alongside the account's limits: a device warns at 80% and stops at 100%, while your other devices carry on.
+- **Device places in the device lists**, and a way for a Cloudflare Worker in front of the server to pass the visitor's real address and place (`LOCALCLAUDE_PROXY_SECRET`, see the self-hosting guide).
+
+## In 1.21.0
 
 - **New chats start on Claude, Sonnet, medium effort, for everyone.** An install whose new chats ran on OpenCode or another harness moves to Claude Sonnet at medium effort once, the first time it starts signed in to Claude. Pick Opus (or another harness) from a chat's model menu whenever you like, and change the defaults in Settings. On your server, a person's own default model still applies to their Claude chats.
 

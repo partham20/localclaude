@@ -76,5 +76,29 @@ export const PASSKEY_SCRIPT = String.raw`(() => {
       }
     })
   }
+
+  // set up the authenticator again, confirmed with a passkey instead of the password (account page)
+  const again = document.getElementById('totp-pk-box')
+  if (again && supported) {
+    again.hidden = false
+    const err = document.getElementById('totp-pk-err')
+    const btn = document.getElementById('totp-pk')
+    btn.addEventListener('click', async () => {
+      err.textContent = ''
+      btn.disabled = true
+      try {
+        const o = await post('/account/totp/passkey/options', {})
+        const cred = await navigator.credentials.get({ publicKey: { challenge: bytes(o.challenge), rpId: o.rpId, timeout: o.timeout, userVerification: 'required', allowCredentials: o.allow.map((id) => ({ type: 'public-key', id: bytes(id) })) } })
+        if (!cred) return
+        const r = cred.response
+        const j = await post('/account/totp/passkey', { id: cred.id, clientDataJSON: b64u(r.clientDataJSON), authenticatorData: b64u(r.authenticatorData), signature: b64u(r.signature) })
+        location.href = j.redirect
+      } catch (e) {
+        err.textContent = cancelled(e) ? 'No passkey was used.' : e.message
+      } finally {
+        btn.disabled = false
+      }
+    })
+  }
 })()
 `

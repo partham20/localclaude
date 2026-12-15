@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/partham20/localclaude/actions/workflows/ci.yml/badge.svg)](https://github.com/partham20/localclaude/actions/workflows/ci.yml)
 
-Photon (formerly LocalClaude) is a personal desktop app for Claude on **Windows and Linux**, powered by **Claude Code** through the official Claude Agent SDK, running on **your Claude subscription** (Pro / Max), a subscription token, or a Console API key if you'd rather pay as you go.
+Photon (formerly LocalClaude) is a personal desktop app for Claude on **Windows, macOS and Linux**, powered by **Claude Code** through the official Claude Agent SDK, running on **your Claude subscription** (Pro / Max), a subscription token, or a Console API key if you'd rather pay as you go.
 
 Everything runs and is stored **on this machine only**. Chats, settings and MCP config are encrypted with a key bound to this computer's machine ID, so copying the data folder to another PC won't open it, and nothing syncs to claude.ai.
 
@@ -29,7 +29,7 @@ Everything runs and is stored **on this machine only**. Chats, settings and MCP 
 | OpenCode | A third harness: chats can run on [OpenCode](https://github.com/anomalyco/opencode), the open-source coding agent, with 75+ providers (OpenAI, Gemini, OpenRouter, Groq, xAI, Mistral, DeepSeek, Bedrock, Azure, GitHub Copilot…), local models, or OpenCode Zen's free models with no account. Downloaded on first use. See [OpenCode](#opencode) |
 | Gemini CLI and Codex | Two more harnesses: chats can run on Google's [Gemini CLI](https://github.com/google-gemini/gemini-cli) (Gemini models, with a Gemini API key or Vertex AI) or OpenAI's [Codex](https://github.com/openai/codex) (with your ChatGPT plan or an OpenAI API key). Photon installs the version it was tested with and tells you when a newer one is out. See [Gemini CLI and Codex](#gemini-cli-and-codex) |
 | Coding agent extras | Codex-style extras, each on or off in **Settings → Coding agent** (an admin can switch one off for you): several tries at once in separate worktrees, commit, push and open a pull request from a chat, a review button, an OS sandbox for Claude's commands, AGENTS.md, follow-ups Claude schedules itself, and comments on your running app. The same page picks which harnesses show in the model menu |
-| Projects | Group chats with shared instructions, knowledge, memory and a working folder. Knowledge files can be PDFs, Word, PowerPoint and Excel files, notes, code or data; when there's too much to send with every message Claude searches it instead. Link a folder (like part of your Obsidian vault) and it stays in sync. The project page shows how much of Claude's context it uses and lists every artifact from its chats |
+| Projects | Group chats with shared instructions, knowledge, memory and a working folder. Knowledge files can be PDFs, Word, PowerPoint and Excel files, notes, code or data; when there's too much to send with every message Claude searches it instead. Link a folder (like part of your Obsidian vault) and it stays in sync. The project page shows how much of Claude's context it uses and shows its artifacts in a row of cards and its chats grouped by what needs you (Waiting on you, Working, Idle). Each project has its own icon and colour |
 | Obsidian | Link your vault (found automatically) and it becomes Photon's knowledge store: Claude searches and reads your notes in any chat, saves notes when you ask, and your chats (with images) and memory are kept as notes. One switch in Settings → Obsidian turns it all off without unlinking |
 | Files changed | A side panel lists every file Claude edited in the chat with its diffs, open it (or in VS Code), and undo the changes |
 | Terminal | **Ctrl+`** (⌘` on a Mac) opens a terminal under the chat, in the chat's folder: your own shell (PowerShell on Windows), with tabs for more. Hiding the panel keeps the shells running and their output; a tab's ✕ stops it. In the browser version it's a shell on the server, so only admins get it (each sees only their own), and opening one goes in the audit log |
@@ -63,7 +63,7 @@ Everything runs and is stored **on this machine only**. Chats, settings and MCP 
 | Notifications & titles | A notification when Claude finishes or needs you while the app is in the background; new chats get a short AI-written title |
 | Quick access | A global shortcut (Ctrl+Alt+Space by default) brings Photon forward with a new chat; the window remembers its size and place; right-click menus for copy, paste, spelling and links |
 | Personal instructions | Settings → General: what Claude should call you (also shown in the sidebar), and instructions added to every chat |
-| First-run setup | A setup screen with three ways to sign in: your Claude subscription in the browser, a token from `claude setup-token`, or a Console API key. Then pick a theme and accent. Tokens and keys are stored encrypted and locked to your OS account by the system keychain |
+| One sign-in | The installed desktop app opens on your Photon account's sign-in (chat.quarks.stream), the same one the website, the phone app and the VS Code extension use, and then shows the same app, with chats on the server. No other first-run choices (see [The desktop app](#the-desktop-app)) |
 | Make it yours | **Settings → Appearance:** light/dark/system, 9 themes, any accent, every single color, interface/reply/code fonts (or any installed font), zoom, reply size, chat width, density, corners, frosted glass, glow, animations, message style and your own CSS; copy your look to another computer. **Settings → Keyboard:** rebind every shortcut. See [MODS.md](MODS.md) |
 | Command palette | **Ctrl+K**: every action, settings page, theme and chat in one search, plus commands mods add |
 | Mods | Folders of CSS, themes and scripts in your mods folder, switched on in **Settings → Mods**. Scripts can add commands, shortcuts, sidebar buttons and status items, react to chats, and change settings. The example mod shows how; [MODS.md](MODS.md) is the guide |
@@ -72,18 +72,30 @@ Everything runs and is stored **on this machine only**. Chats, settings and MCP 
 
 - **Node.js 22+** and npm (only to build it)
 - A **Claude Pro or Max** subscription (or a Console API key)
-- Windows 10/11 x64, or a Linux desktop (glibc, x64)
+- Windows 10/11 x64, macOS 12+ (Apple silicon or Intel), or a Linux desktop (glibc, x64). The Mac build isn't notarized: open it the first time with right-click → **Open**
 
 Claude Code itself is bundled; `npm install` downloads the right native binary for your OS.
+
+## The desktop app
+
+Installed, Photon opens straight on the sign-in of your Photon account at **https://chat.quarks.stream**: the server's own page, exactly as the website, the phone app and the VS Code extension show it (username and password, then your authenticator code or a passkey). After that the window is the same app as the website, your chats are kept on the server and show up on every device, and you stay signed in until you sign out. There's nothing else to choose on first launch: no Claude sign-in, token or API key on the computer.
+
+- Closing the window hides Photon to the system tray (the menu bar on a Mac); click the icon to bring it back, or choose **Quit** from its menu.
+- Links to other sites open in your browser; the window only ever shows your server.
+- If the server can't be reached, the window says so and opens by itself once it's back.
+- Your own server instead: put `{"server": "https://chat.example.com"}` in `account.json` in Photon's data folder (`%APPDATA%\LocalClaude` on Windows, `~/.config/LocalClaude` on Linux), or set `LOCALCLAUDE_ACCOUNT_URL`.
+- The server lists the computer as **Photon app on Windows** (or Linux) in your devices.
+
+The self-contained app described below (Claude Code running on your computer, with your own sign-in) is still there for development and testing: start it with `--local` or `LOCALCLAUDE_LOCAL=1`.
 
 ## Run it
 
 ```bash
 npm install
-npm run dev
+LOCALCLAUDE_LOCAL=1 npm run dev
 ```
 
-On first launch, a setup screen asks how to sign in:
+`npm run dev` without `LOCALCLAUDE_LOCAL=1` opens the account sign-in instead. In the local app, a setup screen asks how to sign in on first launch:
 
 - **Claude subscription** (recommended): a browser opens to the Claude sign-in page; approve it (if the page shows a code, paste it into the app). If you already use `claude` in a terminal, you're already signed in; the login is shared, so choose *check again*.
 - **Auth token**: paste a token from `claude setup-token` (details below). Good for a computer that can't open a browser.
@@ -166,20 +178,45 @@ docker compose up -d --build
 
 ### Sync the desktop app with your server
 
-The desktop app can keep the same chats as your server, so a chat you start at your desk carries on in the
-browser and the other way round.
+Every chat is kept on your server and shows up everywhere you use Photon: the website, the phone app, VS Code and the
+desktop app. A chat started on one shows up on the others within seconds, and a reply Claude is writing shows up as it
+streams in.
 
-1. In the browser, open your **Account** page (`/account` on your server) → **Desktop app sync**, name the key (for example
-   *Work laptop*), type your authenticator code and **Make a sync key**. It's shown once.
-2. In the desktop app, open **Settings → Sync**, paste your server's address and the key, and **Connect and sync**.
+1. In the desktop app, open **Settings → Sync**, type your server's address and choose **Sign in with your browser**.
+2. Your browser opens the server. Sign in there if you aren't already, type your authenticator code and choose **Allow**.
+
+That's it: the chats already on this computer are uploaded once, and from then on both sides stay the same. The desktop
+app listens to the server, so a change there (on the website, your phone or VS Code) reaches it within a second or two,
+and it sends a chat Claude is replying in on this computer every few seconds while the reply streams in. If the server
+can't be reached it catches up every few minutes. You can still make a key by hand instead: **Account** →
+**Desktop app sync** on the server, then **Use a sync key instead** in Settings → Sync.
 
 Only your own chats sync (not ones shared with you, not temporary ones), with their messages, artifacts and images.
 Each side keeps them encrypted as before; they travel between the two over HTTPS with the key, which only reaches
 your chats and only for syncing. A chat's folder, extra folders and permission mode stay as each side has them: a
 chat from the desktop runs in the server's default folder there, and asks before Claude acts unless your own default
 mode says otherwise. When a chat's messages came from the other side, Claude gets the earlier messages as context
-with your next one (as with imported chats); rewind starts again from there. Revoke a key on the Account page and
-**Disconnect** in Settings → Sync to stop.
+with your next one (as with imported chats); rewind starts again from there. A chat both sides changed at once keeps
+both versions. Revoke a key on the Account page and **Disconnect** in Settings → Sync to stop.
+
+#### Browser sign-in for apps (`/connect`)
+
+The desktop app, the VS Code extension and the command line sign in the same way, with no key to copy (OAuth-style,
+with PKCE):
+
+1. The app opens `GET /connect?client=desktop|vscode|cli&redirect_uri=…&state=…&code_challenge=…&code_challenge_method=S256&name=…`
+   in the browser. `redirect_uri` may be `http://127.0.0.1:<port>/…` or `http://localhost:<port>/…` (an app on the same
+   computer), `vscode://`, `vscode-insiders://`, `vscodium://`, `cursor://`, `windsurf://`, `https://vscode.dev`,
+   `https://insiders.vscode.dev`, `https://*.github.dev`, or the server's own address. Anything else is refused.
+2. The person signs in if needed, sees which app on which device is asking, types their authenticator code and chooses
+   **Allow** (or **Deny**). The browser goes back to `redirect_uri?code=…&state=…` (or `?error=access_denied&state=…`).
+   The code works once, for 5 minutes.
+3. The app trades it: `POST /connect/token` with `{"code": "…", "code_verifier": "…"}` → `{"key", "kind", "user", "name"}`.
+   `client=desktop` gets a sync key (`lcs_…`), the others an app key (`lca_…`). Keys are listed and revoked on the
+   Account page like the ones made there.
+
+The desktop app also listens on `GET /sync/v1/events` (with its sync key): a server-sent event `changed` with the ids
+of the chats that changed, at most every 1.5 seconds.
 
 ## Build an installer
 
@@ -327,20 +364,20 @@ Gemini CLI and codex-acp are released under the Apache License 2.0. Photon insta
 
 ## VS Code and the command line
 
-**Photon for VS Code** puts your Photon's chats in a side panel, without the desktop app. It talks to your
-self-hosted Photon (above), so the chats, their folders and Claude all live on your server, and what you can do
-follows your account there (role, features, limits) just as in the browser.
+**Photon for VS Code** puts your Photon's chats in VS Code, without the desktop app: in its own side bar, in an
+editor tab beside your code, or full screen. It talks to your self-hosted Photon (above), so the chats, their
+folders and Claude all live on your server, and what you can do follows your account there (role, features,
+limits) just as in the browser.
 
-1. On your server's **Account** page → **Apps: VS Code and the command line**, name a key (for example *VS Code*),
-   type your authenticator code and **Make an app key**. It's shown once.
-2. Install the extension: `code --install-extension photon-vscode-0.1.0.vsix` (CI keeps the `.vsix` with each run, or
+1. Install the extension: `code --install-extension photon-vscode-0.2.0.vsix` (CI keeps the `.vsix` with each run, or
    build it with `cd vscode-extension && npm install && npm run package`).
-3. In VS Code, run **Photon: Sign in** and paste your server's address and the key.
+2. Click the Photon mark in the activity bar and **Sign in with your browser**: sign in on your Photon, allow VS
+   Code, and you're sent back. (Or **Photon: Sign in with an app key**, with a key from **Account → Apps**.)
 
 New chats start in the folder open in VS Code, which is a folder on your server, so it fits best with VS Code
-connected to that machine (for example over Remote-SSH); or set **Settings → Photon → Folder**. Select code and
-press **Ctrl+Alt+P** (⌘⌥P) to ask about it, or right-click a file → **Add this file to the message**. Claude's tool
-calls show as rows you can open, and permission requests as Allow / Always allow / Deny. See
+connected to that machine (for example over Remote-SSH); or set **Settings → Photon → Folder**. **Ctrl+Alt+K**
+opens Photon, **Ctrl+Alt+P** (⌘⌥P) asks about the selection, and Shift+Tab switches modes. Replies stream with
+code, diffs and to-dos, and permission questions are answered with 1, 2 or 3. See
 [vscode-extension/README.md](vscode-extension/README.md).
 
 An app key can do what you can do in your account, so keep it like a password: it's stored in VS Code's secret

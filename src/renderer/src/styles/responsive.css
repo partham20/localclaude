@@ -550,3 +550,363 @@
     animation: none !important;
   }
 }
+
+/* ---------- phones: the Claude mobile app's layout, with Photon's mark ----------
+   Two round floating buttons on an empty chat, the logo and a greeting in the middle, one pill to type in
+   (+, mic, send), tabs along the bottom; the drawer has the app's name, Pinned and Recents, and a dock
+   with your picture, Search and a new chat button. */
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  /* round frosted buttons, a size for thumbs */
+  .ph-round,
+  .ph-round-menu > .menu-trigger,
+  .ph-plus > .menu-trigger {
+    width: 46px;
+    height: 46px;
+    padding: 0;
+    border-radius: 50%;
+    display: inline-grid;
+    place-items: center;
+    background: color-mix(in srgb, var(--bg-elev) 82%, transparent);
+    border: 1px solid color-mix(in srgb, var(--border-strong) 70%, transparent);
+    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(16px);
+    box-shadow: 0 2px 10px -4px rgb(0 0 0 / 0.3);
+    color: var(--text);
+  }
+  .titlebar .header-actions .icon-btn,
+  .titlebar .title-actions .icon-btn {
+    width: 46px;
+    height: 46px;
+  }
+  /* an empty chat: just the menu at the left and temporary chat at the right */
+  .chat-shell.empty > .titlebar .title-menu,
+  .chat-shell.empty > .titlebar .title-actions > :not(.temporary-btn):not(.temporary-tag) {
+    display: none;
+  }
+  .chat-shell.empty > .titlebar .title-actions {
+    margin-left: auto;
+  }
+  .chat-shell.empty .messages-inner {
+    min-height: 100%;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    padding-top: 0;
+  }
+  .chat-shell.empty .chat-empty {
+    margin: 0 0 8vh;
+    gap: 10px;
+  }
+  .chat-empty h2.greeting {
+    font: 400 31px/1.2 var(--serif);
+    color: color-mix(in srgb, var(--text) 82%, var(--muted));
+    margin: 6px 0 0;
+    padding: 0 12px;
+  }
+  .empty-main h1 {
+    font: 400 31px/1.2 var(--serif);
+  }
+
+  /* the reply box: one pill with +, the text, mic and send */
+  .composer,
+  :root[data-glass='on'] .composer {
+    border-radius: 34px;
+    padding: 6px;
+    /* a backdrop filter would trap the + sheet (fixed) inside the box */
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background: var(--input-bg);
+  }
+  .composer .prompt-row {
+    align-items: flex-end;
+    gap: 6px;
+  }
+  .composer .composer-input {
+    padding: 11px 4px 11px 6px;
+    min-height: 46px;
+    align-self: center;
+  }
+  .ph-plus > .menu-trigger {
+    width: 44px;
+    height: 44px;
+    background: var(--hover);
+    border-color: transparent;
+    box-shadow: none;
+    backdrop-filter: none;
+  }
+  .composer .mic-btn,
+  .composer .send {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    display: inline-grid;
+    place-items: center;
+    padding: 0;
+  }
+  .composer .mic-btn {
+    background: var(--hover);
+    color: var(--text);
+  }
+  .composer .mic-btn.on {
+    width: auto;
+    padding: 0 12px;
+    border-radius: 22px;
+    display: inline-flex;
+    gap: 6px;
+  }
+  .composer .send:not(.stop):not(.queue) {
+    background: var(--text);
+    color: var(--bg);
+    border: 0;
+  }
+  .composer .send:disabled {
+    background: var(--hover);
+    color: var(--muted);
+    opacity: 1;
+  }
+  .composer .send.stop {
+    background: var(--text);
+    color: var(--bg);
+  }
+  /* what sits under the box on a computer is in the + sheet */
+  .composer-below {
+    display: none;
+  }
+  .composer-wrap {
+    padding-bottom: max(10px, env(safe-area-inset-bottom));
+  }
+
+  /* tabs along the bottom */
+  .ph-tabbar {
+    display: flex;
+    justify-content: space-around;
+    align-items: center;
+    flex-shrink: 0;
+    padding: 2px max(18px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
+    background: var(--bg);
+  }
+  .ph-tab {
+    width: 72px;
+    height: 46px;
+    border: 0;
+    border-radius: 23px;
+    background: none;
+    color: color-mix(in srgb, var(--muted) 85%, transparent);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+  }
+  .ph-tab.on {
+    background: var(--hover);
+    color: var(--text);
+  }
+  .ph-tab .icon {
+    stroke-width: 2;
+  }
+  .main:has(.ph-tabbar) .composer-wrap {
+    padding-bottom: 6px;
+  }
+
+  /* the drawer */
+  .sidebar.ph-drawer {
+    width: min(340px, 88vw);
+    background: var(--bg);
+    border-right: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+    display: flex;
+    flex-direction: column;
+  }
+  .ph-drawer .side-titlebar,
+  .ph-drawer .side-new {
+    display: none;
+  }
+  .ph-side-title {
+    font: 500 32px/1.1 var(--serif);
+    letter-spacing: -0.01em;
+    margin: 0;
+    padding: 22px 20px 14px;
+  }
+  .ph-drawer .side-search {
+    display: none;
+    margin: 0 14px 8px;
+    height: 44px;
+    border-radius: 22px;
+  }
+  .ph-drawer.ph-searching .side-search {
+    display: flex;
+  }
+  .ph-drawer .side-nav {
+    margin-inline: 8px;
+    gap: 14px;
+    color: var(--text);
+  }
+  .ph-drawer .session-list {
+    padding-bottom: 90px;
+  }
+  .ph-drawer .group-label {
+    font-size: 15px;
+    color: var(--muted);
+    padding-left: 12px;
+  }
+  .ph-drawer .group-row .group-menu,
+  .ph-drawer .group-row .group-add {
+    display: none;
+  }
+  .ph-drawer .session-item {
+    font-size: 17px;
+    padding: 12px;
+    color: var(--text);
+  }
+  .ph-drawer .session-item .item-dot:not(.busy) {
+    display: none;
+  }
+  .ph-drawer .session-item .more {
+    opacity: 0.55;
+  }
+  .ph-drawer .item-lead {
+    width: 24px;
+  }
+  /* the dock: your picture, Search, new chat */
+  .ph-drawer .side-account {
+    position: sticky;
+    bottom: 0;
+    margin-top: auto;
+    gap: 10px;
+    min-width: 0;
+    border-top: 0;
+    padding: 18px 14px max(14px, env(safe-area-inset-bottom));
+    background: linear-gradient(to top, var(--bg) 62%, transparent);
+  }
+  .ph-drawer .account-menu {
+    flex: 0 0 auto;
+  }
+  .ph-drawer .account-menu > .menu-trigger {
+    padding: 0;
+    width: 50px;
+    height: 50px;
+    border-radius: 50%;
+    justify-content: center;
+    background: color-mix(in srgb, var(--bg-elev) 82%, transparent);
+    border: 1px solid color-mix(in srgb, var(--border-strong) 70%, transparent);
+  }
+  .ph-drawer .account-menu > .menu-trigger > :not(.avatar) {
+    display: none;
+  }
+  .ph-drawer .account-menu .avatar {
+    width: 36px;
+    height: 36px;
+    font-size: 15px;
+  }
+  .ph-drawer .account-settings {
+    display: none;
+  }
+  .ph-search-pill {
+    flex: 1;
+    min-width: 0;
+    height: 50px;
+    border-radius: 25px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 18px;
+    font-size: 17px;
+    color: var(--muted);
+    background: color-mix(in srgb, var(--bg-elev) 82%, transparent);
+    border: 1px solid color-mix(in srgb, var(--border-strong) 70%, transparent);
+    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(16px);
+  }
+  .ph-compose {
+    flex-shrink: 0;
+    width: 54px;
+    height: 54px;
+    border-radius: 50%;
+    border: 0;
+    background: var(--text);
+    color: var(--bg);
+    display: grid;
+    place-items: center;
+    box-shadow: 0 6px 18px -8px rgb(0 0 0 / 0.5);
+  }
+
+  /* a project: back at the left, its icon over a name pill in the middle, options at the right */
+  .titlebar.ph-proj-bar {
+    position: relative;
+    height: auto;
+    min-height: calc(128px + env(safe-area-inset-top));
+    display: grid;
+    grid-template-columns: 46px 1fr 46px;
+    align-items: start;
+    padding: calc(10px + env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 8px max(12px, env(safe-area-inset-left));
+    border-bottom: 0;
+  }
+  .ph-proj-id {
+    justify-self: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    border: 0;
+    background: none;
+    padding: 0;
+    min-width: 0;
+    max-width: 100%;
+    color: inherit;
+  }
+  .ph-proj-id .project-badge {
+    width: 72px;
+    height: 72px;
+    border-radius: 50%;
+    background: color-mix(in srgb, var(--pc) 26%, var(--bg));
+  }
+  .ph-proj-name {
+    margin-top: -12px;
+    max-width: 100%;
+    padding: 7px 16px;
+    border-radius: 999px;
+    font-weight: 600;
+    font-size: 16.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    background: color-mix(in srgb, var(--bg-elev) 88%, transparent);
+    border: 1px solid color-mix(in srgb, var(--border-strong) 70%, transparent);
+    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(16px);
+  }
+  .ph-project .project-title-row {
+    display: none;
+  }
+  .ph-project .project-main {
+    gap: 18px;
+  }
+  .art-card {
+    flex-basis: 70vw;
+    max-width: 280px;
+  }
+  .art-card-face {
+    height: 150px;
+    border-radius: 20px;
+  }
+  .pv-head {
+    font-size: 15px;
+  }
+  .project-chat.pv-row .project-chat-title {
+    font-size: 17px;
+  }
+  .pv-time {
+    font-size: 15px;
+  }
+  .pv-sub {
+    font-size: 14.5px;
+  }
+  .pv-chip {
+    font-size: 14px;
+    padding: 5px 12px;
+  }
+  /* the Projects page: a big heading */
+  .page-head h1 {
+    font: 600 30px/1.2 var(--sans);
+    letter-spacing: -0.01em;
+  }
+}

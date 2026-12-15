@@ -23,6 +23,14 @@ RUN npm ci --omit=dev --no-audit --no-fund \
  && rm -f $ort/napi-v*/linux/*/libonnxruntime_providers_cuda.so $ort/napi-v*/linux/*/libonnxruntime_providers_tensorrt.so \
  && npm cache clean --force
 
+# ---- photon-runas: the small setuid helper for separate Linux users (docker/photon-runas.c)
+FROM node:24-bookworm-slim AS runas
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev \
+ && rm -rf /var/lib/apt/lists/*
+COPY docker/photon-runas.c /src/photon-runas.c
+RUN gcc -O2 -Wall -Wextra -Werror -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE -pie \
+      -o /photon-runas /src/photon-runas.c
+
 # ---- the image
 FROM node:24-bookworm-slim
 # Chromium's libraries (Electron needs them even without a display), plus tools Claude uses on your code
@@ -30,15 +38,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libgtk-3-0 libgbm1 libasound2 \
       libxss1 libxshmfence1 libxkbcommon0 libxcomposite1 libxdamage1 libxrandr2 libx11-xcb1 \
       libpango-1.0-0 libcairo2 fonts-liberation fonts-noto-color-emoji \
-      ca-certificates git openssh-client curl ripgrep python3 tini \
- && rm -rf /var/lib/apt/lists/*
+      ca-certificates git openssh-client curl ripgrep python3 tini util-linux \
+ && rm -rf /var/lib/apt/lists/* \
+ # nothing else in the image may raise privileges (the container may run without no-new-privileges for photon-runas)
+ && find / -xdev -type f -perm /6000 -exec chmod ug-s {} +
 
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY --from=build /app/out ./out
 COPY package.json ./
 COPY docker/entrypoint.sh /usr/local/bin/localclaude-entrypoint
+# setuid only once the entrypoint (as root) has given it the server's group; until then only root runs it
+COPY --from=runas /photon-runas /usr/local/lib/photon/photon-runas
 RUN chmod 755 /usr/local/bin/localclaude-entrypoint \
+ && chown root:root /usr/local/lib/photon/photon-runas && chmod 0700 /usr/local/lib/photon/photon-runas \
  && mkdir -p /data /workspace && chown node:node /data /workspace
 
 ENV LOCALCLAUDE_SERVER=1 \
@@ -50,7 +63,8 @@ ENV LOCALCLAUDE_SERVER=1 \
     CLAUDE_CONFIG_DIR=/data/home/.claude \
     NODE_ENV=production
 
-# runs as the image's unprivileged "node" user (uid 1000) unless compose says otherwise
+# runs as the image's unprivileged "node" user (uid 1000) unless compose says otherwise. Started as root
+# (for separate Linux users), the entrypoint sets up photon-runas and then drops to that user itself.
 USER node
 VOLUME ["/data", "/workspace"]
 EXPOSE 8080

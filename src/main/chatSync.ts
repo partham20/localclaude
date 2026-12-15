@@ -332,6 +332,26 @@ export async function runSync(side: ChatSyncSide, remote: SyncRemote, mem: SyncM
     }
     commit()
   }
+  // chats Claude is replying in here: what's there so far goes to the server as it streams in (when the
+  // server's copy hasn't changed since; the finished reply follows with the next pass)
+  const goneRemote = new Set(reply.deleted.map((t) => t.id))
+  for (const h of local) {
+    if (!busy.has(h.id)) continue
+    const st = pairs[h.id]
+    const theirs = remoteFp.get(h.id)
+    const fresh = st ? h.fp !== st.local && theirs === st.remote : theirs === undefined && !goneRemote.has(h.id)
+    if (!fresh) continue
+    try {
+      if (await push(h.id)) {
+        r.pushed--
+        r.waiting--
+        r.live = (r.live ?? 0) + 1
+      } else r.waiting--
+    } catch (e) {
+      r.errors.push(e instanceof Error ? e.message : String(e))
+    }
+    commit()
+  }
   commit()
   return r
 }

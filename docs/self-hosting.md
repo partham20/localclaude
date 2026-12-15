@@ -147,6 +147,7 @@ To make Cloudflare ask for a one-time email code before anyone even reaches the 
 | Someone forgot their password or lost their phone | An admin opens **Accounts and invite links…** and clicks **Reset link** next to them. The link works once, for 24 hours. |
 | You're the only admin and can't sign in | `docker compose exec localclaude sh -c 'echo admin > /data/web/recover' && docker compose restart localclaude && docker compose logs localclaude \| grep "reset link"` (use your username instead of `admin`). Open the printed `/invite/…` path on your address. Chats and settings are kept. |
 | Your authenticator phone isn't with you | Sign in with your password and a **backup code** instead of the 6-digit code. Make 10 under **Account → Backup codes** while you have the phone (each works once; making new ones ends the old ones). Signed out with none saved? `docker compose exec localclaude sh -c 'echo YOUR_USERNAME > /data/web/backup-codes' && docker compose restart localclaude && docker compose logs localclaude \| grep "backup codes"` prints 10 new ones. Each use is in the activity log. |
+| Lost or replaced your authenticator phone, but still signed in somewhere | **Account → Authenticator app → Set up authenticator again**. Confirm with your password (or a passkey), scan the new QR code and type a code from the new app. No code from the old phone is needed. The old app stops working, you get 10 new backup codes, it's in the activity log, and your other browsers and phones are told. Signed out everywhere? Sign in with a backup code first, then do this. |
 
 Files you add from the browser (attachments, imports) are uploaded to `./data/web/uploads`.
 Files the app "saves" are downloaded to your browser.
@@ -293,13 +294,26 @@ and out, and an estimated cost, per person, per device and per engine and model,
 **Download CSV** gives one row per message and reply for a spreadsheet. Everyone sees their own
 usage on their account page.
 
-- **Limits:** tokens a day, dollars a day and dollars a month. Set defaults for each role, and give
+- **Limits:** tokens a day, dollars a day, dollars a month, and a share of the plan (below). Set defaults for each role, and give
   someone their own limits (which replace the role's). At 80% of a limit the person gets a notice; at
   100% their messages are refused with the reason (their text stays in the box) until the next day or
   month (UTC).
 - **Costs are estimates.** Claude Code reports what a reply would cost at API prices, even on a
   subscription. DeepSeek and OpenCode don't report a cost, so set their rates (dollars per million
   tokens) on the Usage page.
+- **Each reply's own tokens and cost.** Claude Code reports running totals for a chat, so Photon keeps
+  the change since the chat's last reply: fresh input, output, cache writes and cache reads (the CSV
+  has a column for each), subagents included.
+- **Share of the Claude plan.** Everyone on the server uses one subscription, and Claude only says how
+  much of its 5-hour and weekly limits the whole account has used (what `/usage` shows in Claude Code).
+  Photon splits that by what each person's and device's replies cost at API prices in the window: for
+  example "Laptop used 40% of the 62% spent this week". It's on Accounts → Usage (**Share of plan**),
+  the account page and Settings → Usage. The account's % comes from a request Claude Code marks
+  experimental: when it can't be read, shares are still shown without it. It also counts Claude used
+  outside Photon, so "of the plan" figures are an upper estimate.
+- **Limits as a share of the plan:** "% of plan, 5 hours" and "% of plan, week" stop someone (or a
+  device) once their estimated part of the plan's limit reaches it. They aren't checked while the
+  plan's % can't be read.
 - Usage is kept in `./data/web/usage.jsonl` for 400 days.
 
 ### Passkeys
@@ -345,7 +359,52 @@ server (and so the secret) could still rewrite it, so copy the file elsewhere if
 that can't be changed.
 
 Every role that can chat can ask Claude to read files or run commands in the container (Claude asks
-first unless the chat allows it). Only give accounts to people you'd trust with that.
+first unless the chat allows it). Only give accounts to people you'd trust with that, or turn on
+separate Linux users (below).
+
+### Separate Linux users
+
+Off by default. With it on, everyone still uses the server's one Claude sign-in, but each member and
+guest gets a Linux user of their own in the container and a folder, `./workspace/users/<username>`.
+Their chats' Claude Code, the other harnesses and git run as that user, so they can only open their
+own folder: not each other's, not the server's data, not the rest of `./workspace`. Admins keep
+running as the server and can open every folder, and so can you on the host (the folders give your
+`LC_GID` group read and write).
+
+To turn it on:
+
+1. Sign Claude in with an **auth token** (step 6) or a Console key. A browser sign-in stays in the
+   server's own files and renews itself there, so it can't be shared with other users.
+2. Add two lines to `.env`, so the container starts as root just long enough to set up the helper
+   that switches users (Photon itself still runs as `LC_UID`):
+
+   ```
+   LC_START_AS=0:0
+   LC_NO_NEW_PRIVILEGES=false
+   ```
+
+3. Update and restart: `git pull && docker compose up -d --build`.
+4. In Photon, **Accounts → Server → Separate Linux users → Turn on**.
+
+When it turns on, chats that aren't working restart as their owner (busy ones after their reply).
+Each person's projects in `./workspace` are copied into their folder (the originals stay), and their
+chats move there on their next message, with Claude's memory of the chat copied too. The list on
+the Server page shows each person's folder and what was copied.
+
+Good to know:
+
+- The disk under `./workspace` must support ACLs (ext4, xfs, btrfs and ZFS do). The Server page
+  says so when it can't.
+- People's users have uids 50000 to 59999 in the container. On the host their files show those
+  numbers as owners, with your group in the ACL (`getfacl` shows it).
+- Everyone's Claude Code gets the shared token or key in its environment, so someone determined can
+  read it from their own processes. Give accounts only to people you'd trust with the token.
+- Skills, connectors and the other harnesses' own sign-ins (OpenCode, Gemini, Codex) are the server's
+  and don't reach people's users. Harnesses Photon installed are readable by everyone.
+- People can see that other processes are running (`ps`), but not their files.
+- Turning it off runs everything as the server again. Chats that moved keep working, and Claude gets
+  the earlier messages again as context where its own memory of the chat stayed with the person's user.
+- Without the two `.env` lines, nothing changes: the container runs unprivileged as before.
 
 ## Keeping it running
 
@@ -419,7 +478,8 @@ proper icon and a **New chat** shortcut on a long press.
 | `LOCALCLAUDE_DATA` | `/data` | Where everything is kept. |
 | `LOCALCLAUDE_WORKSPACE` | `/workspace` | The folder Claude starts in, and where the folder browser opens. |
 | `LOCALCLAUDE_PORT` / `LOCALCLAUDE_HOST` | `8080` / `0.0.0.0` in Docker | Where it listens. Outside Docker the host defaults to `127.0.0.1`. |
-| `LOCALCLAUDE_TRUST_PROXY` | `1` in compose | Use Cloudflare's `CF-Connecting-IP` (or `X-Forwarded-For`) as the visitor's address for lockouts. Only set it behind a proxy. |
+| `LOCALCLAUDE_TRUST_PROXY` | `1` in compose | Use Cloudflare's `CF-Connecting-IP` (or `X-Forwarded-For`) as the visitor's address for lockouts, and Cloudflare's visitor location headers (`CF-IPCountry`, and `CF-IPCity`/`CF-Region` when *Add visitor location headers* is on) as each device's place. Only set it behind a proxy. |
+| `LOCALCLAUDE_PROXY_SECRET` | unset | 16+ characters shared with a Cloudflare Worker in front of the server. A request carrying it in `x-photon-proxy-secret` is believed about the visitor's address (`x-photon-ip`) and place (`x-photon-city`, `x-photon-region`, `x-photon-country`, URL-encoded). See *Usage by device* below. |
 | `LOCALCLAUDE_SETUP_CODE` | random | Fixes the first-time setup code instead of a random one. |
 | `LOCALCLAUDE_INSECURE_COOKIES` | off | Cookies without `Secure`, only for testing over plain HTTP on a LAN (not localhost, which works anyway). |
 | `LOCALCLAUDE_METRICS_TOKEN` | unset | Turns on `/metrics` for Prometheus, answered only with `Authorization: Bearer <token>`. |
@@ -438,3 +498,22 @@ LOCALCLAUDE_SECRET=... npx electron --no-sandbox --ozone-platform=headless --dis
 
 It listens on `http://127.0.0.1:8080`. Put a tunnel or a reverse proxy with HTTPS in front of it. Never
 expose it over plain HTTP.
+
+## Usage by device
+
+Settings → Usage, your account page and Accounts → Usage list each device with what it used and where it was used from. Admins can set limits per device (or a default for every device) under Accounts → Usage → By device; they're checked alongside the account's own limits.
+
+The place comes from the proxy in front. Behind Cloudflare with `LOCALCLAUDE_TRUST_PROXY=1`, the country always shows, and the city too once *Rules → Managed Transforms → Add visitor location headers* is on. Addresses that say where on their own show as *This computer*, *Local network* or *Tailscale*.
+
+When a Cloudflare Worker forwards to the server (for example through Tailscale Funnel), Cloudflare's headers don't reach it. Have the Worker send them, with a shared secret:
+
+```js
+// in the Worker's fetch(), before forwarding
+headers.set('x-photon-proxy-secret', env.PHOTON_PROXY_SECRET)
+headers.set('x-photon-ip', req.headers.get('cf-connecting-ip') ?? '')
+headers.set('x-photon-city', encodeURIComponent(req.cf?.city ?? ''))
+headers.set('x-photon-region', encodeURIComponent(req.cf?.region ?? ''))
+headers.set('x-photon-country', req.cf?.country ?? '')
+```
+
+Then set the same value as `LOCALCLAUDE_PROXY_SECRET` in the server's `.env` (`openssl rand -base64 32`) and as the Worker secret `PHOTON_PROXY_SECRET`. Sign-in lockouts then also see each visitor's own address instead of the Worker's.

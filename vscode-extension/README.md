@@ -5,26 +5,38 @@ self-hosted Photon, without the desktop app.
 
 ## Set up
 
-1. On your Photon server, open **Account → Apps: VS Code and the command line**, name a key, type your
-   authenticator code and **Make an app key** (it starts with `lca_` and is shown once).
-2. Install: `code --install-extension photon-vscode-0.1.0.vsix`.
-3. Run **Photon: Sign in** (command palette) and paste your server's address and the key.
+1. Install: `code --install-extension photon-vscode-0.2.0.vsix`.
+2. Click the Photon mark in the activity bar, then **Sign in with your browser**. Your Photon opens in the
+   browser: sign in there if you aren't already (password and authenticator, or a passkey), allow VS Code,
+   and you're sent straight back. VS Code keeps the app key it gets in its secret storage.
+3. No browser handy, or an older Photon? **Photon: Sign in with an app key**: on your Photon open
+   **Account → Apps**, make a key (it starts with `lca_`) and paste it.
 
-The key is kept in VS Code's secret storage. **Photon: Sign out** forgets it here; revoke it on the Account page
-to stop it everywhere.
+**Photon: Sign out** forgets the key here; revoke it on the Account page to stop it everywhere.
 
 ## Use
 
-- The **Photon** icon in the activity bar opens the chat panel: pick a chat or start one with **+**.
-- New chats start in the folder open in VS Code, which should be a folder on your server (VS Code over
-  Remote-SSH to that machine fits best), or in **Settings → Photon → Folder**.
+- **Where it opens.** The Photon side bar, an editor tab beside your code (**Ctrl+Alt+K**, or the Photon
+  button at the top right of the editor), or full screen (**Photon: Open full screen**, or ⤢ in the panel:
+  the tab fills the window and the side bars hide; press it again to put things back). Settings → Photon →
+  Open In picks where Ctrl+Alt+K goes. Each copy can show a different chat.
+- **Chats** are your Photon's own, the same ones you see in the browser, the app and on your phone. The
+  title at the top opens your chat history: search, switch, rename or delete. **New chat** starts one in the
+  folder open in VS Code (best with VS Code connected to the server over Remote-SSH) or in Settings →
+  Photon → Folder.
+- **The reply box.** Enter sends, Shift+Enter is a new line, Esc stops Claude. The model and mode are under
+  it; **Shift+Tab** cycles Ask first, Auto-edit, Plan and Auto. **+** adds files, the file chip adds the open
+  file (or the selection), you can paste screenshots, and drag files in with Shift held.
+- **Replies** stream in with Markdown, highlighted code (with Copy), tool steps you can open, to-do lists
+  and edits as diffs; **Diff** opens an edit in VS Code's diff editor, and file names open the file.
+- **Permission questions** show above the reply box: press **1**, **2** or **3**. To say no with a reason,
+  type it first, then press 3.
 - **Ctrl+Alt+P** (⌘⌥P) puts the selection, with its file and lines, in the reply box. In the explorer,
   right-click a file → **Add this file to the message**.
-- Tool calls show as rows you can open; a file Claude worked on opens in the editor when this window has it.
-  Permission requests show as **Allow / Always allow / Deny**. Mode and model are under the reply box.
 
-The panel only reaches chats: no settings, accounts or sign-ins. Everything else follows your account on the
-server (its role, features and limits), as in the browser.
+The panel follows your VS Code theme (light, dark and high contrast) with Photon's terracotta accent. It
+only reaches chats: no settings, accounts or sign-ins. Everything else follows your account on the server
+(its role, features and limits), as in the browser.
 
 ## Build
 
@@ -32,7 +44,7 @@ server (its role, features and limits), as in the browser.
 npm install
 npm run typecheck
 npm run build      # dist/extension.js and dist/webview.js
-npm run package    # photon-vscode-0.1.0.vsix
+npm run package    # photon-vscode-0.2.0.vsix
 ```
 
 It shares its client with the app: `src/shared/photonClient.ts` (address checks, app-key calls, the event

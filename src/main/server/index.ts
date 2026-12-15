@@ -14,15 +14,17 @@ import { log } from '../log'
 import { cleanUsername, passwordProblem, publicUser, SETTING_CHOICES, usernameProblem, WebAuth, type WebUser } from './auth'
 import { ChatOwners } from './owners'
 import { AuditLog, auditCsv, CATEGORY_LABEL, describe, describeCall, type AuditCategory, type AuditEntry, type AuditTarget } from './audit'
-import { dayStart, limitFromForm, monthStart, toCsv, UsageLog, type Quota } from './usage'
-import { describeAgent } from './devices'
+import { dayStart, emptyTotals, limitFromForm, monthStart, toCsv, UsageLog, type Quota, type UsageEvent } from './usage'
+import { describeAgent, placeFromHeaders, placeOfIp } from './devices'
+import type { WebDeviceUsage, WebPlanShare, WebUsagePeriod } from '../../shared/webUsage'
+import { PLAN_LABEL, PLAN_WINDOWS, PlanMeter, shares, type PlanWindowKey, type Share } from './planShare'
 import { PASSKEY_SCRIPT } from './passkeyScript'
 import { deviceName, PushStore, type PushSubscriptionJSON } from './push'
 import { OFFLINE_HTML, OFFLINE_JS, serviceWorker } from './pwa'
 import { LIMITS, RateLimiter } from './ratelimit'
 import { PASSKEY_ALGS, rpIdFor, verifyAssertion, verifyRegistration } from './webauthn'
 import { MIN_COMPRESS, StaticCache, compress, compressible, pickEncoding } from './compress'
-import { adminFeaturesPage, type FeatureFormView, sharePage, sharedChatPage, type LinkRow, type ShareRow, accountPage, adminActivityPage, type AuditRow, adminDevicesPage, adminPage, adminUsagePage, type QuotaForm, type UsageRow, invitePage, pendingPage, type DeviceRow, linkGonePage, loginPage, removeUserPage, setupPage, setupTotpPage, type AdminInviteRow, adminServerPage, type HealthInfo } from './pages'
+import { newTotpPage, adminFeaturesPage, type FeatureFormView, sharePage, sharedChatPage, type LinkRow, type ShareRow, accountPage, adminActivityPage, type AuditRow, adminDevicesPage, adminPage, adminUsagePage, type QuotaForm, type UsageRow, type DeviceUsageRow, type PlanShareView, type PlanShareRow, invitePage, pendingPage, type DeviceRow, linkGonePage, loginPage, removeUserPage, setupPage, setupTotpPage, type AdminInviteRow, adminServerPage, type HealthInfo, type LinuxUsersView, connectPage, connectDonePage, connectErrorPage } from './pages'
 import { ServerBackups, UpdateCheck, RELEASES_URL, folderSize, metricsText, type Metric } from './ops'
 import { chatIdOf, checkCall, filterResult, GUEST_QUIET, guestArgs, isAdminOnly, isUnattendedMode, maySee, ROLES, type Role, type Scope } from './roles'
 import { Workspaces, type ChatAccess, type ShareLevel } from './workspaces'
@@ -30,13 +32,16 @@ import { accessKey, emptyWhenOff, engineFeature, FeaturePolicy, featureArgs, fea
 import { FEATURE_KEYS, type FeatureAccess, type FeatureKey, type GuardOverride } from '../../shared/features'
 import { addMemory, editMemory, removeMemory, setMemory } from '../memory'
 import type { PersonalContext } from '../agent'
-import type { AgentEvent, AppSettings, MemoryItem, Project } from '../../shared/types'
+import type { AgentEvent, AppSettings, MemoryItem, PlanUsage, Project } from '../../shared/types'
 import { newTotpSecret, otpauthUrl, verifyTotp } from './totp'
 import { cleanVoiceChat } from '../../shared/voiceChat'
 import { SyncKeys, SyncTombstones } from './sync'
+import { clientKind, clientLabel, ConnectCodes, destination, handBack, keyName, parseAsk, type ConnectAsk } from './connect'
 import { CODEX_FEATURES } from '../../shared/codex'
 import { validChatId, type ChatSyncSide } from '../chatSync'
 import type { SyncChat } from '../../shared/sync'
+import { LinuxUsers, outsideProblem, ownFolderArgs } from './linuxUsers'
+import { insideDir, setRunAsResolver } from '../runAs'
 
 export type Handler = (...args: unknown[]) => unknown
 export type ProtocolHandler = (req: Request) => Response | Promise<Response>
@@ -82,6 +87,8 @@ export interface WebServerOptions {
   host: string
   /** trust Cloudflare / reverse-proxy headers for the visitor's address */
   trustProxy: boolean
+  /** a proxy that sends this (x-photon-proxy-secret) is believed about the visitor's address and place */
+  proxySecret?: string
   /** cookies without the Secure flag (only for plain-http testing on a LAN) */
   insecureCookies: boolean
   version: string
@@ -95,6 +102,18 @@ export interface WebServerOptions {
   publicUrl?: string
   /** chat sync with the desktop app (/sync/v1/…, signed in with a sync key from the Account page) */
   sync?: { side: ChatSyncSide; settings(): AppSettings }
+  /** whether the Claude sign-in reaches processes started as another Linux user (a token or a key, not a browser sign-in) */
+  signInTravels?: () => boolean
+  /** separate Linux users were turned on or off: chats restart under their new user */
+  onLinuxUsersChange?: () => void
+}
+
+/** What track() reads from the app's chat events. */
+interface TrackedEvent {
+  type?: string
+  sessionId?: string
+  info?: { model?: string; rateLimitType?: string; utilization?: number; resetsAt?: number }
+  stats?: { costUsd?: number; inputTokens?: number; outputTokens?: number; turnCostUsd?: number; cacheReadTokens?: number; cacheWriteTokens?: number }
 }
 
 interface CallContext {
@@ -163,12 +182,16 @@ const DEVICE_COOKIE = 'lc_device'
 const DEVICE_COOKIE_AGE = 400 * 86_400
 /** a passkey sign-in in progress (its challenge) */
 const PASSKEY_COOKIE = 'lc_pk'
+/** where to go after signing in (an app's approve page), for a few minutes */
+const NEXT_COOKIE = 'lc_next'
 const MAX_UPLOAD = 512 * 1024 * 1024
 
 export class WebServer {
   readonly auth: WebAuth
   readonly owners: ChatOwners
   readonly usage: UsageLog
+  /** the Claude plan's 5-hour and weekly % used, for each person's and device's share of it */
+  readonly plan: PlanMeter
   readonly auditLog: AuditLog
   readonly workspaces: Workspaces
   /** which features each role, person and device may use (Admin → Features) */
@@ -202,6 +225,8 @@ export class WebServer {
     messages: new RateLimiter(LIMITS.messages.max, LIMITS.messages.windowMs),
     uploads: new RateLimiter(LIMITS.uploads.max, LIMITS.uploads.windowMs),
     sync: new RateLimiter(LIMITS.api.max, LIMITS.api.windowMs),
+    /** apps trading a sign-in code for a key, per address */
+    connect: new RateLimiter(LIMITS.signIn.max, LIMITS.signIn.windowMs),
     typing: new RateLimiter(LIMITS.typing.max, LIMITS.typing.windowMs)
   }
   /** who sent the last message in each chat, so its reply's tokens count for them */
@@ -211,18 +236,31 @@ export class WebServer {
   /** quota warnings already shown today: user + limit + day */
   private warned = new Set<string>()
   private clients = new Map<string, Client>()
-  private picks = new Map<string, { resolve: (paths: string[] | null) => void; clientId?: string }>()
-  private downloads = new Map<string, { path: string; name: string; expires: number }>()
+  /** desktop apps listening for changes to their owner's chats (/sync/v1/events) */
+  private syncListeners = new Map<string, { userId: string; keyId: string; res: ServerResponse; ids: Set<string>; timer: NodeJS.Timeout | null; last: number }>()
+  /** browser sign-in for the desktop app, VS Code and the command line: codes waiting to be traded for a key */
+  private connectCodes = new ConnectCodes()
+  private picks = new Map<string, { resolve: (paths: string[] | null) => void; clientId?: string; userId?: string }>()
+  private downloads = new Map<string, { path: string; name: string; expires: number; userId?: string }>()
   private pendingSetup = new Map<string, PendingSignup>()
+  /** "Set up authenticator again": the new secret, per session, after the password or a passkey checked out */
+  private totpResets = new Map<string, { secret: string; expires: number; via: 'password' | 'passkey'; tries: number }>()
   private setupCode: string
   private uploadsDir: string
   readonly downloadsDir: string
   private indexHtml: string | null = null
+  /** separate Linux users for everyone but admins (Admin → Server) */
+  readonly linux: LinuxUsers
+  /** people whose projects were copied into their folder in this run */
+  private linuxCopied = new Set<string>()
 
   constructor(private o: WebServerOptions) {
     this.auth = new WebAuth(join(o.dataDir, 'web'), o.secret)
     this.owners = new ChatOwners(join(o.dataDir, 'web', 'owners.json'))
     this.usage = new UsageLog(join(o.dataDir, 'web', 'usage.jsonl'))
+    const readPlan = o.handlers.get('usage:get')
+    this.plan = new PlanMeter(readPlan ? () => Promise.resolve(readPlan() as Promise<PlanUsage>) : undefined)
+    this.usage.planWindow = (k) => this.plan.windows().find((w) => w.key === k)
     this.auditLog = new AuditLog(join(o.dataDir, 'web', 'audit.jsonl'), o.secret)
     this.workspaces = new Workspaces(join(o.dataDir, 'web', 'shares.json'))
     this.features = new FeaturePolicy(join(o.dataDir, 'web', 'features.json'))
@@ -251,6 +289,10 @@ export class WebServer {
     rmSync(this.downloadsDir, { recursive: true, force: true })
     mkdirSync(this.uploadsDir, { recursive: true })
     mkdirSync(this.downloadsDir, { recursive: true })
+    this.linux = new LinuxUsers(join(o.dataDir, 'web', 'linux-users.json'), { workspace: workspaceDir(), dataDir: o.dataDir })
+    this.linux.onChange = () => o.onLinuxUsersChange?.()
+    // a chat's Claude Code, harness and git run as its owner's Linux user, while that's on
+    setRunAsResolver({ forChat: (id) => this.linux.forUser(this.auth.getUser(this.chatOwner(id))), forPath: (p) => this.linux.forPath(p) })
     this.setupCode = process.env.LOCALCLAUDE_SETUP_CODE || randomBytes(9).toString('base64url')
     this.registerChannels()
     this.recoverIfAsked()
@@ -259,7 +301,10 @@ export class WebServer {
 
   // ---------------------------------------------------------------- events to browsers
   broadcast(channel: string, payload: unknown): void {
-    if (channel === 'agent:event') this.track(payload as { type?: string; sessionId?: string; info?: { model?: string }; stats?: { costUsd?: number; inputTokens?: number; outputTokens?: number } })
+    if (channel === 'agent:event') {
+      this.track(payload as TrackedEvent)
+      this.tellSyncListeners(payload as { sessionId?: string; meta?: { id?: string } })
+    }
     const e = (channel === 'agent:event' ? payload : null) as { type?: string; requestId?: string; request?: { requestId: string; sessionId: string }; meta?: { id: string } } | null
     if (e?.type === 'permission' && e.request) this.permChat.set(e.request.requestId, e.request.sessionId)
     // a cancelled prompt goes to whoever could see the prompt
@@ -288,18 +333,26 @@ export class WebServer {
     }
   }
 
-  /** To the browser tab that made the current call (or every tab when there isn't one). */
+  /**
+   * To the browser tab that made the current call. When that tab isn't known (no stream yet, or a stale id after a
+   * reconnect), to the caller's own tabs only: downloads and pickers must never reach someone else.
+   */
   toCaller(channel: string, payload: unknown): void {
-    const id = ctx.getStore()?.clientId
-    const c = id ? this.clients.get(id) : undefined
-    if (c) c.res.write(`data: ${encodeWire({ ch: channel, payload })}\n\n`)
-    else this.broadcast(channel, payload)
+    const store = ctx.getStore()
+    const data = `data: ${encodeWire({ ch: channel, payload })}\n\n`
+    const c = store?.clientId ? this.clients.get(store.clientId) : undefined
+    if (c) return void c.res.write(data)
+    const userId = store?.user?.id
+    if (!userId) return
+    for (const t of this.clients.values()) if (t.userId === userId) t.res.write(data)
   }
 
   /** Count a finished reply for whoever sent the message; remember each chat's model. */
-  private track(e: { type?: string; sessionId?: string; info?: { model?: string }; stats?: { costUsd?: number; inputTokens?: number; outputTokens?: number } }): void {
+  private track(e: TrackedEvent): void {
     if (!e?.sessionId) return
     if (e.type === 'init' && e.info?.model) this.chatModel.set(e.sessionId, e.info.model)
+    // Claude Code's note on the plan's limits, sent with replies: keeps the plan's % current between reads
+    if (e.type === 'rate-limit') return this.plan.note(e.info)
     if (e.type !== 'turn-done' || !e.stats) return
     const sender = this.lastSender.get(e.sessionId)
     const userId = sender?.userId ?? this.owners.owner(e.sessionId)
@@ -307,6 +360,11 @@ export class WebServer {
     const engine = sender?.engine ?? 'claude'
     const inTok = Math.max(0, Number(e.stats.inputTokens) || 0)
     const outTok = Math.max(0, Number(e.stats.outputTokens) || 0)
+    const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined)
+    // this reply's own cost; costUsd is Claude Code's running total for the chat (other engines report per reply)
+    const reported = num(e.stats.turnCostUsd) ?? Math.max(0, Number(e.stats.costUsd) || 0)
+    const cr = num(e.stats.cacheReadTokens)
+    const cw = num(e.stats.cacheWriteTokens)
     this.usage.add({
       t: Date.now(),
       kind: 'turn',
@@ -317,25 +375,89 @@ export class WebServer {
       model: this.chatModel.get(e.sessionId) || sender?.model || 'default',
       in: inTok,
       out: outTok,
-      cost: this.usage.cost(engine, Math.max(0, Number(e.stats.costUsd) || 0), inTok, outTok)
+      ...(cr !== undefined ? { cr } : {}),
+      ...(cw !== undefined ? { cw } : {}),
+      cost: this.usage.cost(engine, reported, inTok, outTok)
     })
+  }
+
+  /** Whether any limit is set as a share of the Claude plan. */
+  private hasPlanLimits(): boolean {
+    const st = this.usage.settings
+    return [...Object.values(st.roles), ...Object.values(st.users), st.deviceDefault, ...Object.values(st.devices)].some((q) => !!(q?.sessionPlanPct || q?.weeklyPlanPct))
+  }
+
+  /**
+   * Each person's (admins) and device's share of the Claude plan's 5-hour and weekly windows: their part
+   * of what replies here cost in the window, and that part of the account's % used. With `userId`, only
+   * that person's devices (their share is still of everyone's use, since everyone shares the plan).
+   */
+  private planView(o: { userId?: string; currentDevice?: string }): PlanShareView {
+    const now = Date.now()
+    const status = this.plan.status()
+    const wins = this.plan.windows(now)
+    const per = Object.fromEntries(
+      wins.map((w) => {
+        const ev = this.usage.since(w.start)
+        return [w.key, { total: shares(ev, () => '', w.utilization).total, people: shares(ev, (e) => e.userId, w.utilization).by, devices: shares(ev, (e) => e.deviceId ?? '', w.utilization).by }]
+      })
+    ) as Record<PlanWindowKey, { total: number; people: Map<string, Share>; devices: Map<string, Share> }>
+    const row = (key: string, label: string, detail: string | undefined, pick: 'people' | 'devices', current?: boolean): PlanShareRow => ({
+      key,
+      label,
+      detail,
+      current,
+      by: Object.fromEntries(PLAN_WINDOWS.map((k) => [k, per[k][pick].get(key)])) as PlanShareRow['by']
+    })
+    const used = (r: PlanShareRow): number => PLAN_WINDOWS.reduce((n, k) => n + (r.by[k]?.cost ?? 0), 0)
+    const people = o.userId ? undefined : this.auth.listUsers().map((u) => row(u.id, u.name, u.username, 'people')).filter((r) => used(r) > 0)
+    const deviceKeys = new Set<string>()
+    for (const k of PLAN_WINDOWS) for (const d of per[k].devices.keys()) deviceKeys.add(d)
+    const mine = o.userId ? new Set(this.usage.since(Math.min(...wins.map((w) => w.start)), o.userId).map((e) => e.deviceId ?? '')) : undefined
+    const devices = [...deviceKeys]
+      .filter((k) => !mine || mine.has(k))
+      .map((k) => {
+        const owner = k && !k.startsWith('key:') ? this.auth.getDevice(k)?.userId : k.startsWith('key:') ? this.appKeys.byId(k.slice(4))?.userId : undefined
+        const ownerName = !o.userId && owner ? this.auth.getUser(owner)?.username : undefined
+        return row(k, k ? this.deviceLabel(k) : 'Before devices were counted', ownerName, 'devices', k === o.currentDevice)
+      })
+    const byWeek = (a: PlanShareRow, b: PlanShareRow): number => (b.by.seven_day?.cost ?? 0) - (a.by.seven_day?.cost ?? 0) || (b.by.five_hour?.cost ?? 0) - (a.by.five_hour?.cost ?? 0)
+    return {
+      ...status,
+      windows: wins.map((w) => ({ key: w.key, label: PLAN_LABEL[w.key], utilization: w.utilization, resetsAt: w.resetsAt, total: per[w.key].total })),
+      people: people?.sort(byWeek),
+      devices: devices.sort(byWeek),
+      you: o.userId ? row(o.userId, 'You', undefined, 'people').by : undefined
+    }
   }
 
   /** Before a message is sent: refuse it over a limit, warn once a day near one, and count it. */
   private async beforeSend(user: WebUser, deviceId: string, args: unknown[]): Promise<string | null> {
     const chatId = (args[0] as { sessionId?: string } | undefined)?.sessionId
     if (typeof chatId !== 'string') return null
-    const q = this.usage.check(user.id, user.role)
+    // limits set as a share of the plan need the plan's % used: read it again if it's old
+    if (this.hasPlanLimits()) await this.plan.fresh(4000)
+    const q = this.usage.check(user.id, user.role, Date.now(), deviceId)
     if (q.state === 'blocked') {
-      log('info', `web: ${user.username} reached ${q.what}`)
-      this.record('limit.reached', { user, deviceId, detail: q.what, dedupe: `limit|${user.id}|${q.what}` })
-      return `You've reached ${q.what}. Ask an admin to raise it, or try again ${q.what.includes('month') ? 'next month (months start on the 1st, UTC)' : 'tomorrow (days start at midnight UTC)'}.`
+      const dev = q.device ? this.deviceLabel(deviceId) : ''
+      log('info', `web: ${user.username} reached ${q.what}${dev ? ` (${dev})` : ''}`)
+      this.record('limit.reached', { user, deviceId, detail: q.what + (dev ? ` (${dev})` : ''), dedupe: `limit|${user.id}|${q.device ? deviceId : ''}|${q.what}` })
+      const later = q.what.includes('5-hour')
+        ? 'once the plan’s 5-hour window resets'
+        : q.what.includes('weekly')
+          ? 'once the plan’s weekly limit resets'
+          : q.what.includes('month')
+            ? 'next month (months start on the 1st, UTC)'
+            : 'tomorrow (days start at midnight UTC)'
+      return q.device
+        ? `This device has reached ${q.what.replace('this device’s', 'its')}. Use another device, ask an admin to raise it, or try again ${later}.`
+        : `You've reached ${q.what}. Ask an admin to raise it, or try again ${later}.`
     }
     if (q.state === 'warn') {
-      const key = `${user.id}|${q.what}|${dayStart(Date.now())}`
+      const key = `${user.id}|${q.device ? deviceId : ''}|${q.what}|${dayStart(Date.now())}`
       if (!this.warned.has(key)) {
         this.warned.add(key)
-        this.toCaller('web:notice', { text: `You've used ${Math.floor(q.pct * 100)}% of ${q.what}.`, link: { href: '/account', label: 'See usage' } })
+        this.toCaller('web:notice', { text: `You've used ${Math.floor(q.pct * 100)}% of ${q.what}.`, link: { href: '/account#by-device', label: 'See usage' } })
       }
     }
     const metas = (await this.o.handlers.get('sessions:list')?.()) as { id: string; engine?: string; model?: string; permissionMode?: string }[] | undefined
@@ -470,8 +592,8 @@ export class WebServer {
     const access = this.accessFor(user, deviceId)
     if (!access.features.scheduled) return featureOffText('scheduled', this.offByDevice(user, deviceId, 'scheduled'))
     if (research && !access.features.research) return featureOffText('research', this.offByDevice(user, deviceId, 'research'))
-    const q = this.usage.check(user.id, user.role)
-    if (q.state === 'blocked') return `Its owner has reached ${q.what}.`
+    const q = this.usage.check(user.id, user.role, Date.now(), deviceId)
+    if (q.state === 'blocked') return q.device ? `The device it was set up on has reached ${q.what.replace('this device’s', 'its')}.` : `Its owner has reached ${q.what}.`
     return null
   }
 
@@ -483,6 +605,7 @@ export class WebServer {
     const user = this.auth.getUser(userId)
     if (!user) return
     this.owners.set(chatId, userId)
+    this.tellSyncListeners({ sessionId: chatId })
     const metas = (await this.o.handlers.get('sessions:list')?.()) as SessionMetaLite[] | undefined
     const meta = metas?.find((m) => m.id === chatId)
     if (meta) await this.applyOwnDefaults(meta, user, deviceId)
@@ -527,6 +650,8 @@ export class WebServer {
 
   /** The settings someone sees: the server's, with their own on top. */
   private settingsFor(user: WebUser, base: AppSettings): AppSettings {
+    const home = this.linux.isolated(user) ? this.linux.forUser(user)?.home : undefined
+    if (home) base = { ...base, defaultCwd: home }
     if (!this.o.personal) return base
     return withCodex({ ...base, userName: user.name }, this.o.personal.getUserSettings(user.id)) as AppSettings
   }
@@ -545,6 +670,10 @@ export class WebServer {
       const a = args.slice(0, n)
       while (a.length < n) a.push(undefined)
       return { value: await fn(...a, user.id) }
+    }
+    if (ch === 'web:usage') {
+      await this.plan.fresh()
+      return { value: this.myDeviceUsage(user, deviceId) }
     }
     const p = this.o.personal
     if (!p) return undefined
@@ -677,7 +806,44 @@ export class WebServer {
   }
 
   private async serverHtml(extra: { notice?: string; error?: string } = {}): Promise<string> {
-    return adminServerPage({ info: await this.health(), pendingDevices: this.auth.listDevices().filter((d) => d.status === 'pending').length, ...extra })
+    return adminServerPage({ info: await this.health(), pendingDevices: this.auth.listDevices().filter((d) => d.status === 'pending').length, linux: this.linuxView(), ...extra })
+  }
+
+  /** Separate Linux users, for Admin → Server. */
+  private linuxView(): LinuxUsersView {
+    const a = this.linux.availability()
+    const people = this.linux.people().flatMap((p) => {
+      const u = this.auth.getUser(p.userId)
+      return u ? [{ username: u.username, role: u.role, uid: p.uid, folder: p.folder, note: p.note }] : []
+    })
+    return { available: a.ok, why: a.why, on: this.linux.on, savedOn: this.linux.savedOn, signInTravels: this.o.signInTravels?.() ?? false, usersDir: this.linux.usersDir, people }
+  }
+
+  /** Turn separate Linux users on: everyone but admins gets their own user and folder, with their projects copied in. */
+  private async linuxOn(): Promise<string | null> {
+    if (!(this.o.signInTravels?.() ?? false))
+      return 'Claude is signed in through the browser on this server, and that sign-in can’t be shared with other Linux users. Sign in with a token from `claude setup-token` (Settings → Account) first.'
+    const problem = this.linux.setEnabled(true)
+    if (problem) return problem
+    await this.linuxMoveProjects()
+    return null
+  }
+
+  /** Copy the folders of everyone's projects into their own folder (the originals stay). */
+  private async linuxMoveProjects(only?: string): Promise<void> {
+    const projects = ((await this.o.handlers.get('projects:list')?.()) as { id: string; cwd?: string; dirs?: string[] }[] | undefined) ?? []
+    const update = this.o.handlers.get('projects:update')
+    for (const pu of this.auth.listUsers()) {
+      if (only && pu.id !== only) continue
+      const u = this.auth.getUser(pu.id)
+      if (!u || !this.linux.isolated(u)) continue
+      const theirs = projects.filter((p) => this.workspaces.projectOwner(p.id) === u.id)
+      try {
+        await this.linux.moveProjects(u, theirs, async (id, patch) => update?.(id, patch))
+      } catch (e) {
+        log('error', `separate Linux users: copying ${u.username}'s projects failed:`, e)
+      }
+    }
   }
 
   /** Numbers for Prometheus, behind a bearer token (off without one). */
@@ -789,7 +955,7 @@ export class WebServer {
     const found = this.workspaces.openLink(token)
     const chat = found ? await this.chatMeta(found.chatId) : undefined
     if (!found || !chat) {
-      this.auth.recordFailure(ip)
+      this.auth.recordFailure(ip, undefined, { global: false })
       return html(res, 404, linkGonePage())
     }
     const history = ((await this.o.handlers.get('sessions:history')?.(chat.id)) ?? []) as { role: string; parts: { kind: string; text?: string; name?: string }[]; parentToolUseId?: string | null }[]
@@ -836,6 +1002,7 @@ export class WebServer {
     if (!this.clients.size) return Promise.resolve(null)
     const id = randomBytes(8).toString('hex')
     const clientId = ctx.getStore()?.clientId
+    const userId = ctx.getStore()?.user?.id
     return new Promise((res) => {
       const timer = setTimeout(() => this.finishPick(id, null), 15 * 60_000)
       this.picks.set(id, {
@@ -843,15 +1010,18 @@ export class WebServer {
           clearTimeout(timer)
           res(p)
         },
-        clientId
+        clientId,
+        userId
       })
       this.toCaller('web:pick', { id, kind, ...opts })
     })
   }
 
-  private finishPick(id: string, paths: string[] | null): void {
+  private finishPick(id: string, paths: string[] | null, by?: string): void {
     const p = this.picks.get(id)
     if (!p) return
+    // only the person the picker was shown to may answer it
+    if (by !== undefined && p.userId && p.userId !== by) return
     this.picks.delete(id)
     p.resolve(paths)
   }
@@ -870,7 +1040,7 @@ export class WebServer {
   offerDownload(path: string): void {
     if (!existsSync(path) || !statSync(path).isFile()) return
     const token = randomBytes(18).toString('base64url')
-    this.downloads.set(token, { path, name: basename(path), expires: Date.now() + 3600_000 })
+    this.downloads.set(token, { path, name: basename(path), expires: Date.now() + 3600_000, userId: ctx.getStore()?.user?.id })
     this.toCaller('web:download', { url: `/api/download/${token}`, name: basename(path) })
   }
 
@@ -884,18 +1054,29 @@ export class WebServer {
 
   private registerChannels(): void {
     const h = this.o.handlers
-    h.set('web:pickResult', (id, paths) => this.finishPick(String(id), Array.isArray(paths) ? paths.map(String) : null))
+    h.set('web:pickResult', (id, paths) => this.finishPick(String(id), Array.isArray(paths) ? paths.map(String) : null, ctx.getStore()?.user?.id ?? ''))
     h.set('web:session', () => {
       const c = ctx.getStore()
       return c?.user ? { user: publicUser(c.user), version: this.o.version, features: this.accessFor(c.user, c.deviceId) } : null
     })
     // answered for each person in personalCall; registered so the call is known
     h.set('web:push', () => null)
-    h.set('web:listDir', (p) => listDir(typeof p === 'string' && p ? p : workspaceDir()))
+    h.set('web:usage', () => null)
+    // someone with their own Linux user starts in their own folder, and can't go up from it
+    const homeOf = (): string | undefined => {
+      const u = ctx.getStore()?.user
+      return u && this.linux.isolated(u) ? this.linux.forUser(u)?.home : undefined
+    }
+    h.set('web:listDir', (p) => {
+      const home = homeOf()
+      const out = listDir(typeof p === 'string' && p ? p : home || workspaceDir())
+      if (home && resolve(out.path) === resolve(home)) out.parent = null
+      return out
+    })
     h.set('web:mkdir', (parent, name) => {
       const n = String(name)
       if (!n || /[\\/]/.test(n) || n === '.' || n === '..') throw new Error('Not a valid folder name')
-      const dir = join(resolve(String(parent || workspaceDir())), n)
+      const dir = join(resolve(String(parent || homeOf() || workspaceDir())), n)
       mkdirSync(dir, { recursive: true })
       return dir
     })
@@ -918,6 +1099,7 @@ export class WebServer {
       for (const [t, d] of this.downloads) if (d.expires < now) this.downloads.delete(t)
       for (const [t, s] of this.pendingSetup) if (s.expires < now) this.pendingSetup.delete(t)
       for (const [t, c] of this.pkChallenges) if (c.expires < now) this.pkChallenges.delete(t)
+      for (const [t, r] of this.totpResets) if (r.expires < now) this.totpResets.delete(t)
     }, 25_000).unref()
     // once an hour: the daily server backup and the daily check for a newer release
     const hourly = (): void => {
@@ -942,6 +1124,10 @@ export class WebServer {
   }
 
   private ip(req: IncomingMessage): string {
+    if (this.fromOwnProxy(req)) {
+      const v = req.headers['x-photon-ip']
+      if (typeof v === 'string' && /^[0-9a-f:.]{2,45}$/i.test(v.trim())) return v.trim()
+    }
     if (this.o.trustProxy) {
       const cf = req.headers['cf-connecting-ip']
       if (typeof cf === 'string' && cf) return cf
@@ -949,6 +1135,18 @@ export class WebServer {
       if (typeof xff === 'string' && xff) return xff.split(',')[0].trim()
     }
     return req.socket.remoteAddress ?? 'unknown'
+  }
+
+  /** The request came through our own Worker (it sent the shared proxy secret). */
+  private fromOwnProxy(req: IncomingMessage): boolean {
+    const v = req.headers['x-photon-proxy-secret']
+    if (!this.o.proxySecret || typeof v !== 'string' || v.length !== this.o.proxySecret.length) return false
+    return timingSafeEqual(Buffer.from(v), Buffer.from(this.o.proxySecret))
+  }
+
+  /** Where a request came from, when the proxy in front says ("Chennai, India"). */
+  private place(req: IncomingMessage): string {
+    return placeFromHeaders(req.headers, { trustProxy: this.o.trustProxy, proxySecret: this.fromOwnProxy(req) ? this.o.proxySecret : undefined })
   }
 
   private cookie(name: string, value: string, maxAge: number | null): string {
@@ -1020,6 +1218,8 @@ export class WebServer {
 
     // ---- chat sync with the desktop app (a sync key, not a session cookie)
     if (path.startsWith('/sync/')) return this.syncRoute(req, res, path, method, url)
+    // ---- browser sign-in for apps: the app trades its one-time code for a key (no cookie: the code is the proof)
+    if (path === '/connect/token') return this.connectToken(req, res, method)
     // ---- the VS Code extension and the command line (an app key, not a session cookie)
     if (path.startsWith('/client/v1/')) return this.clientRoute(req, res, path, method)
 
@@ -1064,6 +1264,8 @@ export class WebServer {
     const signed = this.auth.check(token)
     if (!signed) {
       if (path.startsWith('/api/') || path.startsWith('/proto/')) return send(res, 401, 'application/json', '{"error":"signed out"}')
+      // an app asking to sign in: back to its approve page after signing in
+      if (path === '/connect' && method === 'GET' && url.search.length < 3000) res.setHeader('Set-Cookie', this.cookie(NEXT_COOKIE, encodeURIComponent(path + url.search), 15 * 60))
       return redirect(res, '/login')
     }
     const { session, user } = signed
@@ -1074,6 +1276,7 @@ export class WebServer {
       if (d.token) res.setHeader('Set-Cookie', this.cookie(DEVICE_COOKIE, d.token, DEVICE_COOKIE_AGE))
     }
     const deviceId = session.deviceId!
+    this.auth.notePlace(deviceId, this.place(req))
 
     // ---- a new device waiting for an admin: only the waiting page
     if (signed.pending) {
@@ -1084,6 +1287,7 @@ export class WebServer {
     if (path === '/pending') return redirect(res, '/')
 
     // ---- signed in
+    if (path === '/connect') return this.connectRoute(req, res, method, url, user, deviceId)
     if (path === '/api/session') return json(res, 200, { ok: true, shared: session.shared, version: this.o.version, user: publicUser(user) })
     if (path === '/logout-all' && method === 'POST') {
       if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
@@ -1092,6 +1296,7 @@ export class WebServer {
       res.setHeader('Set-Cookie', this.cookie(COOKIE, '', 0))
       return redirect(res, '/login')
     }
+    if (path === '/account' && method === 'GET') await this.plan.fresh()
     if (path === '/account' && method === 'GET') return html(res, 200, this.accountHtml(user, deviceId, url.searchParams.get('passkey') === 'added' ? 'Passkey added. Next time you can use “Sign in with a passkey”.' : undefined))
     if (path === '/account/passkey/options' && method === 'POST') return this.passkeyRegisterOptions(req, res, user, signed.hash)
     if (path === '/account/passkey/register' && method === 'POST') return this.passkeyRegister(req, res, user, deviceId, signed.hash)
@@ -1111,6 +1316,10 @@ export class WebServer {
         return html(res, 200, this.accountHtml(user, deviceId, `${k.name} is removed. Also delete it from your device or password manager.`))
       }
       return redirect(res, '/account')
+    }
+    if (path.startsWith('/account/totp')) {
+      const done = await this.totpResetRoute(req, res, path, method, user, deviceId, signed.hash)
+      if (done !== false) return
     }
     if (path === '/account/backup-codes' && method === 'POST') {
       if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
@@ -1134,6 +1343,7 @@ export class WebServer {
       if (f.action === 'revoke') {
         const row = this.syncKeys.revoke(user.id, f.id ?? '')
         if (!row) return html(res, 404, this.accountHtml(user, deviceId, undefined, 'That sync key no longer exists.'))
+        this.dropSyncListeners(user.id, row.id)
         this.record('sync.key.revoked', { req, user, deviceId, detail: row.name })
         return html(res, 200, this.accountHtml(user, deviceId, `${row.name} can no longer sync. Disconnect it in its Settings → Sync too.`))
       }
@@ -1258,7 +1468,7 @@ export class WebServer {
       }
       if (path === '/api/invoke' && method === 'POST') return this.invoke(req, res, user, deviceId)
       if (path === '/api/upload' && method === 'POST') return this.upload(req, res, url)
-      if (path.startsWith('/api/download/') && method === 'GET') return this.download(res, path.slice('/api/download/'.length))
+      if (path.startsWith('/api/download/') && method === 'GET') return this.download(res, path.slice('/api/download/'.length), user)
       return send(res, 404, 'text/plain', 'Not found')
     }
 
@@ -1279,9 +1489,12 @@ export class WebServer {
     const usage = {
       today: this.usage.totals(this.usage.since(dayStart(now), user.id)),
       month: this.usage.totals(this.usage.since(monthStart(now), user.id)),
-      bars: this.usage.progress(user.id, user.role, now)
+      bars: this.usage.progress(user.id, user.role, now),
+      devices: this.deviceUsageRows(monthStart(now), { userId: user.id, currentDevice }),
+      admin: user.role === 'admin',
+      plan: this.planView({ userId: user.id, currentDevice })
     }
-    return accountPage({ user, devices: this.deviceRows(user.id, currentDevice), usage, activity: this.auditRows(this.auditLog.forUser(user.id)), passkeys: this.auth.listPasskeys(user.id), backup: { ...this.auth.backupCodesLeft(user.id), fresh: freshBackupCodes }, sync: this.o.sync && user.role !== 'guest' ? { keys: this.syncKeys.list(user.id), fresh: freshSyncKey, address: this.o.publicUrl || this.lastOrigin } : undefined, apps: user.role !== 'guest' ? { keys: this.appKeys.list(user.id), fresh: freshAppKey, address: this.o.publicUrl || this.lastOrigin } : undefined, notice, error })
+    return accountPage({ user, devices: this.deviceRows(user.id, currentDevice), usage, activity: this.auditRows(this.auditLog.forUser(user.id)), passkeys: this.auth.listPasskeys(user.id), authenticator: { passkey: this.auth.listPasskeys(user.id).length > 0 }, backup: { ...this.auth.backupCodesLeft(user.id), fresh: freshBackupCodes }, sync: this.o.sync && user.role !== 'guest' ? { keys: this.syncKeys.list(user.id), fresh: freshSyncKey, address: this.o.publicUrl || this.lastOrigin } : undefined, apps: user.role !== 'guest' ? { keys: this.appKeys.list(user.id), fresh: freshAppKey, address: this.o.publicUrl || this.lastOrigin } : undefined, notice, error })
   }
 
   private auditRows(entries: AuditEntry[]): AuditRow[] {
@@ -1330,6 +1543,7 @@ export class WebServer {
       name: this.auth.deviceName(d),
       detail: describeAgent(d.agent).label,
       ip: d.ip,
+      place: d.place || placeOfIp(d.ip),
       firstSeen: d.firstSeen,
       lastSeen: d.lastSeen,
       status: d.status,
@@ -1338,6 +1552,125 @@ export class WebServer {
       current: d.id === currentDevice,
       owner: userId ? undefined : (this.auth.getUser(d.userId)?.username ?? '?')
     }))
+  }
+
+  /** A device's name for messages and the activity log: its own name, or its app key's. */
+  private deviceLabel(id: string | undefined): string {
+    if (!id) return 'Unknown device'
+    if (id.startsWith('key:')) {
+      const k = this.appKeys.byId(id.slice(4))
+      return k ? `${k.name} (app key)` : 'A removed app key'
+    }
+    const d = this.auth.getDevice(id)
+    return d ? this.auth.deviceName(d) : 'A forgotten device'
+  }
+
+  /**
+   * The "By device" rows: every device (of one person, or everyone's) with what it used since `from`,
+   * plus app keys and forgotten devices that used something. Most used first, then most recently seen.
+   */
+  private deviceUsageRows(from: number, o: { userId?: string; currentDevice?: string; forms?: boolean }): DeviceUsageRow[] {
+    const now = Date.now()
+    const events = this.usage.since(from, o.userId)
+    const byDevice = this.usage.groupBy(events, (e) => e.deviceId ?? '')
+    const todayBy = this.usage.groupBy(
+      events.filter((e) => e.t >= dayStart(now)),
+      (e) => e.deviceId ?? ''
+    )
+    const all = this.usage.totals(events)
+    const allTokens = all.in + all.out
+    // a device's share is of the estimated cost (cache reads are most tokens but cost a tenth as much); tokens when nothing has a cost
+    const shareOf = (t: { in: number; out: number; cost: number }): number => (all.cost > 0 ? t.cost / all.cost : allTokens ? (t.in + t.out) / allTokens : 0)
+    const online = new Set([...this.clients.values()].map((c) => c.deviceId))
+    const rows: DeviceUsageRow[] = []
+    const seen = new Set<string>()
+    const form = (key: string, label: string): QuotaForm | undefined => {
+      if (!o.forms) return undefined
+      const own = this.usage.settings.devices[key]
+      return { scope: 'device:' + key, label, quota: own ?? this.usage.settings.deviceDefault ?? {}, inherited: !own }
+    }
+    const add = (r: Omit<DeviceUsageRow, 'totals' | 'today' | 'share' | 'bars' | 'quota'>): void => {
+      seen.add(r.key)
+      const totals = byDevice.get(r.key) ?? emptyTotals()
+      rows.push({
+        ...r,
+        totals,
+        today: todayBy.get(r.key) ?? emptyTotals(),
+        share: shareOf(totals),
+        bars: r.key ? this.usage.deviceProgress(r.key, now) : [],
+        quota: r.key ? form(r.key, r.name) : undefined
+      })
+    }
+    for (const d of this.auth.listDevices(o.userId))
+      add({
+        key: d.id,
+        name: this.auth.deviceName(d),
+        detail: describeAgent(d.agent).label,
+        place: d.place || placeOfIp(d.ip),
+        owner: o.userId ? undefined : this.auth.getUser(d.userId)?.username,
+        lastSeen: d.lastSeen,
+        current: d.id === o.currentDevice,
+        online: online.has(d.id),
+        status: d.status
+      })
+    const keyOwners = o.userId ? [o.userId] : this.auth.listUsers().map((u) => u.id)
+    for (const uid of keyOwners)
+      for (const k of this.appKeys.list(uid))
+        if (byDevice.has('key:' + k.id) || this.usage.settings.devices['key:' + k.id])
+          add({ key: 'key:' + k.id, name: k.name, detail: 'App key', place: '', owner: o.userId ? undefined : this.auth.getUser(uid)?.username, lastSeen: k.lastUsedAt })
+    for (const [key] of byDevice)
+      if (!seen.has(key))
+        add({ key, name: key ? (key.startsWith('key:') ? 'A removed app key' : 'A forgotten device') : 'Before devices were counted', detail: '', place: '', owner: o.userId ? undefined : this.ownerOfEvents(events, key) })
+    const tok = (r: DeviceUsageRow): number => r.totals.in + r.totals.out
+    return rows.sort((a, b) => tok(b) - tok(a) || b.totals.messages - a.totals.messages || (b.lastSeen ?? 0) - (a.lastSeen ?? 0))
+  }
+
+  /** Settings → Usage in the browser version: what each of your devices used today, in 7 and in 30 days. */
+  private myDeviceUsage(user: WebUser, deviceId?: string): WebDeviceUsage {
+    const now = Date.now()
+    const periods = { today: dayStart(now), week: dayStart(now) - 6 * 86_400_000, month: dayStart(now) - 29 * 86_400_000 }
+    const rows = Object.fromEntries(Object.entries(periods).map(([k, from]) => [k, new Map(this.deviceUsageRows(from, { userId: user.id, currentDevice: deviceId }).map((r) => [r.key, r]))])) as Record<keyof typeof periods, Map<string, DeviceUsageRow>>
+    const t = (r?: DeviceUsageRow): WebUsagePeriod => ({ messages: r?.totals.messages ?? 0, tokens: (r?.totals.in ?? 0) + (r?.totals.out ?? 0), cost: r?.totals.cost ?? 0, share: r?.share ?? 0 })
+    return {
+      account: this.usage.progress(user.id, user.role, now),
+      devices: [...rows.month.values()].map((r) => ({
+        id: r.key,
+        name: r.name,
+        detail: r.detail,
+        place: r.place,
+        lastSeen: r.lastSeen,
+        current: !!r.current,
+        online: !!r.online,
+        today: t(rows.today.get(r.key)),
+        week: t(rows.week.get(r.key)),
+        month: t(r),
+        limits: r.bars
+      })),
+      manage: user.role === 'admin' ? '/admin/usage#by-device' : '/account#by-device',
+      plan: this.webPlan(user, deviceId)
+    }
+  }
+
+  /** Settings → Usage: your and each of your devices' share of the Claude plan. */
+  private webPlan(user: WebUser, deviceId?: string): WebPlanShare {
+    const v = this.planView({ userId: user.id, currentDevice: deviceId })
+    return {
+      available: v.available,
+      error: v.error,
+      windows: v.windows.map((w) => ({
+        key: w.key,
+        label: w.label,
+        utilization: w.utilization,
+        resetsAt: w.resetsAt,
+        you: v.you?.[w.key] ?? null,
+        devices: v.devices.map((d) => ({ id: d.key, share: d.by[w.key] ?? null }))
+      }))
+    }
+  }
+
+  private ownerOfEvents(events: UsageEvent[], deviceKey: string): string | undefined {
+    const e = events.find((x) => (x.deviceId ?? '') === deviceKey)
+    return e ? this.auth.getUser(e.userId)?.username : undefined
   }
 
   // ---------------------------------------------------------------- admin pages
@@ -1472,12 +1805,11 @@ export class WebServer {
     return adminDevicesPage({ devices: this.deviceRows(undefined, currentDevice), rules: { ...this.auth.settings, choices: SETTING_CHOICES }, ...extra })
   }
 
-  private usageHtml(days: number, extra: { notice?: string; error?: string } = {}): string {
+  private usageHtml(days: number, extra: { notice?: string; error?: string } = {}, currentDevice?: string): string {
     const now = Date.now()
     const from = dayStart(now) - (days - 1) * 86_400_000
     const events = this.usage.since(from)
     const users = this.auth.listUsers()
-    const devices = new Map(this.auth.listDevices().map((d) => [d.id, d]))
     const byDay = this.usage.groupBy(events, (e) => String(dayStart(e.t)))
     const chart = Array.from({ length: days }, (_, i) => {
       const day = from + i * 86_400_000
@@ -1492,12 +1824,6 @@ export class WebServer {
         return { key: u.username, label: u.name, detail: `${u.username} · ${u.role}`, totals: byUser.get(u.id) ?? this.usage.totals([]), bars: this.usage.progress(u.id, u.role, now), quota }
       })
       .sort((a, b) => b.totals.in + b.totals.out - (a.totals.in + a.totals.out) || b.totals.messages - a.totals.messages)
-    const deviceRows: UsageRow[] = [...this.usage.groupBy(events, (e) => e.deviceId ?? '')]
-      .map(([id, t]) => {
-        const d = devices.get(id)
-        return { key: id || 'none', label: d ? this.auth.deviceName(d) : id ? 'A forgotten device' : 'Unknown device', detail: d ? (this.auth.getUser(d.userId)?.username ?? '') : undefined, totals: t }
-      })
-      .sort((a, b) => b.totals.in + b.totals.out - (a.totals.in + a.totals.out))
     const engineLabel: Record<string, string> = { claude: 'Claude Code', deepseek: 'DeepSeek', opencode: 'OpenCode', gemini: 'Gemini CLI', codex: 'Codex' }
     const models: UsageRow[] = [...this.usage.groupBy(events, (e) => `${e.engine}\u0000${e.model}`)]
       .map(([k, t]) => {
@@ -1517,9 +1843,11 @@ export class WebServer {
       },
       chart,
       people,
-      devices: deviceRows,
+      devices: this.deviceUsageRows(from, { currentDevice, forms: true }),
       models,
       roleQuotas,
+      deviceDefault: { scope: 'devices', label: 'Every device (default)', quota: this.usage.settings.deviceDefault ?? {} },
+      plan: this.planView({ currentDevice }),
       rates,
       ...extra
     })
@@ -1531,7 +1859,8 @@ export class WebServer {
       if (path === '/admin') return html(res, 200, this.adminHtml(user))
       if (path === '/admin/devices') return html(res, 200, this.devicesHtml(user, currentDevice))
       const days = [7, 30, 90].includes(Number(url.searchParams.get('days'))) ? Number(url.searchParams.get('days')) : 30
-      if (path === '/admin/usage') return html(res, 200, this.usageHtml(days))
+      if (path === '/admin/usage') await this.plan.fresh()
+      if (path === '/admin/usage') return html(res, 200, this.usageHtml(days, {}, currentDevice))
       if (path === '/admin/activity') return html(res, 200, this.activityHtml(url))
       if (path === '/admin/server') return html(res, 200, await this.serverHtml())
       if (path === '/admin/features') return html(res, 200, this.featuresHtml(url.searchParams.get('scope') ?? ''))
@@ -1576,6 +1905,16 @@ export class WebServer {
       }
       if (f.action === 'check') {
         await this.checkUpdate()
+        return redirect(res, '/admin/server')
+      }
+      if (f.action === 'linux-on' || f.action === 'linux-off') {
+        const problem = f.action === 'linux-on' ? await this.linuxOn() : this.linux.setEnabled(false)
+        if (problem) return html(res, 400, await this.serverHtml({ error: problem }))
+        this.record('server.changed', { req, user, deviceId: currentDevice, target: { kind: 'server', name: `Separate Linux users ${f.action === 'linux-on' ? 'on' : 'off'}` } })
+        return html(res, 200, await this.serverHtml({ notice: f.action === 'linux-on' ? 'Separate Linux users are on. Chats that aren’t working restart as their owner.' : 'Separate Linux users are off. Chats run as the server again.' }))
+      }
+      if (f.action === 'linux-check') {
+        this.linux.availability(true)
         return redirect(res, '/admin/server')
       }
       if (f.action === 'download') {
@@ -1631,6 +1970,8 @@ export class WebServer {
       if (!d) return html(res, 404, this.devicesHtml(user, currentDevice, { error: 'That device no longer exists.' }))
       const name = `${this.auth.deviceName(d)} (${this.auth.getUser(d.userId)?.username ?? '?'})`
       if (d.id === currentDevice && f.action !== 'approve') return html(res, 400, this.devicesHtml(user, currentDevice, { error: 'That’s the browser you’re using. Use Sign out instead.' }))
+      // as on the user page: only a super admin can sign out, block or forget a super admin's browsers
+      if (f.action !== 'approve' && this.auth.isSuper(d.userId) && !this.auth.isSuper(user.id)) return html(res, 403, this.devicesHtml(user, currentDevice, { error: 'Only a super admin can change a super admin’s devices.' }))
       let problem: string | null = null
       let done = ''
       switch (f.action) {
@@ -1653,6 +1994,7 @@ export class WebServer {
         case 'forget':
           this.auth.forgetDevice(d.id)
           this.features.forgetDevice(d.id)
+          this.usage.forgetDevice(d.id)
           done = `${name} is forgotten and signed out.`
           break
         default:
@@ -1679,28 +2021,64 @@ export class WebServer {
       return html(res, 200, this.devicesHtml(user, currentDevice, { notice: 'Sign-in rules saved.' }))
     }
     if (path === '/admin/signout-others') {
-      const n = this.auth.endAllSessionsExcept(sessionHash)
+      // a super admin's sessions are ended only by a super admin
+      const n = this.auth.endAllSessionsExcept(sessionHash, this.auth.isSuper(user.id) ? undefined : (id) => this.auth.isSuper(id))
       log('info', `web: ${user.username} signed out everyone else (${n} sessions)`)
       this.record('signout.others', { req, user, deviceId: currentDevice, detail: `${n} session${n === 1 ? '' : 's'}` })
       return html(res, 200, this.devicesHtml(user, currentDevice, { notice: `Signed out ${n} other session${n === 1 ? '' : 's'}.` }))
     }
     if (path === '/admin/usage/quota') {
       const scope = f.scope ?? ''
-      const q: Quota = { dailyTokens: limitFromForm(f.dailyTokens), dailyCost: limitFromForm(f.dailyCost), monthlyCost: limitFromForm(f.monthlyCost) }
+      const pctOf = (v: string | undefined): number | undefined => {
+        const n = limitFromForm(String(v ?? '').replace('%', ''))
+        return n === undefined ? undefined : Math.min(100, n)
+      }
+      const q: Quota = { dailyTokens: limitFromForm(f.dailyTokens), dailyCost: limitFromForm(f.dailyCost), monthlyCost: limitFromForm(f.monthlyCost), sessionPlanPct: pctOf(f.sessionPlanPct), weeklyPlanPct: pctOf(f.weeklyPlanPct) }
       for (const k of Object.keys(q) as (keyof Quota)[]) if (q[k] === undefined) delete q[k]
       const role = /^role:(admin|member|guest)$/.exec(scope)?.[1] as Role | undefined
       const target = scope.startsWith('user:') ? this.auth.getUser(scope.slice(5)) : undefined
-      if (role) this.usage.settings.roles[role] = q
-      else if (target) {
-        if (f.inherit === '1') delete this.usage.settings.users[target.id]
+      const devKey = scope.startsWith('device:') ? scope.slice(7) : undefined
+      const device = devKey && !devKey.startsWith('key:') ? this.auth.getDevice(devKey) : undefined
+      const appKey = devKey?.startsWith('key:') ? this.appKeys.byId(devKey.slice(4)) : undefined
+      const inherit = f.inherit === '1'
+      const lim = inherit
+        ? devKey
+          ? 'uses the default for every device'
+          : 'uses the role’s limits'
+        : [
+            q.dailyTokens ? `${q.dailyTokens} tokens a day` : '',
+            q.dailyCost ? `$${q.dailyCost} a day` : '',
+            q.monthlyCost ? `$${q.monthlyCost} a month` : '',
+            q.sessionPlanPct ? `${q.sessionPlanPct}% of the plan’s 5-hour limit` : '',
+            q.weeklyPlanPct ? `${q.weeklyPlanPct}% of the plan’s weekly limit` : ''
+          ]
+            .filter(Boolean)
+            .join(', ') || 'no limits'
+      let who: string
+      let auditTarget: AuditTarget
+      if (role) {
+        this.usage.settings.roles[role] = q
+        who = `every ${role}`
+        auditTarget = { kind: 'server', name: who }
+      } else if (target) {
+        if (inherit) delete this.usage.settings.users[target.id]
         else this.usage.settings.users[target.id] = q
-      } else return html(res, 400, this.usageHtml(30, { error: 'Unknown limit' }))
+        who = target.username
+        auditTarget = this.userTarget(target)
+      } else if (scope === 'devices') {
+        this.usage.settings.deviceDefault = q
+        who = 'every device'
+        auditTarget = { kind: 'server', name: who }
+      } else if (devKey && (device || appKey)) {
+        if (inherit) delete this.usage.settings.devices[devKey]
+        else this.usage.settings.devices[devKey] = q
+        who = this.deviceLabel(devKey)
+        auditTarget = { kind: 'device', id: devKey, name: who }
+      } else return html(res, 400, this.usageHtml(30, { error: 'Unknown limit' }, currentDevice))
       this.usage.saveSettings()
-      const who = role ? `every ${role}` : target!.username
-      log('info', `web: ${user.username} set limits for ${who}: ${JSON.stringify(f.inherit === '1' ? 'role default' : q)}`)
-      const lim = f.inherit === '1' ? 'uses the role’s limits' : [q.dailyTokens ? `${q.dailyTokens} tokens a day` : '', q.dailyCost ? `$${q.dailyCost} a day` : '', q.monthlyCost ? `$${q.monthlyCost} a month` : ''].filter(Boolean).join(', ') || 'no limits'
-      this.record('limits.changed', { req, user, deviceId: currentDevice, target: target ? this.userTarget(target) : { kind: 'server', name: `every ${role}` }, detail: lim })
-      return html(res, 200, this.usageHtml(30, { notice: `Limits saved for ${who}.` }))
+      log('info', `web: ${user.username} set limits for ${who}: ${JSON.stringify(inherit ? 'default' : q)}`)
+      this.record('limits.changed', { req, user, deviceId: currentDevice, target: auditTarget, detail: lim })
+      return html(res, 200, this.usageHtml(30, { notice: `Limits saved for ${who}.` }, currentDevice))
     }
     if (path === '/admin/usage/rates') {
       for (const e of ['deepseek', 'opencode', 'gemini', 'codex']) {
@@ -1711,7 +2089,7 @@ export class WebServer {
       this.usage.saveSettings()
       const rates = Object.entries(this.usage.settings.rates).map(([e, r]) => `${e} $${r.in} in / $${r.out} out`)
       this.record('rates.changed', { req, user, deviceId: currentDevice, detail: rates.join(', ') || 'none' })
-      return html(res, 200, this.usageHtml(30, { notice: 'Rates saved. They apply to replies from now on.' }))
+      return html(res, 200, this.usageHtml(30, { notice: 'Rates saved. They apply to replies from now on.' }, currentDevice))
     }
     if (path === '/admin/invite/revoke') {
       const gone = this.auth.listInvites().find((i) => i.id === f.id)
@@ -1733,12 +2111,22 @@ export class WebServer {
           else {
             problem = this.auth.updateUser(user.id, target.id, { role })
             done = `${target.username} is now a ${role}. Their browsers were signed out so the change takes effect.`
+            // an app-key stream keeps the role it opened with: close it so it reconnects with the new one
+            if (!problem) {
+              this.dropKeyClients(target.id)
+              this.dropSyncListeners(target.id)
+            }
           }
           break
         }
         case 'disable':
           problem = target.id === user.id ? "You can't turn off your own account." : this.auth.updateUser(user.id, target.id, { disabled: true })
           done = `${target.username} is turned off and signed out everywhere.`
+          // app-key streams (VS Code, the command line) and desktop sync aren't sessions: close them too
+          if (!problem) {
+            this.dropKeyClients(target.id)
+            this.dropSyncListeners(target.id)
+          }
           break
         case 'enable':
           problem = this.auth.updateUser(user.id, target.id, { disabled: false })
@@ -1777,6 +2165,7 @@ export class WebServer {
             this.push.forgetUser(target.id)
             this.features.forgetUser(target.id)
             this.syncKeys.forgetUser(target.id)
+            this.dropSyncListeners(target.id)
             this.appKeys.forgetUser(target.id)
             this.dropKeyClients(target.id)
             this.syncDeleted.forgetUser(target.id)
@@ -1830,7 +2219,7 @@ export class WebServer {
   private inviteGet(req: IncomingMessage, res: ServerResponse, token: string): void {
     const i = this.auth.findInvite(token)
     if (!i) {
-      this.auth.recordFailure(this.ip(req))
+      this.auth.recordFailure(this.ip(req), undefined, { global: false })
       return html(res, 404, linkGonePage())
     }
     const reset = i.resetUserId ? this.auth.getUser(i.resetUserId) : undefined
@@ -1844,7 +2233,7 @@ export class WebServer {
     if (wait) return html(res, 429, linkGonePage())
     const i = this.auth.findInvite(token)
     if (!i) {
-      this.auth.recordFailure(ip)
+      this.auth.recordFailure(ip, undefined, { global: false })
       return html(res, 404, linkGonePage())
     }
     const f = await readForm(req)
@@ -1954,6 +2343,13 @@ export class WebServer {
     if (d.device.status === 'pending') {
       this.toAdmins('web:notice', { text: `${user.name} (${user.username}) is waiting for approval on ${name}.`, link: { href: '/admin/devices', label: 'Review' } })
       return { redirect: '/pending' }
+    }
+    // an app's approve page they were on before signing in
+    const next = safeDecode(parseCookies(req.headers.cookie)[NEXT_COOKIE] ?? '')
+    if (next) {
+      cookies.push(this.cookie(NEXT_COOKIE, '', 0))
+      res.setHeader('Set-Cookie', cookies)
+      if (/^\/connect\?[^\\]*$/.test(next)) return { redirect: next }
     }
     return { redirect: '/' }
   }
@@ -2070,6 +2466,117 @@ export class WebServer {
     this.record('passkey.added', { req, user, deviceId, detail: added.name })
     log('info', `web: ${user.username} added a passkey (${added.name})`)
     return json(res, 200, { ok: true })
+  }
+
+  // ---------------------------------------------------------------- set up the authenticator again
+  /**
+   * A signed-in person whose authenticator phone is lost (or replaced) sets up a new one without a code
+   * from the old one. In its place: the password (or one of their passkeys) right now, so an unattended
+   * open browser isn't enough; then a code from the new app before anything changes. Afterwards the old
+   * app's codes stop working, the backup codes are made again, it's in the activity log, and their other
+   * browsers and phones are told. Returns false for paths it doesn't handle.
+   */
+  private async totpResetRoute(req: IncomingMessage, res: ServerResponse, path: string, method: string, user: WebUser, deviceId: string, session: string): Promise<void | false> {
+    const TTL = 10 * 60_000
+    const ip = this.ip(req)
+    const begin = (via: 'password' | 'passkey'): void => {
+      this.totpResets.set(session, { secret: newTotpSecret(), expires: Date.now() + TTL, via, tries: 0 })
+    }
+    const qrPage = (status: number, error?: string): void => {
+      const r = this.totpResets.get(session)!
+      res.setHeader('Cache-Control', 'no-store')
+      return html(res, status, newTotpPage(qrSvg(r.secret, req.headers.host ?? 'Photon', user.username), r.secret, Math.max(1, Math.ceil((r.expires - Date.now()) / 60_000)), error))
+    }
+    const live = (): boolean => {
+      const r = this.totpResets.get(session)
+      if (r && r.expires >= Date.now()) return true
+      this.totpResets.delete(session)
+      return false
+    }
+
+    // step 1, with the password
+    if (path === '/account/totp/start' && method === 'POST') {
+      if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
+      const f = await readForm(req)
+      const wait = this.auth.lockedFor(ip)
+      if (wait) return html(res, 429, this.accountHtml(user, deviceId, undefined, `Too many tries. Wait ${Math.ceil(wait / 60)} minutes.`))
+      if (!this.auth.checkPasswordOf(user.id, f.password ?? '')) {
+        this.auth.recordFailure(ip)
+        this.record('password.wrong', { req, user, deviceId, detail: 'setting up the authenticator again' })
+        return html(res, 400, this.accountHtml(user, deviceId, undefined, 'That password is wrong.'))
+      }
+      begin('password')
+      return qrPage(200)
+    }
+    // step 1, with a passkey (from the account page's script)
+    if (path === '/account/totp/passkey/options' && method === 'POST') {
+      if (!this.scriptPost(req)) return send(res, 403, 'text/plain', 'Forbidden')
+      const allow = this.auth.listPasskeys(user.id).map((k) => k.id)
+      if (!allow.length) return json(res, 400, { error: 'You have no passkeys. Use your password.' })
+      const { challenge, rpId } = this.newChallenge(req, 'totp:' + session, user.id)
+      return json(res, 200, { challenge, rpId, timeout: 300_000, allow })
+    }
+    if (path === '/account/totp/passkey' && method === 'POST') {
+      if (!this.scriptPost(req)) return send(res, 403, 'text/plain', 'Forbidden')
+      const wait = this.auth.lockedFor(ip)
+      if (wait) return json(res, 429, { error: `Too many tries. Wait ${Math.ceil(wait / 60)} minutes.` })
+      const body = await this.readJson(req)
+      const c = this.pkChallenges.get('totp:' + session)
+      this.pkChallenges.delete('totp:' + session)
+      if (!c || c.expires < Date.now() || c.userId !== user.id) return json(res, 400, { error: 'This request has expired. Try again.' })
+      const str = (k: string): string => (typeof body[k] === 'string' ? (body[k] as string).slice(0, 16_384) : '')
+      const key = this.auth.findPasskey(str('id'))
+      if (!key || key.userId !== user.id) {
+        this.auth.recordFailure(ip)
+        return json(res, 401, { error: 'That passkey isn’t one of yours on this Photon.' })
+      }
+      let count: number
+      try {
+        count = verifyAssertion({ clientDataJSON: str('clientDataJSON'), authenticatorData: str('authenticatorData'), signature: str('signature'), challenge: c.challenge, origin: c.origin, rpId: c.rpId, key })
+      } catch (e) {
+        this.auth.recordFailure(ip)
+        return json(res, 401, { error: (e as Error).message })
+      }
+      this.auth.notePasskeyUse(key.id, count)
+      begin('passkey')
+      return json(res, 200, { redirect: '/account/totp' })
+    }
+    // step 2: the QR code, then a code from the new app
+    if (path === '/account/totp' && method === 'GET') {
+      if (!live()) return redirect(res, '/account')
+      return qrPage(200)
+    }
+    if (path === '/account/totp' && method === 'POST') {
+      if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
+      const f = await readForm(req)
+      if (!live()) return html(res, 400, this.accountHtml(user, deviceId, undefined, 'That took too long. Start setting up the authenticator again.'))
+      const r = this.totpResets.get(session)!
+      const step = verifyTotp(r.secret, f.code ?? '')
+      if (step === null) {
+        // a few typos are fine; after that, start again (and confirm it's you again)
+        if (++r.tries >= 5) {
+          this.totpResets.delete(session)
+          return html(res, 400, this.accountHtml(user, deviceId, undefined, 'Too many wrong codes. Start setting up the authenticator again.'))
+        }
+        return qrPage(400, 'That code is wrong. Check the time on your phone and try the newest code.')
+      }
+      this.totpResets.delete(session)
+      this.auth.replaceTotp(user.id, r.secret, step)
+      const codes = this.auth.newBackupCodes(user.id)
+      const d = this.auth.getDevice(deviceId)
+      const where = d ? this.auth.deviceName(d) : 'a browser'
+      this.record('totp.changed', { req, user, deviceId, detail: `confirmed with ${r.via === 'passkey' ? 'a passkey' : 'the password'}; new backup codes made` })
+      log('info', `web: ${user.username} set up a new authenticator (confirmed with ${r.via})`)
+      // their other open pages and phones hear about it
+      const notice = `data: ${encodeWire({ ch: 'web:notice', payload: { text: `Your authenticator app was changed from ${where}. If this wasn’t you, change your password and sign out everywhere.`, link: { href: '/account', label: 'Account' } } })}\n\n`
+      for (const c of this.clients.values()) if (c.userId === user.id && c.session !== session) c.res.write(notice)
+      void this.push
+        .notify([user.id], { title: 'Photon: authenticator changed', body: `Your authenticator app was changed from ${where}. Not you? Change your password.`, url: '/account', tag: 'security-totp' })
+        .catch((err) => log('warn', 'push:', String(err)))
+      res.setHeader('Cache-Control', 'no-store')
+      return html(res, 200, this.accountHtml(user, deviceId, 'Your new authenticator is set up. The old one no longer works.', undefined, codes))
+    }
+    return false
   }
 
   /**
@@ -2197,6 +2704,138 @@ export class WebServer {
     }
   }
 
+  // ---------------------------------------------------------------- browser sign-in for apps
+  /**
+   * /connect: an app (the desktop app, VS Code, the command line) asks to sign in as this person. GET shows
+   * which app and where its sign-in goes; POST with the authenticator code and Allow hands a one-time code
+   * back to the app, which trades it at /connect/token (with its PKCE verifier) for a key.
+   */
+  private async connectRoute(req: IncomingMessage, res: ServerResponse, method: string, url: URL, user: WebUser, deviceId: string): Promise<void> {
+    const serverOrigin = this.origin(req)
+    if (method === 'GET') {
+      const ask = parseAsk(url.searchParams, serverOrigin)
+      if (typeof ask === 'string') return html(res, 400, connectErrorPage(ask))
+      const refused = this.connectRefused(user, ask)
+      if (refused) return html(res, 403, connectErrorPage(refused))
+      return html(res, 200, this.connectHtml(ask, user))
+    }
+    if (method !== 'POST') return send(res, 405, 'text/plain', 'Method not allowed')
+    if (!this.sameOrigin(req)) return send(res, 403, 'text/plain', 'Forbidden')
+    const f = await readForm(req)
+    const ask = parseAsk(new URLSearchParams(Object.entries(f).filter((kv): kv is [string, string] => typeof kv[1] === 'string')), serverOrigin)
+    if (typeof ask === 'string') return html(res, 400, connectErrorPage(ask))
+    const app = clientLabel(ask.client)
+    if (f.decision !== 'allow') {
+      log('info', `web: ${user.username} denied ${app}`)
+      return html(res, 200, connectDonePage({ to: destination(ask.redirectUri), href: handBack(ask, { error: 'access_denied' }), allowed: false, app }))
+    }
+    const refused = this.connectRefused(user, ask)
+    if (refused) return html(res, 403, connectErrorPage(refused))
+    const ip = this.ip(req)
+    const wait = this.auth.lockedFor(ip)
+    if (wait) return html(res, 429, this.connectHtml(ask, user, `Too many tries. Wait ${Math.ceil(wait / 60)} minutes.`))
+    if (!this.auth.verifyCode(user.id, (f.code ?? '').replace(/\s/g, ''))) {
+      this.auth.recordFailure(ip)
+      this.record('password.wrong', { req, user, deviceId, detail: `signing in ${app}` })
+      return html(res, 400, this.connectHtml(ask, user, 'That authenticator code isn’t right. Try the current one.'))
+    }
+    const code = this.connectCodes.issue(ask, user.id)
+    log('info', `web: ${user.username} allowed ${app}${ask.name ? ` on ${ask.name}` : ''}`)
+    return html(res, 200, connectDonePage({ to: destination(ask.redirectUri), href: handBack(ask, { code }), allowed: true, app }))
+  }
+
+  private connectHtml(ask: ConnectAsk, user: WebUser, error?: string): string {
+    const form = { client: ask.client, redirect_uri: ask.redirectUri, state: ask.state, code_challenge: ask.challenge, code_challenge_method: 'S256', name: ask.name }
+    return connectPage({ app: clientLabel(ask.client), device: ask.name, to: destination(ask.redirectUri), username: user.username, name: user.name, kind: clientKind(ask.client), form, error })
+  }
+
+  /** Why this person can't sign this app in, if they can't. */
+  private connectRefused(user: WebUser, ask: ConnectAsk): string | null {
+    if (user.role === 'guest') return 'Guest accounts can’t sign in apps.'
+    if (clientKind(ask.client) === 'sync' && !this.o.sync) return 'Chat sync is off on this server.'
+    return null
+  }
+
+  /** POST /connect/token {code, code_verifier}: the key, once. */
+  private async connectToken(req: IncomingMessage, res: ServerResponse, method: string): Promise<void> {
+    if (method !== 'POST') return json(res, 405, { error: 'Method not allowed' })
+    const ip = this.ip(req)
+    const wait = this.limits.connect.hit(ip)
+    if (wait) {
+      res.setHeader('Retry-After', String(wait))
+      return json(res, 429, { error: `Too many requests. Wait ${wait} seconds.` })
+    }
+    const body = await this.readJson(req)
+    const got = this.connectCodes.redeem(String(body.code ?? ''), String(body.code_verifier ?? ''))
+    const user = got ? this.auth.getUser(got.userId) : undefined
+    if (!got || !user) {
+      this.record('app.refused', { req, detail: 'a wrong or used sign-in code', dedupe: `connect|${ip}` })
+      return json(res, 400, { error: 'invalid_grant', error_description: 'This sign-in code is wrong, used or expired. Sign in again.' })
+    }
+    const refused = user.disabled || (user.expiresAt && user.expiresAt < Date.now()) ? 'This account is turned off.' : this.connectRefused(user, got.ask)
+    if (refused) return json(res, 403, { error: 'access_denied', error_description: refused })
+    const kind = clientKind(got.ask.client)
+    let made: { key: string; row: { name: string } }
+    try {
+      made = (kind === 'sync' ? this.syncKeys : this.appKeys).create(user.id, keyName(got.ask))
+    } catch (e) {
+      return json(res, 400, { error: 'too_many_keys', error_description: (e as Error).message })
+    }
+    this.record(kind === 'sync' ? 'sync.key.created' : 'app.key.created', { req, user, detail: `${made.row.name}, by browser sign-in` })
+    return json(res, 200, { key: made.key, kind, user: user.username, name: user.name, version: this.o.version })
+  }
+
+  // ---------------------------------------------------------------- live sync
+  /** A chat changed: desktop apps syncing its owner's chats hear which (at most every second or so). */
+  private tellSyncListeners(e: { sessionId?: string; meta?: { id?: string } } | null, ownerIs?: string): void {
+    if (!this.syncListeners.size || !e) return
+    const id = e.sessionId ?? e.meta?.id
+    if (typeof id !== 'string') return
+    const owner = ownerIs ?? this.chatOwner(id)
+    if (!owner) return
+    for (const l of this.syncListeners.values()) {
+      if (l.userId !== owner) continue
+      l.ids.add(id)
+      if (l.timer) continue
+      const flush = (): void => {
+        l.timer = null
+        if (!l.ids.size) return
+        l.last = Date.now()
+        l.res.write(`event: changed\ndata: ${JSON.stringify({ ids: [...l.ids].slice(0, 200) })}\n\n`)
+        l.ids.clear()
+      }
+      const gap = SYNC_NOTIFY_MS - (Date.now() - l.last)
+      if (gap <= 0) flush()
+      else l.timer = setTimeout(flush, gap)
+    }
+  }
+
+  /** GET /sync/v1/events: a desktop app listens for changes to its owner's chats, to sync them at once. */
+  private syncEvents(req: IncomingMessage, res: ServerResponse, user: WebUser, keyId: string): void {
+    const id = randomBytes(8).toString('hex')
+    res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform', connection: 'keep-alive', 'x-accel-buffering': 'no' })
+    res.write(`retry: 5000\nevent: hello\ndata: ${JSON.stringify({ user: user.username })}\n\n`)
+    const ping = setInterval(() => res.write(': ping\n\n'), 25_000)
+    ping.unref()
+    this.syncListeners.set(id, { userId: user.id, keyId, res, ids: new Set(), timer: null, last: 0 })
+    req.on('close', () => {
+      clearInterval(ping)
+      const l = this.syncListeners.get(id)
+      if (l?.timer) clearTimeout(l.timer)
+      this.syncListeners.delete(id)
+    })
+  }
+
+  /** A sync key was revoked (or its account removed): its listeners stop now. */
+  private dropSyncListeners(userId: string, keyId?: string): void {
+    for (const [id, l] of this.syncListeners) {
+      if (l.userId !== userId || (keyId && l.keyId !== keyId)) continue
+      if (l.timer) clearTimeout(l.timer)
+      l.res.end()
+      this.syncListeners.delete(id)
+    }
+  }
+
   /**
    * Chat sync with the desktop app. The desktop signs in with a sync key (Account → Desktop app sync) and
    * sees only its owner's own chats: the list with fingerprints, one chat at a time, and changes that
@@ -2218,6 +2857,7 @@ export class WebServer {
       this.record('sync.refused', { req, user, detail: 'account turned off, expired or a guest', dedupe: `sync|${user.id}` })
       return json(res, 403, { error: 'This account can’t sync chats.' })
     }
+    if (path === '/sync/v1/events' && method === 'GET') return this.syncEvents(req, res, user, key.id)
     const wait = this.limits.sync.hit(user.id)
     if (wait) {
       res.setHeader('Retry-After', String(wait))
@@ -2313,6 +2953,23 @@ export class WebServer {
       }
     }
     args = featureArgs(ch, args, access)
+    // someone with a Linux user of their own works in their own folder (Admin → Server → Separate Linux users)
+    const mine = this.linux.isolated(user) ? this.linux.forUser(user) : undefined
+    if (mine === null) return json(res, 200, { ok: false, error: 'Your folder on this server couldn’t be set up. Ask an admin to look at Admin → Server.' })
+    if (mine) {
+      if (!this.linuxCopied.has(user.id)) {
+        this.linuxCopied.add(user.id)
+        void this.linuxMoveProjects(user.id)
+      }
+      if (ch === 'git:status' && typeof args[0] === 'string' && !insideDir(args[0], mine.home)) return this.sendWire(req, res, encodeWire({ ok: true, value: null }))
+      args = ownFolderArgs(ch, args, mine.home)
+      const outside = outsideProblem(ch, args, [mine.home, this.uploadsDir])
+      if (outside) {
+        log('warn', `web: refused ${ch} for ${user.username}: outside their folder`)
+        this.record('call.refused', { req, user, deviceId, detail: `${ch}: ${outside}`, dedupe: `outside|${user.id}|${ch}` })
+        return json(res, 200, { ok: false, error: outside })
+      }
+    }
     // what each person keeps for themselves is answered here, before the role rules for the server's own
     const own = await this.personalCall(user, ch, args, deviceId).catch((e: Error) => ({ error: e.message }))
     if (own) {
@@ -2331,6 +2988,7 @@ export class WebServer {
       return json(res, 200, { ok: false, error: refused })
     }
     if (user.role === 'guest') args = guestArgs(ch, args)
+    if (mine) args = ownFolderArgs(ch, args, mine.home)
     // a super admin in someone else's chat (not shared with them): kept in the activity log
     const otherChat = chatIdOf(ch, args)
     if (otherChat && this.seesAll(user.id) && this.chatOwner(otherChat) !== user.id && !this.workspaces.sharedLevel(otherChat, user.id)) {
@@ -2431,16 +3089,21 @@ export class WebServer {
         this.owners.set(meta.id, user.id)
         // new chats start with the person's own model and permission mode, when they've picked them
         await this.applyOwnDefaults(meta, user, deviceId)
+        // their synced desktops get it now (it had no owner when it was made)
+        this.tellSyncListeners({ sessionId: meta.id })
       }
     }
     if (ch === 'sessions:delete' && typeof args[0] === 'string') {
       // synced desktops delete it too
       if (this.o.sync) this.syncDeleted.add(args[0], this.chatOwner(args[0]))
+      this.tellSyncListeners({ sessionId: args[0] }, this.chatOwner(args[0]))
       this.owners.forget(args[0])
       this.workspaces.forgetChat(args[0])
     }
     if (ch === 'projects:create' && value && typeof value === 'object' && typeof (value as { id?: unknown }).id === 'string') this.workspaces.setProjectOwner((value as { id: string }).id, user.id)
     if (ch === 'projects:delete' && typeof args[0] === 'string') this.workspaces.forgetProject(args[0])
+    // a harness Photon just installed is for everyone to run, when people have their own Linux users
+    if (this.linux.on && (ch === 'engines:install' || ch === 'opencode:download' || ch === 'deepseek:install')) this.linux.openHarnesses()
     return value
   }
 
@@ -2465,9 +3128,10 @@ export class WebServer {
     return json(res, 200, { path })
   }
 
-  private download(res: ServerResponse, token: string): void {
+  private download(res: ServerResponse, token: string, user: WebUser): void {
     const d = this.downloads.get(token)
-    if (!d || d.expires < Date.now() || !existsSync(d.path)) return send(res, 404, 'text/plain', 'This download has expired')
+    // a download is only for the person it was made for
+    if (!d || d.expires < Date.now() || (d.userId && d.userId !== user.id) || !existsSync(d.path)) return send(res, 404, 'text/plain', 'This download has expired')
     res.writeHead(200, {
       'content-type': 'application/octet-stream',
       'content-length': statSync(d.path).size,
@@ -2484,8 +3148,10 @@ export class WebServer {
     if (!m || !handler) return send(res, 404, 'text/plain', 'Not found')
     if (m[1] !== 'lcmod') {
       // artifact://<host>/<chat>/… and lcimg://<host>/<chat>/…: only chats they may see (drafts have no chat)
-      const [host, chat] = m[2].split('/').map((x) => decodeURIComponent(x))
-      if (!(m[1] === 'artifact' && host === 'draft') && !(chat && this.scope(user.id, user.role).chat(chat))) return send(res, 404, 'text/plain', 'Not found')
+      // the host is compared as sent: the handler reads it undecoded, so %64raft must not pass as draft
+      const rawHost = m[2].split('/')[0]
+      const chat = decodeURIComponent(m[2].split('/')[1] ?? '')
+      if (!(m[1] === 'artifact' && rawHost === 'draft') && !(chat && this.scope(user.id, user.role).chat(chat))) return send(res, 404, 'text/plain', 'Not found')
     }
     const r = await handler(new Request(`${m[1]}://${m[2]}${url.search}`, { method: req.method }))
     const headers: Record<string, string> = {}
@@ -2586,6 +3252,17 @@ function qrSvg(secret: string, host: string, username: string): string {
 function safeEqual(a: string, b: string): boolean {
   const h = (s: string): Buffer => createHash('sha256').update(s).digest()
   return timingSafeEqual(h(a.trim()), h(b))
+}
+
+/** A desktop app hears about changed chats at most this often (a reply streaming in is many changes). */
+const SYNC_NOTIFY_MS = 1500
+
+function safeDecode(v: string): string {
+  try {
+    return decodeURIComponent(v)
+  } catch {
+    return ''
+  }
 }
 
 function parseCookies(header: string | undefined): Record<string, string> {

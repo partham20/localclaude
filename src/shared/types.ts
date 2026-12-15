@@ -223,6 +223,8 @@ export interface SessionMeta {
   temporary?: boolean
   /** one of several tries at the same ask, each in its own git worktree (Settings → Coding agent) */
   attempt?: AttemptInfo
+  /** Claude Code's running token and cost totals per model at the last reply, so the next reply's own share can be worked out */
+  usageBase?: { models: Record<string, { in: number; out: number; cr: number; cw: number; cost: number }> }
 }
 
 export interface AttemptInfo {
@@ -351,11 +353,20 @@ export interface RewindRequest {
 }
 
 export interface TurnStats {
+  /** Claude Code's running total for the chat's process, not this reply's */
   costUsd: number
+  /** this reply's input tokens, cache reads and writes included */
   inputTokens: number
   outputTokens: number
   durationMs: number
   numTurns: number
+  /** this reply alone: input tokens not from the cache, cache reads, cache writes, and its estimated cost (USD) */
+  freshInputTokens?: number
+  cacheReadTokens?: number
+  cacheWriteTokens?: number
+  turnCostUsd?: number
+  /** false when only the main loop's tokens could be counted (subagents left out) */
+  exact?: boolean
 }
 
 /** Subscription usage window info reported by Claude Code */
@@ -617,6 +628,9 @@ export interface Project {
   /** facts Claude (or you) saved for this project */
   memory?: MemoryItem[]
   pinned?: boolean
+  /** its icon and colour (keys from shared/projectLook.ts) */
+  icon?: string
+  color?: string
   createdAt: number
   updatedAt: number
 }

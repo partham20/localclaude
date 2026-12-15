@@ -48,7 +48,9 @@ import { query } from './sdk'
 import { importedContext } from './exporter'
 import { PROJECT_KNOWLEDGE_LIMIT_CHARS } from './limits'
 import { removeTranscript, transcriptExists } from './transcripts'
+import { copyTranscriptToPerson, homePathFor, insideDir, personTranscriptExists, removePersonTranscript, runAsForChat, spawnAs, type RunAs } from './runAs'
 import { fetchUsage } from './usage'
+import { turnUsage, type UsageBase } from './turnUsage'
 import { resolveStyle } from '../shared/styles'
 import { researchPrompt } from '../shared/research'
 import { log } from './log'
@@ -151,6 +153,8 @@ class AgentSession {
   private queue?: AsyncQueue<SDKUserMessage>
   private abort?: AbortController
   running = false
+  /** the history last saved by flush() */
+  private flushed?: ChatMessage[]
   private interrupted = false
   private startedWithBypass = false
   private restartAfterTurn = false
@@ -164,11 +168,14 @@ class AgentSession {
   /** guard checks you allowed for the rest of this chat ("Allow for this chat") */
   private guardAllowedRules = new Set<string>()
   private saveTimer?: NodeJS.Timeout
+  private disposed = false
   /** UUID of the latest top-level transcript entry seen in this turn */
   private lastEntry?: string
   /** whether this turn showed anything (assistant text, tools or command output) */
   private turnHadOutput = false
   private titleAttempts = 0
+  /** Claude Code's running usage totals at the last reply of this process (undefined: not known) */
+  private usageBase?: UsageBase
   /** earlier versions removed by a retry or edit: the next message you send keeps them */
   private keptEarlier?: ChatMessage[][]
 
@@ -192,11 +199,24 @@ class AgentSession {
   }
 
   private scheduleSave(): void {
+    if (this.disposed) return
     clearTimeout(this.saveTimer)
-    this.saveTimer = setTimeout(() => this.store.saveHistory(this.meta.id, this.history), 400)
+    this.saveTimer = setTimeout(() => {
+      // done: flush() has nothing waiting now (chat sync calls it often)
+      this.saveTimer = undefined
+      this.flushed = this.history
+      this.store.saveHistory(this.meta.id, this.history)
+    }, 400)
+  }
+
+  /** The manager let go of this chat (deleted, switched harness, replaced by sync): late writes would bring it back. */
+  dispose(): void {
+    this.disposed = true
+    this.shutdown()
   }
 
   private touchMeta(patch: Partial<SessionMeta>): void {
+    if (this.disposed) return
     this.meta = { ...this.meta, ...patch, updatedAt: Date.now() }
     this.store.upsertSession(this.meta)
     this.emitRaw({ type: 'meta', meta: this.meta })
@@ -311,7 +331,9 @@ class AgentSession {
 
     // the project's folders are open to every chat in it, also chats that started before it had them
     const projectDirs = project ? [project.cwd, ...(project.dirs ?? [])].filter((d): d is string => !!d) : []
-    const dirs = [...new Set([...this.meta.additionalDirs, ...projectDirs])].filter((d) => d !== this.meta.cwd && existsSync(d))
+    // separate Linux users: Claude Code runs as the chat's person, who can only reach their own folder
+    const runAs = runAsForChat(this.meta.id)
+    const dirs = [...new Set([...this.meta.additionalDirs, ...projectDirs])].filter((d) => d !== this.meta.cwd && (runAs ? insideDir(d, runAs.home) : existsSync(d)))
 
     this.abort = new AbortController()
     this.startedWithBypass = this.meta.permissionMode === 'bypassPermissions'
@@ -338,6 +360,7 @@ class AgentSession {
         : agentEnv(s.chatBilling !== 'subscription'),
       agents: design ? { 'design-screen': SCREEN_AGENT } : undefined,
       pathToClaudeCodeExecutable: resolveClaudeBinary(),
+      spawnClaudeCodeProcess: runAs ? (o) => spawnAs(runAs, o.command, o.args, { cwd: o.cwd, env: o.env, signal: o.signal }) : undefined,
       settingSources: sources,
       systemPrompt: {
         type: 'preset',
@@ -386,10 +409,14 @@ class AgentSession {
   /** Start the Claude Code process. `quiet` starts it for a control request (rewind) without showing "Starting…". */
   private ensureStarted(quiet = false): void {
     if (this.q) return
+    this.moveToPersonsFolder()
     this.startedKey = this.deps.personal?.(this.meta.id)?.accessKey
     this.queue = new AsyncQueue<SDKUserMessage>()
     this.streaming.clear()
     if (!quiet) this.setStatus('starting')
+    // A new chat starts its running totals at zero; a resumed one continues from what its transcript
+    // saved, which is what we kept at its last reply (unless a rewind moves it back to an earlier point).
+    this.usageBase = !this.meta.sdkSessionId ? { models: {} } : this.meta.resumeAt ? undefined : this.meta.usageBase
     const q = query({ prompt: this.queue, options: this.buildOptions() })
     this.q = q
     void this.consume(q)
@@ -415,23 +442,56 @@ class AgentSession {
 
   /** Write any history still waiting for its debounced save. */
   flush(): void {
-    if (!this.saveTimer) return
+    // while a reply streams in, what's in memory is newer than what's saved (its text so far): chat sync
+    // reads the saved chat, so it's saved now too (only when it changed since)
+    if (!this.saveTimer && !(this.running && this.history !== this.flushed)) return
     clearTimeout(this.saveTimer)
     this.saveTimer = undefined
+    this.flushed = this.history
     this.store.saveHistory(this.meta.id, this.history)
   }
 
   /** Stop the Claude Code process for this chat (it resumes on the next message). */
   shutdown(): void {
+    // consume()'s finally won't see its query any more, so the turn ends here: otherwise the chat stays "running"
+    const wasRunning = this.running
     this.queue?.close()
     this.abort?.abort()
     this.q = undefined
     this.queue = undefined
     this.cancelAllPermissions()
-    if (this.saveTimer) {
+    if (wasRunning) {
+      this.emit({ type: 'turn-done', sessionId: this.meta.id, stats: zeroStats(), isError: false })
+      this.setStatus('idle')
+    }
+    if (this.saveTimer && !this.disposed) {
       clearTimeout(this.saveTimer)
       this.store.saveHistory(this.meta.id, this.history)
     }
+  }
+
+  /** Whether Claude Code still has a transcript of this chat (in its person's own folder with separate Linux users). */
+  private hasTranscript(sdkSessionId: string): boolean {
+    const r = runAsForChat(this.meta.id)
+    return r ? personTranscriptExists(r, sdkSessionId, this.meta.cwd) : this.deps.transcriptExists(sdkSessionId, this.meta.cwd)
+  }
+
+  /**
+   * Separate Linux users: a chat from before works in a folder its person can't reach. It moves into
+   * their own folder (where a folder of theirs was copied, or their home), and Claude Code's transcript
+   * of it is copied into their own Claude folder so it carries on where it was.
+   */
+  private moveToPersonsFolder(r: RunAs | null = runAsForChat(this.meta.id)): void {
+    if (!r) return
+    const dirs = this.meta.additionalDirs.map((d) => homePathFor(r, d)).filter((d) => insideDir(d, r.home))
+    if (insideDir(this.meta.cwd, r.home) && dirs.length === this.meta.additionalDirs.length) return
+    const from = this.meta.cwd
+    const to = insideDir(from, r.home) ? from : homePathFor(r, from)
+    if (to !== from && this.meta.sdkSessionId) {
+      const copied = copyTranscriptToPerson(r, this.meta.sdkSessionId, from, to)
+      log('info', `separate Linux users: chat ${this.meta.id} moves from ${from} to ${to}${copied ? '' : ' (no transcript to copy)'}`)
+    }
+    this.touchMeta({ cwd: to, additionalDirs: [...new Set(dirs)] })
   }
 
   /**
@@ -460,7 +520,8 @@ class AgentSession {
   send(p: SendPayload): void {
     // an admin changed what this person may use, or someone else sends now: start again with their tools
     if (this.q && !this.running && this.deps.personal?.(this.meta.id)?.accessKey !== this.startedKey) this.shutdown()
-    if (!this.q && this.meta.sdkSessionId && !this.deps.transcriptExists(this.meta.sdkSessionId, this.meta.cwd)) this.recoverMissingTranscript()
+    if (!this.q) this.moveToPersonsFolder()
+    if (!this.q && this.meta.sdkSessionId && !this.hasTranscript(this.meta.sdkSessionId)) this.recoverMissingTranscript()
     const content: SDKUserMessage['message']['content'] = []
     const images: ImageRef[] = []
     const addImage = (ref: ImageRef, base64: string): void => {
@@ -752,7 +813,7 @@ class AgentSession {
     this.shutdown()
     this.keptEarlier = undefined
     this.history = r.history
-    if (r.branch?.session && r.branch.at && this.deps.transcriptExists(r.branch.session, this.meta.cwd)) {
+    if (r.branch?.session && r.branch.at && this.hasTranscript(r.branch.session)) {
       this.touchMeta({ sdkSessionId: r.branch.session, resumeAt: r.branch.at, tip: r.branch.at, imported: undefined })
     } else {
       // nowhere to resume from: the messages go to Claude as context once, and can't be rewound into
@@ -1084,7 +1145,9 @@ class AgentSession {
           })
         }
         this.turnHadOutput = false
-        const usage = msg.usage as { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number }
+        // Claude Code reports running totals: this reply's own share is the change since the last one
+        const { turn, base } = turnUsage(msg, this.usageBase)
+        this.usageBase = base
         this.emit({
           type: 'turn-done',
           sessionId: sid,
@@ -1092,15 +1155,20 @@ class AgentSession {
           errorText,
           stats: {
             costUsd: msg.total_cost_usd,
-            inputTokens: (usage?.input_tokens ?? 0) + (usage?.cache_read_input_tokens ?? 0) + (usage?.cache_creation_input_tokens ?? 0),
-            outputTokens: usage?.output_tokens ?? 0,
+            inputTokens: turn.input + turn.cacheRead + turn.cacheWrite,
+            outputTokens: turn.output,
             durationMs: msg.duration_ms,
-            numTurns: msg.num_turns
+            numTurns: msg.num_turns,
+            freshInputTokens: turn.input,
+            cacheReadTokens: turn.cacheRead,
+            cacheWriteTokens: turn.cacheWrite,
+            turnCostUsd: turn.cost,
+            exact: turn.exact
           }
         })
         this.streaming.clear()
         this.setStatus('idle')
-        this.touchMeta(this.lastEntry ? { tip: this.lastEntry } : {})
+        this.touchMeta({ ...(this.lastEntry ? { tip: this.lastEntry } : {}), usageBase: base })
         this.refreshContext()
         this.refreshMcp()
         if (!isError) this.maybeNameChat()
@@ -1412,7 +1480,7 @@ export class SessionManager {
     if (from === engine || s.meta.design) return s.meta
     if (s.running) throw new Error('Wait for the reply to finish, or stop it, before switching.')
     s.flush()
-    s.shutdown()
+    s.dispose()
     this.sessions.delete(id)
     const st = this.store.getSettings()
     const started = !!s.meta.sdkSessionId || s.history.some((m) => m.role === 'user')
@@ -1588,11 +1656,14 @@ export class SessionManager {
   /** A temporary chat leaves nothing behind: its messages, and Claude Code's transcript of it. */
   private forgetTemporary(meta: SessionMeta): void {
     this.store.deleteSession(meta.id)
-    if (meta.sdkSessionId && !meta.engine) removeTranscript(meta.sdkSessionId, meta.cwd)
+    if (!meta.sdkSessionId || meta.engine) return
+    const r = runAsForChat(meta.id)
+    if (r) removePersonTranscript(r, meta.sdkSessionId)
+    else removeTranscript(meta.sdkSessionId, meta.cwd)
   }
   delete(id: string): void {
     const meta = this.sessions.get(id)?.meta ?? this.store.getSession(id)
-    this.sessions.get(id)?.shutdown()
+    this.sessions.get(id)?.dispose()
     this.sessions.delete(id)
     this.waiting.delete(id)
     this.stopped.delete(id)
@@ -1612,7 +1683,7 @@ export class SessionManager {
     const s = this.sessions.get(meta.id)
     if (s?.running || this.waiting.get(meta.id)?.length) throw new Error('Claude is replying in this chat')
     if (s) {
-      s.shutdown()
+      s.dispose()
       this.sessions.delete(meta.id)
     }
     this.store.saveHistory(meta.id, history)

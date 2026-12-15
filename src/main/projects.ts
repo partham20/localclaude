@@ -3,10 +3,11 @@ import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { basename, resolve } from 'node:path'
 import type { Project } from '../shared/types'
+import { isProjectColor, isProjectIcon } from '../shared/projectLook'
 import { ExtractError, extractFile } from './extract'
 import type { SecureStore } from './store'
 
-export function createProject(store: SecureStore, input: { name: string; description?: string; cwd?: string }): Project {
+export function createProject(store: SecureStore, input: { name: string; description?: string; cwd?: string; icon?: string; color?: string }): Project {
   const now = Date.now()
   const p: Project = {
     id: randomUUID(),
@@ -14,6 +15,8 @@ export function createProject(store: SecureStore, input: { name: string; descrip
     description: input.description?.trim() ?? '',
     instructions: '',
     ...(input.cwd ? { cwd: resolve(input.cwd) } : {}),
+    ...(isProjectIcon(input.icon) ? { icon: input.icon } : {}),
+    ...(isProjectColor(input.color) ? { color: input.color } : {}),
     files: [],
     createdAt: now,
     updatedAt: now
@@ -22,12 +25,17 @@ export function createProject(store: SecureStore, input: { name: string; descrip
   return p
 }
 
-export function updateProject(store: SecureStore, id: string, patch: Partial<Pick<Project, 'name' | 'description' | 'instructions' | 'cwd' | 'pinned'>>): Project {
+export function updateProject(store: SecureStore, id: string, patch: Partial<Pick<Project, 'name' | 'description' | 'instructions' | 'cwd' | 'pinned' | 'icon' | 'color'>>): Project {
   const p = store.getProject(id)
   if (!p) throw new Error('Unknown project')
-  // Pinning doesn't count as an edit, so it doesn't change "updated … ago" or the sort order.
-  const pinOnly = Object.keys(patch).every((k) => k === 'pinned')
-  const next = { ...p, ...patch, updatedAt: pinOnly ? p.updatedAt : Date.now() }
+  // only the fields a project has may be changed, and its look only to a known icon and colour
+  const clean: Partial<Project> = {}
+  for (const k of ['name', 'description', 'instructions', 'cwd', 'pinned'] as const) if (k in patch) (clean as Record<string, unknown>)[k] = patch[k]
+  if ('icon' in patch) clean.icon = isProjectIcon(patch.icon) ? patch.icon : undefined
+  if ('color' in patch) clean.color = isProjectColor(patch.color) ? patch.color : undefined
+  // Pinning or a new look doesn't count as an edit, so it doesn't change "updated … ago" or the sort order.
+  const pinOnly = Object.keys(clean).every((k) => k === 'pinned' || k === 'icon' || k === 'color')
+  const next = { ...p, ...clean, updatedAt: pinOnly ? p.updatedAt : Date.now() }
   store.upsertProject(next)
   return next
 }
