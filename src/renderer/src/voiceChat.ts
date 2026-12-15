@@ -1,7 +1,7 @@
 // Voice chat's ears and mouth. The microphone stays open; a voice-activity detector (shared/voiceChat)
 // hears when you start and stop talking, what you said is written out by voice typing's service, and
-// replies are read aloud piece by piece: by the device's own voice, or as audio from Photon's voice
-// or Gemini (played through the same audio context, so the browser's echo cancelling knows about it).
+// replies are read aloud piece by piece: by the device's own voice, or as audio from Photon's voice,
+// Gemini or our own speech server (played through the same audio context, so the browser's echo cancelling knows about it).
 // Talking over a reply stops it; if what was "heard" turns out to be the reply's own echo, it carries on.
 import { pcm16, speakableText, type VoiceProvider } from '../../shared/voice'
 import { Vad, isEcho, pickDeviceVoice, resampleTo16k, type ReplyVoice } from '../../shared/voiceChat'
@@ -17,6 +17,8 @@ export interface VoiceChatOptions {
   /** the device voice's voiceURI, Photon's voice (F1, M1) or Gemini's (Kore…) */
   deviceVoice?: string
   voice?: string
+  /** the speech server's Tamil voice (Jaya…) */
+  tamilVoice?: string
   speed: number
   silenceMs: number
   bargeIn: boolean
@@ -354,7 +356,7 @@ export class VoiceChatEngine {
   }
 
   private fetchAudio(text: string): Promise<{ buf: AudioBuffer | null; note?: string }> {
-    return api.speak(text, this.reply, this.o.voice, this.o.speed).then(
+    return api.speak(text, this.reply, this.o.voice, this.o.speed, this.o.tamilVoice).then(
       async (r) => {
         if (!r.audio || !this.ctx) return { buf: null, note: r.note }
         try {

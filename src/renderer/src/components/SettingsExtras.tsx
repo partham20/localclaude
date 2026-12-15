@@ -12,9 +12,12 @@ import {
   LOCAL_VOICES,
   PAUSES,
   REPLY_VOICES,
+  SERVER_TAMIL_VOICES,
+  SERVER_VOICES,
   SPEEDS,
   pickDeviceVoice,
   replyVoiceFor,
+  replyVoiceName,
   voiceChatSettings,
   type PauseLength,
   type ReplyVoice,
@@ -400,6 +403,41 @@ export function UsagePanel({ consoleKey = false }: { consoleKey?: boolean }) {
 
 const SAMPLE = 'Hi! This is how I’ll sound when I read replies in voice chat.'
 
+/** Admin: our own speech server (natural English and Tamil voices on a GPU computer), off until an address is set. */
+function SpeechServerSettings({ settings, onChange, has, onStatus }: { settings: AppSettings; onChange: OnChange; has: boolean; onStatus: (s: TtsStatus) => void }) {
+  const [check, setCheck] = useState<{ ok: boolean; ms: number; tamil?: boolean; error?: string } | 'checking' | null>(null)
+  return (
+    <>
+      <p className="muted small">
+        Our own speech server (optional). Point Photon at a computer that reads text in natural voices, like Kokoro (English) and Indic Parler (Tamil)
+        on an NVIDIA graphics card, with an OpenAI-style endpoint. Only replies of people who pick it go there, and their device’s voice takes over if
+        it’s down. Setup for Windows: tools/speech-server in Photon’s repository.
+      </p>
+      <ModelField label="Speech server address" value={settings.ttsServerUrl} placeholder="http://inblrpc0025:8179" onSave={(v) => onChange({ ttsServerUrl: v }).then(() => api.ttsStatus().then(onStatus))} />
+      {has && (
+        <div className="row gap">
+          <button
+            className="btn small-btn"
+            disabled={check === 'checking'}
+            onClick={() => {
+              setCheck('checking')
+              void api.checkSpeechServer().then(setCheck, (e: unknown) => setCheck({ ok: false, ms: 0, error: e instanceof Error ? e.message : String(e) }))
+            }}
+          >
+            Check the speech server
+          </button>
+          {check === 'checking' && <span className="muted small">Checking…</span>}
+          {check && check !== 'checking' && (
+            <span className={check.ok ? 'small' : 'small danger-text'}>
+              {check.ok ? `It spoke in ${(check.ms / 1000).toFixed(1)} s. Tamil: ${check.tamil ? 'yes' : 'no (English only)'}.` : check.error}
+            </span>
+          )}
+        </div>
+      )}
+    </>
+  )
+}
+
 /**
  * Voice chat: on or off for you, who reads the replies and in which voice, how fast, how long a pause
  * ends your turn, and whether talking interrupts. An admin also picks Gemini's speech model.
@@ -426,8 +464,10 @@ export function VoiceChatSettings({ settings, onChange, admin }: { settings: App
       synth?.removeEventListener('voiceschanged', load)
     }
   }, [])
-  const offered = REPLY_VOICES.filter((r) => r.value !== 'gemini' || (can.voiceChatGemini && keys.gemini))
-  const reply = replyVoiceFor(vc.reply, can, !!keys.gemini)
+  const offered = REPLY_VOICES.filter(
+    (r) => (r.value !== 'gemini' || (can.voiceChatGemini && keys.gemini)) && (r.value !== 'server' || (can.voiceChatServer && tts?.server))
+  )
+  const reply = replyVoiceFor(vc.reply, can, !!keys.gemini, !!tts?.server)
   const where = api.isWeb ? 'the Photon server' : 'this computer'
   const localState = !tts
     ? ''
@@ -457,7 +497,8 @@ export function VoiceChatSettings({ settings, onChange, admin }: { settings: App
         synth.speak(u)
         return
       }
-      const r = await api.speak(SAMPLE, reply, reply === 'gemini' ? vc.geminiVoice : vc.localVoice, vc.speed)
+      const names = replyVoiceName(reply, vc)
+      const r = await api.speak(SAMPLE, reply, names.voice, vc.speed, names.tamilVoice)
       if (r.note) setTryNote(r.note)
       if (!r.audio) return setTrying(false)
       const a = new Audio(`data:${r.mime};base64,${r.audio}`)
@@ -482,81 +523,109 @@ export function VoiceChatSettings({ settings, onChange, admin }: { settings: App
           </span>
         </span>
       </label>
-      {vc.on && (
+      <div className="row gap">
+        <span className="small">Replies read by</span>
+        <select className="select" value={reply} onChange={(e) => set({ reply: e.target.value as ReplyVoice })}>
+          {offered.map((r) => (
+            <option key={r.value} value={r.value}>
+              {r.label}
+            </option>
+          ))}
+        </select>
+      </div>
+      <span className="muted small">{REPLY_VOICES.find((r) => r.value === reply)?.hint}</span>
+      {reply === 'device' && voicesShown.length > 0 && (
+        <div className="row gap">
+          <span className="small">Voice</span>
+          <select className="select" value={vc.deviceVoice} onChange={(e) => set({ deviceVoice: e.target.value })}>
+            <option value="">The best one for my language</option>
+            {voicesShown.map((v) => (
+              <option key={v.voiceURI} value={v.voiceURI}>
+                {v.name} ({v.lang})
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+      {reply === 'local' && (
         <>
           <div className="row gap">
-            <span className="small">Replies read by</span>
-            <select className="select" value={reply} onChange={(e) => set({ reply: e.target.value as ReplyVoice })}>
-              {offered.map((r) => (
-                <option key={r.value} value={r.value}>
-                  {r.label}
-                </option>
-              ))}
-            </select>
-          </div>
-          <span className="muted small">{REPLY_VOICES.find((r) => r.value === reply)?.hint}</span>
-          {reply === 'device' && voicesShown.length > 0 && (
-            <div className="row gap">
-              <span className="small">Voice</span>
-              <select className="select" value={vc.deviceVoice} onChange={(e) => set({ deviceVoice: e.target.value })}>
-                <option value="">The best one for my language</option>
-                {voicesShown.map((v) => (
-                  <option key={v.voiceURI} value={v.voiceURI}>
-                    {v.name} ({v.lang})
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-          {reply === 'local' && (
-            <>
-              <div className="row gap">
-                <span className="small">Voice</span>
-                <select className="select" value={vc.localVoice} onChange={(e) => set({ localVoice: e.target.value })}>
-                  {LOCAL_VOICES.map((v) => (
-                    <option key={v.value} value={v.value}>
-                      {v.label}
-                    </option>
-                  ))}
-                </select>
-                {tts && tts.local !== 'ready' && tts.local !== 'loading' && (
-                  <button className="btn small-btn" onClick={() => void api.prepareTts().then(setTts)}>
-                    Download now
-                  </button>
-                )}
-              </div>
-              {localState && <span className="muted small">{localState} English only. Replies never leave {where}.</span>}
-            </>
-          )}
-          {reply === 'gemini' && (
-            <>
-              <div className="row gap">
-                <span className="small">Voice</span>
-                <select className="select" value={vc.geminiVoice} onChange={(e) => set({ geminiVoice: e.target.value })}>
-                  {GEMINI_VOICES.map((v) => (
-                    <option key={v.value} value={v.value}>
-                      {v.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <span className="muted small">Each reply’s text goes to Google to be read. If Gemini can’t, your device’s voice reads it.</span>
-            </>
-          )}
-          <div className="row gap">
-            <span className="small">Speed</span>
-            <select className="select" value={String(vc.speed)} onChange={(e) => set({ speed: Number(e.target.value) })}>
-              {SPEEDS.map((v) => (
-                <option key={v.value} value={String(v.value)}>
+            <span className="small">Voice</span>
+            <select className="select" value={vc.localVoice} onChange={(e) => set({ localVoice: e.target.value })}>
+              {LOCAL_VOICES.map((v) => (
+                <option key={v.value} value={v.value}>
                   {v.label}
                 </option>
               ))}
             </select>
-            <button className="btn small-btn" disabled={trying} onClick={() => void tryIt()}>
-              <Icon name="volume" size={14} /> {trying ? 'Playing…' : 'Try the voice'}
-            </button>
+            {tts && tts.local !== 'ready' && tts.local !== 'loading' && (
+              <button className="btn small-btn" onClick={() => void api.prepareTts().then(setTts)}>
+                Download now
+              </button>
+            )}
           </div>
-          {tryNote && <span className="muted small">{tryNote}</span>}
+          {localState && <span className="muted small">{localState} English only. Replies never leave {where}.</span>}
+        </>
+      )}
+      {reply === 'gemini' && (
+        <>
+          <div className="row gap">
+            <span className="small">Voice</span>
+            <select className="select" value={vc.geminiVoice} onChange={(e) => set({ geminiVoice: e.target.value })}>
+              {GEMINI_VOICES.map((v) => (
+                <option key={v.value} value={v.value}>
+                  {v.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <span className="muted small">Each reply’s text goes to Google to be read. If Gemini can’t, your device’s voice reads it.</span>
+        </>
+      )}
+      {reply === 'server' && (
+        <>
+          <div className="row gap">
+            <span className="small">English voice</span>
+            <select className="select" value={vc.serverVoice} onChange={(e) => set({ serverVoice: e.target.value })}>
+              {SERVER_VOICES.map((v) => (
+                <option key={v.value} value={v.value}>
+                  {v.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="row gap">
+            <span className="small">Tamil voice</span>
+            <select className="select" value={vc.serverTamilVoice} onChange={(e) => set({ serverTamilVoice: e.target.value })}>
+              {SERVER_TAMIL_VOICES.map((v) => (
+                <option key={v.value} value={v.value}>
+                  {v.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <span className="muted small">
+            Each sentence is read by the voice for its script, so mixed Tamil and English replies work. If the server can’t, your device’s voice reads it.
+          </span>
+        </>
+      )}
+      <div className="row gap">
+        <span className="small">Speed</span>
+        <select className="select" value={String(vc.speed)} onChange={(e) => set({ speed: Number(e.target.value) })}>
+          {SPEEDS.map((v) => (
+            <option key={v.value} value={String(v.value)}>
+              {v.label}
+            </option>
+          ))}
+        </select>
+        <button className="btn small-btn" disabled={trying} onClick={() => void tryIt()}>
+          <Icon name="volume" size={14} /> {trying ? 'Playing…' : 'Try the voice'}
+        </button>
+      </div>
+      {tryNote && <span className="muted small">{tryNote}</span>}
+      <span className="muted small">This voice also reads a reply when you press its Read aloud button.</span>
+      {vc.on && (
+        <>
           <div className="row gap">
             <span className="small">I’m done talking after a pause of</span>
             <select className="select" value={vc.pause} onChange={(e) => set({ pause: e.target.value as PauseLength })}>
@@ -580,7 +649,10 @@ export function VoiceChatSettings({ settings, onChange, admin }: { settings: App
         </>
       )}
       {admin && (
-        <ModelField label="Gemini speech model" value={settings.ttsGeminiModel} placeholder={DEFAULT_GEMINI_TTS_MODEL} onSave={(v) => onChange({ ttsGeminiModel: v })} />
+        <>
+          <ModelField label="Gemini speech model" value={settings.ttsGeminiModel} placeholder={DEFAULT_GEMINI_TTS_MODEL} onSave={(v) => onChange({ ttsGeminiModel: v })} />
+          <SpeechServerSettings settings={settings} onChange={onChange} has={!!tts?.server} onStatus={setTts} />
+        </>
       )}
     </div>
   )
