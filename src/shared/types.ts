@@ -122,6 +122,10 @@ export interface AppSettings {
   codexModel: string
   /** how to start Codex: '' finds it (installed by Photon, or codex-acp on PATH); else a command or the path to its dist/index.js */
   codexCommand: string
+  /** the company model: your company's own model server (admin; off until switched on, see shared/company.ts) */
+  companyEndpoint?: import('./company').CompanyEndpoint
+  /** the company model: model for new chats, as company/<model> ('' = the first one the admin listed) */
+  companyModel?: string
   /** Gemini CLI and Codex: look on npm for versions newer than the installed one, and offer them ('off' = stay on what's installed) */
   engineUpdates: 'notify' | 'off'
   /** harnesses you don't want in the harness menu (your own choice; an admin can switch them off too) */
@@ -186,7 +190,7 @@ export interface AppSettings {
 }
 
 /** The agent harness a chat runs on. */
-export type Engine = 'claude' | 'deepseek' | 'opencode' | 'gemini' | 'codex'
+export type Engine = 'claude' | 'deepseek' | 'opencode' | 'gemini' | 'codex' | 'company'
 
 export interface SessionMeta {
   id: string // SDK session id (UUID) once known, else a local temp id

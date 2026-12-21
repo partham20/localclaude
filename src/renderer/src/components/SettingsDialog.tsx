@@ -18,6 +18,7 @@ import { useFeatures } from '../web/useFeatures'
 import { DeepSeekPanel } from './DeepSeekSettings'
 import { OpenCodePanel } from './OpenCodeSettings'
 import { CliEnginePanel } from './CliEngineSettings'
+import { CompanyPanel } from './CompanySettings'
 import { SafetyPanel } from './SafetyPanel'
 import { CodingAgentPanel } from './CodingAgentPanel'
 import { claudeModelMenu } from '../../../shared/models'
@@ -27,10 +28,10 @@ import { DeviceSettings } from '../web/DeviceSettings'
 import { DeviceUsage } from '../web/DeviceUsage'
 
 /** Browser version, for members and guests: sections about the server's setup are the admin's. */
-const MEMBER_TABS = new Set(['general', 'appearance', 'keyboard', 'agent', 'memory', 'usage', 'account', 'about'])
+const MEMBER_TABS = new Set(['general', 'appearance', 'keyboard', 'agent', 'company', 'memory', 'usage', 'account', 'about'])
 const GUEST_TABS = new Set(['general', 'appearance', 'keyboard', 'agent', 'account', 'about'])
 /** sections that hold (some of) each person's own settings in the browser version */
-const PERSONAL_TABS = new Set(['general', 'appearance', 'keyboard', 'agent', 'memory'])
+const PERSONAL_TABS = new Set(['general', 'appearance', 'keyboard', 'agent', 'company', 'memory'])
 
 const TABS: [string, string, string][] = [
   ['general', 'General', 'settings'],
@@ -52,6 +53,7 @@ const TABS: [string, string, string][] = [
   ['opencode', 'OpenCode', 'terminal'],
   ['gemini', 'Gemini CLI', 'terminal'],
   ['codex', 'Codex', 'terminal'],
+  ['company', 'Company model', 'key'],
   ['account', 'Account & privacy', 'key'],
   ['about', 'About', 'question']
 ]
@@ -501,6 +503,7 @@ export function SettingsDialog(props: {
           {(props.tab === 'gemini' || props.tab === 'codex') && (
             <CliEnginePanel key={props.tab} engine={props.tab} settings={s} onChange={props.onChange} onAuthChanged={props.onAuthChanged} />
           )}
+          {props.tab === 'company' && <CompanyPanel settings={s} onChange={props.onChange} admin={admin} />}
           {props.tab === 'account' && (
             <>
               <h2>Account & privacy</h2>

@@ -101,6 +101,8 @@ import { DeepSeekSession, cleanDeepSeekKey, displayTool, dshPermissionMode, tool
 import { deepseekModelLabel } from '../src/shared/deepseek'
 import { acpTool, cleanVersion, codexModes, findCli, geminiModes } from '../src/main/cliEngines'
 import { CLI_ENGINES, compareVersions } from '../src/shared/cliEngines'
+import { CompanySession, checkCompany, companyCaFile, companyOpenCodeConfig, setCompanyKeyOwner } from '../src/main/company'
+import { cleanCompany, cleanCompanyKey, companyBaseUrl, companyModelMenu, companyModels, companyReady } from '../src/shared/company'
 import { OpenCodeSession, cleanOpenCodeKey, opencodeConfig, opencodePackage, opencodePermissions, opencodeTool, tarEntryWriter } from '../src/main/opencode'
 import { ACP_FORK } from '../src/main/acpEngine'
 import { CHECKPOINT_MAX_FILE, FileCheckpoints, editedPaths } from '../src/main/checkpoints'
@@ -503,6 +505,12 @@ function memStore() {
       const k = ((s as any).opencodeKeys ??= {})
       if (key) k[env] = key
       else delete k[env]
+    },
+    getCompanyKey: (owner: string) => ((s as any).companyKeys ?? {})[owner] as string | undefined,
+    setCompanyKey: (owner: string, key: string | undefined) => {
+      const k = ((s as any).companyKeys ??= {})
+      if (key) k[owner] = key
+      else delete k[owner]
     },
     getNotePath: (id: string) => s.notes[id],
     setNotePath: (id: string, rel: string | undefined) => (rel ? (s.notes[id] = rel) : delete s.notes[id]),
@@ -1337,6 +1345,124 @@ function tarOf(files: { name: string; data: Buffer; longName?: boolean }[]): Buf
 }
 
 /** OpenCode: which build is downloaded, unpacking it, its tools shown like Claude Code's, permission modes, keys, and a real ACP exchange with the scripted OpenCode. */
+async function companyModel() {
+  // the admin's setup: OpenAI-compatible unless they pick Anthropic, off until switched on
+  const blank = cleanCompany(undefined)
+  assert.equal(blank.style, 'openai')
+  assert.equal(blank.on, false)
+  assert.equal(cleanCompany({ style: 'anthropic' }).style, 'anthropic')
+  assert.equal(cleanCompany({ style: 'weird', on: 'yes' }).style, 'openai')
+  assert.equal(cleanCompany({ on: 'yes' }).on, false, 'only a real true switches it on')
+  // the address up to /v1
+  assert.equal(companyBaseUrl('https://ai.corp.example/v1/'), 'https://ai.corp.example/v1')
+  assert.equal(companyBaseUrl('https://ai.corp.example'), 'https://ai.corp.example/v1')
+  assert.equal(companyBaseUrl('ai-box:8000'), 'http://ai-box:8000/v1')
+  assert.equal(companyBaseUrl('https://ai.corp.example/v1/chat/completions'), 'https://ai.corp.example/v1')
+  assert.equal(companyBaseUrl('https://ai.corp.example/api/v1/messages'), 'https://ai.corp.example/api/v1')
+  assert.equal(companyBaseUrl('ftp://x/v1'), undefined)
+  assert.equal(companyBaseUrl('https://user:pw@x/v1'), undefined, 'no credentials in the address')
+  assert.equal(companyBaseUrl(''), undefined)
+  // models: one per line or comma, no repeats, nothing odd
+  assert.deepEqual(companyModels({ models: 'qwen3-coder, qwen3-32b\nqwen3-coder\n bad name \n' }), ['qwen3-coder', 'qwen3-32b'])
+  assert.deepEqual(companyModelMenu({ ...blank, on: true, baseUrl: 'x', models: 'a,b' }).map((m) => m.value), ['company/a', 'company/b'])
+  assert.ok(!companyReady({ ...blank, baseUrl: 'https://x/v1', models: 'a' }), 'off until switched on')
+  assert.ok(!companyReady({ ...blank, on: true, models: 'a' }), 'needs an address')
+  assert.ok(!companyReady({ ...blank, on: true, baseUrl: 'https://x/v1' }), 'needs a model')
+  const c = { ...blank, on: true, name: 'Delta AI', baseUrl: 'https://ai.corp.example/v1', models: 'qwen3-coder\nqwen3-32b' }
+  assert.ok(companyReady(c))
+  // keys as pasted
+  assert.deepEqual(cleanCompanyKey(' "Bearer sk-abc" '), { key: 'sk-abc' })
+  assert.ok('error' in cleanCompanyKey(''))
+  assert.ok('error' in cleanCompanyKey('two words'))
+
+  // what OpenCode gets: the company server as the only provider, the person's own key, the picked model
+  const oa: any = companyOpenCodeConfig(c, 'sk-mine', { permissionMode: 'default', model: '' })
+  assert.deepEqual(oa.enabled_providers, ['company'])
+  assert.equal(oa.model, 'company/qwen3-coder', 'the first model is the default')
+  assert.equal(oa.provider.company.npm, '@ai-sdk/openai-compatible')
+  assert.deepEqual(oa.provider.company.options, { baseURL: 'https://ai.corp.example/v1', apiKey: 'sk-mine' })
+  assert.deepEqual(Object.keys(oa.provider.company.models), ['qwen3-coder', 'qwen3-32b'])
+  assert.equal(oa.provider.company.name, 'Delta AI')
+  assert.equal(oa.update, 'disable', 'on top of the usual OpenCode chat config')
+  assert.ok(oa.permissions.some((r: any) => r.action === 'shell' && r.effect === 'ask'))
+  const an: any = companyOpenCodeConfig({ ...c, style: 'anthropic' }, 'sk-mine', { permissionMode: 'default', model: 'company/qwen3-32b' })
+  assert.equal(an.provider.company.npm, '@ai-sdk/anthropic')
+  assert.equal(an.provider.company.options.headers.Authorization, 'Bearer sk-mine')
+  assert.equal(an.model, 'company/qwen3-32b', 'the chat’s own model')
+  assert.equal((companyOpenCodeConfig(c, 'k', { permissionMode: 'default', model: 'company/gone' }) as any).model, 'company/qwen3-coder', 'a model no longer listed falls back to the first')
+  assert.throws(() => companyOpenCodeConfig(blank, 'k', { permissionMode: 'default', model: '' }), /isn’t set up/)
+
+  // an internal certificate authority: a file with it (and any the server already trusted), readable by a person's own user
+  assert.equal(companyCaFile('not a cert'), undefined)
+  const pem = '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----'
+  const dir = mkdtempSync(join(tmpdir(), 'lc-co-'))
+  const theirs = join(dir, 'corp.pem')
+  writeFileSync(theirs, '-----BEGIN CERTIFICATE-----\nCORP\n-----END CERTIFICATE-----\n')
+  const ca = companyCaFile(pem, theirs)!
+  assert.ok(readFileSync(ca, 'utf8').includes('CORP') && readFileSync(ca, 'utf8').includes('MIIB'))
+  assert.equal(companyCaFile(pem, theirs), ca, 'the same file each time')
+
+  // "Check the connection": a little server that wants a bearer key and lists its models
+  const { createServer } = await import('node:http')
+  const seen: string[] = []
+  const srv = createServer((req, res) => {
+    seen.push(`${req.method} ${req.url} ${req.headers.authorization ?? ''}`)
+    if (req.headers.authorization !== 'Bearer good') return res.writeHead(401).end('no')
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data: [{ id: 'qwen3-coder' }] }))
+  })
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()))
+  const port = (srv.address() as any).port
+  const local = { ...c, baseUrl: `http://127.0.0.1:${port}` }
+  const okCheck = await checkCompany(local, 'good')
+  assert.ok(okCheck.ok, okCheck.text)
+  assert.match(okCheck.text, /1 model.*doesn’t list qwen3-32b/)
+  assert.equal(seen[0], 'GET /v1/models Bearer good')
+  const bad = await checkCompany(local, 'wrong')
+  assert.ok(!bad.ok)
+  assert.match(bad.text, /401.*didn’t accept your key/)
+  srv.close()
+  const down = await checkCompany({ ...c, baseUrl: 'http://127.0.0.1:1' }, 'good')
+  assert.ok(!down.ok)
+
+  // chats on it: each runs on its owner's own key, never anyone else's
+  const st: any = memStore()
+  st._s.settings.companyEndpoint = { ...c, baseUrl: 'http://127.0.0.1:9/v1' }
+  const events: any[] = []
+  const m = new SessionManager(st, (e) => events.push(e), { transcriptExists: () => true })
+  const owners: Record<string, string> = {}
+  setCompanyKeyOwner((id) => owners[id] ?? null)
+  const a = m.create(process.cwd())
+  const b = m.create(process.cwd())
+  owners[a.id] = 'alice'
+  owners[b.id] = 'bob'
+  m.setEngine(a.id, 'company')
+  m.setEngine(b.id, 'company')
+  assert.ok((m as any).get(a.id) instanceof CompanySession)
+  process.env.LOCALCLAUDE_OPENCODE = process.cwd() + '/test/e2e/fake-opencode.mjs'
+  process.env.OPENAI_API_KEY = 'sk-SERVER-OWN'
+  st.setOpenCodeKey('ANTHROPIC_API_KEY', 'sk-ant-saved')
+  st.setCompanyKey('alice', 'sk-ALICE')
+  const waitFor = async (what: string, fn: () => boolean) => {
+    for (let i = 0; i < 100 && !fn(); i++) await new Promise((r) => setTimeout(r, 50))
+    assert.ok(fn(), 'timed out waiting for ' + what)
+  }
+  const text = (id: string) => JSON.stringify(m.history(id))
+  // without a key of her own, Bob is told where to add it
+  m.send({ sessionId: b.id, text: 'what do you know', attachments: [] })
+  await waitFor('the error', () => !m.isRunning(b.id) && /Add your own API key/.test(text(b.id)))
+  assert.ok(!text(b.id).includes('sk-ALICE'), 'nobody else’s key')
+  m.send({ sessionId: a.id, text: 'what do you know', attachments: [] })
+  await waitFor('a reply', () => text(a.id).includes('OpenCode facts') && !m.isRunning(a.id))
+  assert.match(text(a.id), /openai=no .*providers=company company=@ai-sdk\/openai-compatible companyKey=sk-ALICE companyModel=company\/qwen3-coder/)
+  delete process.env.OPENAI_API_KEY
+  delete process.env.LOCALCLAUDE_OPENCODE
+  setCompanyKeyOwner(null)
+  ;(m as any).get(a.id).dispose()
+  ;(m as any).get(b.id).dispose()
+  rmSync(dir, { recursive: true, force: true })
+  console.log('✓ company model: setup, OpenAI and Anthropic styles, each person’s own key, certificate authority, connection check')
+}
+
 async function opencodeEngine() {
   assert.equal(opencodePackage('win32', 'x64', false), '@opencode/cli-windows-x64')
   assert.equal(opencodePackage('linux', 'x64', false), '@opencode/cli-linux-x64')
@@ -3063,6 +3189,7 @@ await signInChoices()
 await consoleKeyBilling()
 await deepseekEngine()
 await opencodeEngine()
+await companyModel()
 await acpRewind()
 await subscriptionToken()
 // ---------------------------------------------------------------- Web Push (browser version notifications)
@@ -4911,6 +5038,10 @@ function separateLinuxUsers(): void {
   // their programs get their own home and Claude folder, and none of the server's own secrets
   const env = personEnv(r, { PATH: '/bin', LOCALCLAUDE_SECRET: 's', LOCALCLAUDE_SECRET_FILE: '/f', HOME: '/data/home', CLAUDE_CONFIG_DIR: '/data/home/.claude', CLAUDE_CODE_OAUTH_TOKEN: 't', XDG_CONFIG_HOME: '/x', TMPDIR: '/data/tmp', GONE: undefined })
   assert.deepEqual(env, { PATH: '/bin', HOME: r.home, CLAUDE_CONFIG_DIR: '/workspace/users/alice/.claude', CLAUDE_CODE_OAUTH_TOKEN: 't', USER: 'photon-alice', LOGNAME: 'photon-alice' })
+  // the config Photon writes for each OpenCode chat goes through; the server's own OpenCode config doesn't
+  const oc = personEnv(r, { OPENCODE_CONFIG: '/srv/opencode.json', OPENCODE_CONFIG_DIR: '/srv', OPENCODE_CONFIG_CONTENT: '{"model":"company/q"}' })
+  assert.equal(oc.OPENCODE_CONFIG_CONTENT, '{"model":"company/q"}')
+  assert.ok(!('OPENCODE_CONFIG' in oc) && !('OPENCODE_CONFIG_DIR' in oc))
   assert.deepEqual(wrapCommand(r, 'git', ['status'], '/workspace/users/alice/p/'), { bin: r.helper, args: ['exec', '50001', '/workspace/users/alice/p', 'git', 'status'] })
   assert.deepEqual(wrapCommand(r, 'claude', [], ''), { bin: r.helper, args: ['exec', '50001', r.home, 'claude'] })
   // the helper's settings, as the entrypoint writes them

@@ -78,8 +78,11 @@ const CYCLE: PermissionModeUI[] = ['default', 'acceptEdits', 'plan', 'auto']
 const ENGINES: { value: Engine; label: string }[] = [
   { value: 'claude', label: 'Claude Code' },
   { value: 'deepseek', label: 'DeepSeek' },
-  { value: 'opencode', label: 'OpenCode' }
+  { value: 'opencode', label: 'OpenCode' },
+  { value: 'company', label: 'Company model' }
 ]
+/** the company model's menu (empty until an admin switches it on, or when it's off for you) */
+let companyMenu: { value: string; displayName: string; description: string }[] = []
 const VERBS = ['Thinking', 'Entangling', 'Refracting', 'Tunnelling', 'Resonating', 'Interfering', 'Superposing', 'Measuring']
 const TIPS = [
   'Press <kbd>Shift</kbd><kbd>Tab</kbd> to switch between asking first, editing automatically and planning.',
@@ -151,7 +154,11 @@ async function openChat(id: string | null): Promise<void> {
 async function loadModels(): Promise<void> {
   const engine = engineOf(meta())
   try {
-    models = await call(engine === 'deepseek' ? 'deepseekModels' : engine === 'opencode' ? 'opencodeModels' : 'listModels')
+    companyMenu = await call<typeof companyMenu>('companyModels').catch(() => [])
+    models =
+      engine === 'company'
+        ? companyMenu
+        : await call(engine === 'deepseek' ? 'deepseekModels' : engine === 'opencode' ? 'opencodeModels' : 'listModels')
   } catch {
     models = []
   }
@@ -797,7 +804,7 @@ function modelMenu(anchor: HTMLElement): void {
   }))
   if (m && state.otherEngines)
     for (const e of ENGINES)
-      if (e.value !== engineOf(m))
+      if (e.value !== engineOf(m) && (e.value !== 'company' || companyMenu.length))
         items.push({
           label: `Switch to ${e.label}`,
           section: 'Harness',

@@ -149,6 +149,8 @@ interface PendingSignup {
 const ctx = new AsyncLocalStorage<CallContext>()
 /** terminal calls from a browser, and how many arguments each takes (the server adds who is asking) */
 const TERMINAL_CALLS: Record<string, number> = { 'terminal:open': 1, 'terminal:list': 0, 'terminal:attach': 1, 'terminal:write': 2, 'terminal:resize': 3, 'terminal:close': 1 }
+/** the company model's calls, and how many arguments each takes (the server adds whose key) */
+const COMPANY_CALLS: Record<string, number> = { 'company:status': 0, 'company:models': 0, 'company:saveKey': 1, 'company:removeKey': 0, 'company:check': 0 }
 /** the parts of a chat the server looks at */
 type SessionMetaLite = { id: string; engine?: string; model?: string; permissionMode?: string }
 
@@ -667,6 +669,15 @@ export class WebServer {
       const fn = this.o.handlers.get(ch)
       if (n === undefined || !fn) return { error: `Unknown call ${ch}` }
       if (user.role !== 'admin') return { error: 'Only an admin can use the terminal on this Photon.' }
+      const a = args.slice(0, n)
+      while (a.length < n) a.push(undefined)
+      return { value: await fn(...a, user.id) }
+    }
+    // the company model: each person's own key, so the server says whose (a browser never names one)
+    if (ch.startsWith('company:')) {
+      const n = COMPANY_CALLS[ch]
+      const fn = this.o.handlers.get(ch)
+      if (n === undefined || !fn) return { error: `Unknown call ${ch}` }
       const a = args.slice(0, n)
       while (a.length < n) a.push(undefined)
       return { value: await fn(...a, user.id) }
@@ -2951,6 +2962,11 @@ export class WebServer {
         this.record('call.refused', { req, user, deviceId, detail: `${ch}: ${why}`, dedupe: `feature|${user.id}|${off}` })
         return json(res, 200, { ok: false, error: why })
       }
+      // a company model chat runs on its owner's own key: someone it's shared with can read it, not send on that key
+      const chat = chatIdOf(ch, args)
+      if (typeof chat === 'string' && this.chatOwner(chat) !== user.id && (await this.engineOf(chat)) === 'company') {
+        return json(res, 200, { ok: false, error: 'This chat runs on the company model with its owner’s own API key, so only they can send in it. Start a chat of your own to use your key.' })
+      }
     }
     args = featureArgs(ch, args, access)
     // someone with a Linux user of their own works in their own folder (Admin → Server → Separate Linux users)
@@ -3028,6 +3044,16 @@ export class WebServer {
       for (const p of call.downloads) this.offerDownload(p)
     })
     await this.sendWire(req, res, encodeWire(out))
+  }
+
+  /** The harness a chat runs on ('claude' when it can't tell). */
+  private async engineOf(id: string): Promise<string> {
+    try {
+      const metas = (await this.o.handlers.get('sessions:list')?.()) as { id: string; engine?: string }[] | undefined
+      return metas?.find((m) => m.id === id)?.engine || 'claude'
+    } catch {
+      return 'claude'
+    }
   }
 
   /** The feature a chat's harness needs, when it's off for this person. */

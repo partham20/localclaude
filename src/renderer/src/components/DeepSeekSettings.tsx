@@ -2,6 +2,7 @@
 // engine. The key goes straight to the main process (encrypted vault) and is never sent back.
 import { useEffect, useRef, useState } from 'react'
 import { DEEPSEEK_EFFORTS, DEEPSEEK_MODELS, DSH_PACKAGE, ENGINES, type DeepSeekStatus } from '../../../shared/deepseek'
+import { engineSetUp } from '../engines'
 import type { AppSettings, AuthStatus } from '../../../shared/types'
 import { api } from '../api'
 import { Icon } from './Icon'
@@ -127,7 +128,7 @@ export function DeepSeekPanel(props: { settings: AppSettings; auth: AuthStatus; 
       <div className="field">
         <label>New chats use</label>
         <div className="segmented engine-default" role="radiogroup" aria-label="New chats use">
-          {ENGINES.map((e) => (
+          {ENGINES.filter((e) => engineSetUp(e.value, s) || s.defaultEngine === e.value).map((e) => (
             <button
               key={e.value}
               role="radio"

@@ -34,7 +34,7 @@ export interface FeatureExplained {
 export const ROLE_DEFAULTS: Record<Role, Partial<FeatureMap>> = {
   admin: {},
   member: {},
-  guest: { projects: false, memory: false, export: false, sharing: false, fullAccess: false, terminal: false, scheduled: false, design: false, voiceGemini: false, voiceGroq: false, voiceServer: false, voiceChatGemini: false, voiceChatServer: false, followUps: false, pullRequests: false, attempts: false }
+  guest: { projects: false, memory: false, export: false, sharing: false, fullAccess: false, terminal: false, scheduled: false, design: false, voiceGemini: false, voiceGroq: false, voiceServer: false, voiceChatGemini: false, voiceChatServer: false, companyEngine: false, followUps: false, pullRequests: false, attempts: false }
 }
 
 const GUARDS = new Set(['', 'ask', 'block', 'off'])
@@ -167,7 +167,9 @@ const BY_CHANNEL: Record<string, FeatureKey> = {
   'memory:add': 'memory',
   'memory:edit': 'memory',
   'memory:remove': 'memory',
-  'memory:clear': 'memory'
+  'memory:clear': 'memory',
+  'company:saveKey': 'companyEngine',
+  'company:check': 'companyEngine'
 }
 
 /** Prefixes of calls that belong to a feature (any call that starts with them). */
@@ -257,6 +259,8 @@ export function featureOffText(key: FeatureKey, byDevice: boolean): string {
 export function emptyWhenOff(ch: string, access: FeatureAccess): { value: unknown } | undefined {
   if (ch === 'projects:list' && !access.features.projects) return { value: [] }
   if (ch === 'memory:global' && !access.features.memory) return { value: [] }
+  // the company model's menu is empty for whoever may not use it
+  if (ch === 'company:models' && !access.features.companyEngine) return { value: [] }
   return undefined
 }
 
