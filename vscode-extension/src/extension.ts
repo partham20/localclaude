@@ -33,7 +33,8 @@ const CALLS = new Set([
   'setEngine',
   'listModels',
   'deepseekModels',
-  'opencodeModels'
+  'opencodeModels',
+  'companyModels'
 ])
 
 type Where = 'sidebar' | 'tab' | 'beside' | 'full'

@@ -10,7 +10,8 @@ export const ENGINES: { value: Engine; label: string; short: string; hint: strin
   { value: 'deepseek', label: 'DeepSeek Harness', short: 'DeepSeek', hint: 'DeepSeek models through dsh, billed to your DeepSeek API key' },
   { value: 'opencode', label: 'OpenCode', short: 'OpenCode', hint: '75+ providers, local models and free models, through OpenCode' },
   { value: 'gemini', label: 'Gemini CLI', short: 'Gemini', hint: 'Google’s Gemini models, with your Gemini API key or Vertex AI' },
-  { value: 'codex', label: 'Codex', short: 'Codex', hint: 'OpenAI’s models through Codex, with ChatGPT or an OpenAI API key' }
+  { value: 'codex', label: 'Codex', short: 'Codex', hint: 'OpenAI’s models through Codex, with ChatGPT or an OpenAI API key' },
+  { value: 'company', label: 'Company model', short: 'Company', hint: 'Your company’s own model server, with your own API key' }
 ]
 
 export const engineLabel = (e: Engine | undefined): string => ENGINES.find((x) => x.value === (e ?? 'claude'))!.label

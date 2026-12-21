@@ -406,6 +406,25 @@ Good to know:
   the earlier messages again as context where its own memory of the chat stayed with the person's user.
 - Without the two `.env` lines, nothing changes: the container runs unprivileged as before.
 
+## A company model server, with each person's own key
+
+If your company runs its own model behind an API endpoint and gives each approved person their own key,
+Photon can use it as a harness. Off until an admin switches it on.
+
+1. Admin, in **Settings → Company model**: switch it on, set the server address (up to `/v1`), pick the API
+   style (**OpenAI-compatible** `/v1/chat/completions`, the default, or **Anthropic-compatible** `/v1/messages`),
+   and list the model names, the first being the default. For a server with an internal or self-signed
+   certificate, paste its certificate authority (PEM); certificate checks stay on.
+2. Download OpenCode in **Settings → OpenCode**: company model chats run through it, with the company
+   server as its only provider (files, commands and edits work as in other OpenCode chats).
+3. Each person, in **Settings → Company model**: paste their own key and press **Check the connection**.
+   The key is kept encrypted in the server's store, used only for that person's own chats, and never sent
+   back to any browser, theirs or an admin's. It isn't in exports or backups.
+4. Chats switch to it from the model menu (Harness → Company model). A chat shared with someone else still
+   runs on its owner's key, so only the owner can send in it.
+
+**Admin → Features → Company model** turns it on or off for each role, person and device (off for guests).
+
 ## Keeping it running
 
 **Accounts → Server** (admins) shows how the server is doing: version, whether a newer release is out,

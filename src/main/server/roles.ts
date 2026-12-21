@@ -89,6 +89,8 @@ const GUEST_ALLOWED = new Set([
   'deepseek:models',
   'opencode:status',
   'opencode:models',
+  'company:status',
+  'company:models',
   'engines:status',
   'engines:models',
   'models:list',

@@ -40,6 +40,8 @@ interface Vault {
   voiceKeys?: { gemini?: string; groq?: string; server?: string }
   /** provider keys for OpenCode chats, by the environment variable OpenCode reads (OPENAI_API_KEY…); same rules as the Console key */
   opencodeKeys?: Record<string, string>
+  /** the company model: each person's own API key, by account id ('' on the desktop app); never sent to any window, never in exports or backups */
+  companyKeys?: Record<string, string>
   /** connectors you signed in to (OAuth), by server URL: never sent to the window, never in exports or backups */
   mcpAuth?: Record<string, McpAuthRecord>
   /** the model menu Claude Code last reported for this account, so new chats show it before their first message */
@@ -366,6 +368,19 @@ export class SecureStore {
     this.saveVault()
   }
 
+  // ---------- the company model: each person's own key ----------
+  getCompanyKey(owner: string): string | undefined {
+    return this.vault?.companyKeys?.[owner]
+  }
+  setCompanyKey(owner: string, key: string | undefined): void {
+    const keys = { ...(this.vault.companyKeys ?? {}) }
+    if (key) keys[owner] = key
+    else delete keys[owner]
+    if (Object.keys(keys).length) this.vault.companyKeys = keys
+    else delete this.vault.companyKeys
+    this.saveVault()
+  }
+
   // ---------- connector sign-ins ----------
   getMcpAuth(url: string): McpAuthRecord | undefined {
     return this.vault?.mcpAuth?.[url]
@@ -451,6 +466,7 @@ export class SecureStore {
   forgetUser(userId: string): void {
     if (this.vault.userMemory) delete this.vault.userMemory[userId]
     if (this.vault.userSettings) delete this.vault.userSettings[userId]
+    if (this.vault.companyKeys) delete this.vault.companyKeys[userId]
     this.saveVault()
   }
 

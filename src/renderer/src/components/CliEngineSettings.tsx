@@ -3,6 +3,7 @@
 // chats. Keys go straight to the main process (encrypted vault) and only their names come back.
 import { useEffect, useRef, useState } from 'react'
 import { CLI_DEFAULT_MODELS, CLI_ENGINES, compareVersions, type CliEngineId, type CliEngineStatus } from '../../../shared/cliEngines'
+import { engineSetUp } from '../engines'
 import { ENGINES } from '../../../shared/deepseek'
 import type { AppSettings } from '../../../shared/types'
 import { api } from '../api'
@@ -308,7 +309,7 @@ export function CliEnginePanel(props: { engine: CliEngineId; settings: AppSettin
       <div className="field">
         <label>New chats use</label>
         <div className="segmented engine-default" role="radiogroup" aria-label="New chats use">
-          {ENGINES.map((e) => (
+          {ENGINES.filter((e) => engineSetUp(e.value, s) || s.defaultEngine === e.value).map((e) => (
             <button
               key={e.value}
               role="radio"

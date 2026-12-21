@@ -14,6 +14,7 @@ import { DEEPSEEK_EFFORTS, DEEPSEEK_MODELS, ENGINES, deepseekModelLabel, engineL
 import { OPENCODE_MODELS, opencodeModelLabel, opencodeProvider } from '../../../shared/opencode'
 import type { Engine } from '../../../shared/types'
 import { CLI_DEFAULT_MODELS, isCliEngine } from '../../../shared/cliEngines'
+import { companyModelMenu, companySettings } from '../../../shared/company'
 import { engineInMenu } from '../engines'
 import { ArtifactPanel, type PanelState } from './ArtifactPanel'
 import { ChoiceDialog } from './ChoiceDialog'
@@ -280,6 +281,9 @@ export function ChatView(props: {
 
   const deepseek = meta.engine === 'deepseek'
   const opencode = meta.engine === 'opencode'
+  const company = meta.engine === 'company'
+  // the company model's menu: the models the admin listed (Settings → Company model)
+  const coModels = companyModelMenu(companySettings(props.settings))
   const [dsModels, setDsModels] = useState(DEEPSEEK_MODELS)
   const [ocModels, setOcModels] = useState(OPENCODE_MODELS)
   // Gemini CLI or Codex: the models a running chat listed
@@ -636,12 +640,14 @@ export function ChatView(props: {
     ? deepseekModelLabel(meta.model || runtime.init?.model || '', dsModels)
     : opencode
       ? opencodeModelLabel(meta.model || runtime.init?.model || '', ocModels)
+      : company
+      ? (coModels.find((m) => m.value === (meta.model || runtime.init?.model))?.displayName ?? coModels[0]?.displayName ?? 'Company model')
       : meta.model
       ? (models.find((m) => m.value === meta.model)?.displayName ?? prettyModel(meta.model))
       : prettyModel(runtime.init?.model)
   const effortLabel = deepseek
     ? DEEPSEEK_EFFORTS.find((e) => e.value === props.settings.deepseekEffort && e.value)?.label
-    : opencode || cli === 'gemini'
+    : opencode || company || cli === 'gemini'
       ? undefined
       : EFFORTS.find((e) => e.value === props.settings.effort && e.value)?.label
 
@@ -772,6 +778,18 @@ export function ChatView(props: {
     ? [...engineEntries, { section: 'Model' }, ...cliEntries()]
     : opencode
     ? [...engineEntries, { section: 'Model' }, ...ocEntries()]
+    : company
+    ? [
+        ...engineEntries,
+        { section: 'Model' },
+        ...coModels.map((m, i) => ({
+          key: 'm:' + m.value,
+          label: m.displayName,
+          hint: m.description,
+          checked: meta.model ? meta.model === m.value : i === 0,
+          onSelect: () => void api.setModel(meta.id, m.value)
+        }))
+      ]
     : deepseek
     ? [
         ...engineEntries,

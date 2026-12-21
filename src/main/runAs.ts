@@ -57,8 +57,11 @@ export function homePathFor(r: RunAs, p: string): string {
   return best ? join(best[1], resolve(p).slice(resolve(best[0]).length)) : r.home
 }
 
-/** The server's own settings and secrets aren't for a person's programs. */
-const SERVER_ONLY = /^(LOCALCLAUDE_|XDG_|CODEX_HOME$|OPENCODE_CONFIG|PWD$|OLDPWD$|MAIL$|TMPDIR$)/
+/**
+ * The server's own settings and secrets aren't for a person's programs. OPENCODE_CONFIG_CONTENT passes:
+ * Photon writes it for each chat (its permission rules, and the company model's provider).
+ */
+const SERVER_ONLY = /^(LOCALCLAUDE_|XDG_|CODEX_HOME$|OPENCODE_CONFIG$|OPENCODE_CONFIG_DIR$|PWD$|OLDPWD$|MAIL$|TMPDIR$)/
 
 /** Environment for a person's process: the one given, minus the server's own, with their own home and Claude folder. */
 export function personEnv(r: RunAs, env: Record<string, string | undefined>): Record<string, string> {

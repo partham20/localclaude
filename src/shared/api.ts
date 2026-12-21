@@ -1,5 +1,6 @@
 // The renderer's API to the main process. Built over a transport so the same API works in the
 // Electron window (preload, IPC) and in a browser (the self-hosted server mode).
+import type { CompanyCheck, CompanyStatus } from './company'
 import type { Schedule, ScheduleInput } from './schedules'
 import type { SyncStatus } from './sync'
 import type { TerminalEvent, TerminalInfo } from './terminal'
@@ -101,6 +102,11 @@ export function makeApi(t: ApiTransport) {
     opencodeModels: () => inv<{ value: string; displayName: string; description: string }[]>('opencode:models'),
     saveOpenCodeKey: (env: string, key: string) => inv<{ ok: boolean; error?: string }>('opencode:saveKey', env, key),
     removeOpenCodeKey: (env: string) => inv<{ ok: boolean }>('opencode:removeKey', env),
+    companyStatus: () => inv<CompanyStatus>('company:status'),
+    companyModels: () => inv<{ value: string; displayName: string; description: string }[]>('company:models'),
+    saveCompanyKey: (key: string) => inv<{ ok: boolean; error?: string }>('company:saveKey', key),
+    removeCompanyKey: () => inv<{ ok: boolean }>('company:removeKey'),
+    checkCompany: () => inv<CompanyCheck>('company:check'),
     engineStatus: (engine: CliEngineId) => inv<CliEngineStatus>('engines:status', engine),
     installEngine: (engine: CliEngineId, version?: string) => inv<void>('engines:install', engine, version),
     onEngineInstall: (cb: (e: CliEngineInstallEvent) => void) => on<CliEngineInstallEvent>('engines:install', cb),

@@ -92,6 +92,8 @@ import { checkDeepSeekKey, cleanDeepSeekKey, deepseekKeySource, deepseekStatus, 
 import { cleanOpenCodeKey, downloadOpenCode, findOpenCode, opencodeStatus } from './opencode'
 import { cliStatus, installCli, latestVersion, signInCodex } from './cliEngines'
 import { CLI_ENGINES, CLI_ENGINE_IDS, isCliEngine } from '../shared/cliEngines'
+import { cleanCompany, cleanCompanyKey, companyModelMenu, companyReady, companySettings } from '../shared/company'
+import { checkCompany, companyStatus, setCompanyKeyOwner } from './company'
 import type { Engine } from '../shared/types'
 import { createZip } from './zip'
 import { availablePlugins, claudeCodeMcpServers, claudeDir, deleteSkill, importSkill, listSkills, pluginAction, pluginState, readSkillFile, saveSkill } from './extensions'
@@ -386,6 +388,30 @@ function registerIpc(): void {
     manager.restartIdle()
     return { ok: true }
   })
+  // ---- the company model: the admin's setup is in Settings; each person's own key (encrypted vault, never sent back).
+  // In the browser version the server adds whose key it is as the last argument (see server/index.ts).
+  const keyOwner = (owner: unknown): string => (typeof owner === 'string' ? owner : '')
+  handle('company:status', (owner?: string) => companyStatus(store, store.getSettings(), keyOwner(owner)))
+  handle('company:models', () => {
+    const c = companySettings(store.getSettings())
+    return companyReady(c) ? companyModelMenu(c) : []
+  })
+  handle('company:saveKey', (raw: string, owner?: string) => {
+    const c = cleanCompanyKey(raw)
+    if ('error' in c) return { ok: false, error: c.error }
+    store.setCompanyKey(keyOwner(owner), c.key)
+    log('info', 'company model key saved')
+    // their idle chats on it start again with the new key
+    manager.restartIdle()
+    return { ok: true }
+  })
+  handle('company:removeKey', (owner?: string) => {
+    store.setCompanyKey(keyOwner(owner), undefined)
+    log('info', 'company model key removed')
+    manager.restartIdle()
+    return { ok: true }
+  })
+  handle('company:check', (owner?: string) => checkCompany(companySettings(store.getSettings()), store.getCompanyKey(keyOwner(owner))))
   // ---- Gemini CLI and Codex: installing them (at Photon's tested version, or a newer one you pick), their keys, Codex's ChatGPT sign-in
   const cliEngine = (e: unknown): 'gemini' | 'codex' => {
     if (!isCliEngine(e)) throw new Error('Unknown engine')
@@ -557,6 +583,7 @@ function registerIpc(): void {
     // the one-time default changes are Photon's own bookkeeping
     delete patch.defaultsVersion
     if (patch.appearance) patch.appearance = normalizeAppearance(patch.appearance)
+    if ('companyEndpoint' in patch) patch.companyEndpoint = cleanCompany(patch.companyEndpoint)
     if ('userAvatar' in patch && patch.userAvatar !== '' && !isAvatarImage(patch.userAvatar)) delete patch.userAvatar
     if (typeof patch.userName === 'string') patch.userName = patch.userName.trim().slice(0, 60)
     const before = store.getSettings()
@@ -1404,6 +1431,8 @@ app.whenReady().then(() => {
     // each chat runs with its owner's memory, name and settings
     const server = web
     manager.setPersonal((id) => server.personalFor(id))
+    // company model chats run on their owner's own key
+    setCompanyKeyOwner((id) => server.chatOwner(id))
     installDesktopStandIns(web, SERVER.dataDir)
     web.start().catch((e) => {
       log('error', 'web: could not start the server:', e)

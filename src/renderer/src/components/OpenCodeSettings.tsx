@@ -1,6 +1,7 @@
 // Settings → OpenCode, and the download card on the setup screen: OpenCode as a third engine.
 // Provider keys go straight to the main process (encrypted vault) and only their names come back.
 import { useEffect, useState } from 'react'
+import { engineSetUp } from '../engines'
 import { ENGINES } from '../../../shared/deepseek'
 import { OPENCODE_MODELS, OPENCODE_PROVIDERS, OPENCODE_REPO, type OpenCodeDownloadEvent, type OpenCodeStatus } from '../../../shared/opencode'
 import type { AppSettings } from '../../../shared/types'
@@ -210,7 +211,7 @@ export function OpenCodePanel(props: { settings: AppSettings; onChange: (p: Part
       <div className="field">
         <label>New chats use</label>
         <div className="segmented engine-default" role="radiogroup" aria-label="New chats use">
-          {ENGINES.map((e) => (
+          {ENGINES.filter((e) => engineSetUp(e.value, s) || s.defaultEngine === e.value).map((e) => (
             <button
               key={e.value}
               role="radio"

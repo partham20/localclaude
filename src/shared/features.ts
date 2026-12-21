@@ -24,6 +24,7 @@ export type FeatureKey =
   | 'otherEngines'
   | 'geminiEngine'
   | 'codexEngine'
+  | 'companyEngine'
   | 'export'
   | 'sharing'
   | 'connectors'
@@ -80,6 +81,12 @@ export const FEATURES: FeatureInfo[] = [
   { key: 'otherEngines', label: 'DeepSeek and OpenCode', hint: 'Switching a chat to DeepSeek Harness or OpenCode', group: 'chat' },
   { key: 'geminiEngine', label: 'Gemini CLI', hint: 'Switching a chat to Gemini CLI', group: 'chat' },
   { key: 'codexEngine', label: 'Codex', hint: 'Switching a chat to Codex', group: 'chat' },
+  {
+    key: 'companyEngine',
+    label: 'Company model',
+    hint: 'Switching a chat to the company’s own model server (each person with their own API key; the admin sets it up in Settings → Company model)',
+    group: 'chat'
+  },
   { key: 'projects', label: 'Projects', hint: 'Making, opening and changing projects', group: 'content' },
   { key: 'memory', label: 'Memory', hint: 'Claude remembering facts across chats, and the Memory page', group: 'content' },
   { key: 'artifacts', label: 'Artifacts', hint: 'Pages, apps, diagrams and documents in the side panel', group: 'content' },
@@ -140,5 +147,6 @@ export function featureLabel(key: FeatureKey): string {
 export function engineFeature(engine: unknown): FeatureKey | null {
   if (engine === 'gemini') return 'geminiEngine'
   if (engine === 'codex') return 'codexEngine'
+  if (engine === 'company') return 'companyEngine'
   return engine && engine !== 'claude' ? 'otherEngines' : null
 }

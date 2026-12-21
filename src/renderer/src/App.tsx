@@ -47,6 +47,7 @@ import { Spark } from './components/Spark'
 import { billsConsoleKey } from '../../shared/billing'
 import { ENGINES, engineLabel } from '../../shared/deepseek'
 import { CLI_ENGINES } from '../../shared/cliEngines'
+import { engineSetUp } from './engines'
 
 export interface SessionRuntime {
   status: 'idle' | 'running' | 'starting'
@@ -839,11 +840,12 @@ export default function App() {
     tabs.push(['opencode', 'OpenCode', 'terminal'])
     tabs.push(['gemini', 'Gemini CLI', 'terminal'])
     tabs.push(['codex', 'Codex', 'terminal'])
+    tabs.push(['company', 'Company model', 'key'])
     for (const [tab, label, icon] of tabs) items.push({ id: `settings:${tab}`, title: `Settings: ${label}`, run: () => setSettingsOpen(tab), icon, group: 'Settings' })
     // switch harness: the chat you're in, and what new chats use
     const current = sessions.find((x) => x.id === activeId)
     if (current && !current.design) {
-      for (const to of ENGINES.map((e) => e.value).filter((v) => v !== (current.engine ?? 'claude')))
+      for (const to of ENGINES.map((e) => e.value).filter((v) => v !== (current.engine ?? 'claude') && (!settings || engineSetUp(v, settings))))
         items.push({
           id: 'engine:switch:' + to,
           title: `Switch harness: move this chat to ${engineLabel(to)}`,
@@ -858,7 +860,7 @@ export default function App() {
         })
     }
     if (settings) {
-      for (const next of ENGINES.map((e) => e.value).filter((v) => v !== settings.defaultEngine))
+      for (const next of ENGINES.map((e) => e.value).filter((v) => v !== settings.defaultEngine && engineSetUp(v, settings)))
         items.push({
           id: 'engine:default:' + next,
           title: `Switch harness: new chats use ${engineLabel(next)}`,

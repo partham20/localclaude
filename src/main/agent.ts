@@ -58,6 +58,7 @@ import { MEMORY_TOOLS, createMemoryServer, memoryPrompt } from './memory'
 import type { SecureStore } from './store'
 import { DeepSeekSession } from './deepseek'
 import { OpenCodeSession } from './opencode'
+import { CompanySession } from './company'
 import { CliEngineSession } from './cliEngines'
 import type { CliEngineId } from '../shared/cliEngines'
 import { engineLabel } from '../shared/deepseek'
@@ -1337,13 +1338,15 @@ export function engineModel(st: AppSettings, engine: Engine): string {
       return st.geminiModel ?? ''
     case 'codex':
       return st.codexModel ?? ''
+    case 'company':
+      return st.companyModel ?? ''
     default:
       return st.defaultModel
   }
 }
 
 export class SessionManager {
-  private sessions = new Map<string, AgentSession | DeepSeekSession | OpenCodeSession | CliEngineSession>()
+  private sessions = new Map<string, AgentSession | DeepSeekSession | OpenCodeSession | CliEngineSession | CompanySession>()
   private reportedModels: ModelOption[] = []
   /** Claude Code's model menu: from this run, else the one remembered from an earlier run */
   get models(): ModelOption[] {
@@ -1419,7 +1422,7 @@ export class SessionManager {
     return this.index.search(query, { limit: 40 })
   }
 
-  private get(id: string): AgentSession | DeepSeekSession | OpenCodeSession | CliEngineSession {
+  private get(id: string): AgentSession | DeepSeekSession | OpenCodeSession | CliEngineSession | CompanySession {
     let s = this.sessions.get(id)
     if (!s) {
       const meta = this.store.getSession(id)
@@ -1440,6 +1443,15 @@ export class SessionManager {
         })
         this.sessions.set(id, cs)
         return cs
+      }
+      if (meta.engine === 'company') {
+        const co = new CompanySession(meta, this.store, this.emit, this.settingsFor(id), {
+          titleFor: this.deps.titleFor,
+          // the model menu comes from the admin's list (Settings → Company model)
+          onModels: () => {}
+        })
+        this.sessions.set(id, co)
+        return co
       }
       if (meta.engine === 'opencode') {
         const oc = new OpenCodeSession(meta, this.store, this.emit, this.settingsFor(id), {
