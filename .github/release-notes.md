@@ -93,7 +93,7 @@ LocalClaude is now **Photon**, with a new logo. Everything since 1.10.0 is in th
 | `localclaude_<version>_amd64.deb` | Debian and Ubuntu: `sudo apt install ./localclaude_<version>_amd64.deb` |
 | `Photon-<version>-win-x64-portable.zip` | Windows, no install: extract it and run `Photon.exe` |
 | `Photon-<version>-linux-x64-portable.tar.gz` | Linux, no install and no FUSE: extract it and run `./localclaude` |
-| `photon-vscode-<version>.vsix` | The VS Code extension: `code --install-extension photon-vscode-<version>.vsix` |
+| `photon-vscode-<version>.vsix` | The VS Code extension (1.82+, also VSCodium, Cursor, Windsurf): **Extensions → ⋯ → Install from VSIX…**, or `code --install-extension photon-vscode-<version>.vsix`. Don't double-click it on Windows (that opens Visual Studio's installer) |
 | Source code (zip / tar.gz) | Build it yourself: `npm install`, then `npm run dist:win` or `npm run dist:linux` |
 
 The installers aren't code-signed, so Windows SmartScreen may say "Windows protected your PC": choose **More info → Run anyway**.

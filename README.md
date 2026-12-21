@@ -369,8 +369,13 @@ editor tab beside your code, or full screen. It talks to your self-hosted Photon
 folders and Claude all live on your server, and what you can do follows your account there (role, features,
 limits) just as in the browser.
 
-1. Install the extension: `code --install-extension photon-vscode-0.2.0.vsix` (CI keeps the `.vsix` with each run, or
-   build it with `cd vscode-extension && npm install && npm run package`).
+1. Install the extension from the release's `photon-vscode-<version>.vsix`: in VS Code open **Extensions**, then
+   **⋯ → Install from VSIX…** and pick the file (or drag it onto the Extensions view), or run
+   `code --install-extension photon-vscode-<version>.vsix`. Don't double-click the `.vsix` on Windows: that opens
+   Visual Studio's installer, which can't install VS Code extensions. It needs VS Code 1.82 or newer, and also
+   works in VSCodium, Cursor and Windsurf (`codium`/`cursor`/`windsurf --install-extension …`). Install it once on
+   your own computer: it runs there in every Remote-SSH, WSL and container window too. (Or build it with
+   `cd vscode-extension && npm install && npm run package`.)
 2. Click the Photon mark in the activity bar and **Sign in with your browser**: sign in on your Photon, allow VS
    Code, and you're sent back. (Or **Photon: Sign in with an app key**, with a key from **Account → Apps**.)
 

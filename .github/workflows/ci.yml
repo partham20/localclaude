@@ -42,7 +42,7 @@ jobs:
       - name: VS Code extension
         if: runner.os == 'Linux'
         working-directory: vscode-extension
-        run: npm ci && npm run typecheck && npm run package
+        run: npm ci && npm run typecheck && npm run package && npm run smoke
 
       - name: Keep the VS Code extension
         if: runner.os == 'Linux'
