@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import { CONNECTORS, type ClaudeCodeMcpServer, type ConnectorPreset, type McpAuthInfo } from '../../../shared/extensions'
 import type { AppSettings, McpServerEntry } from '../../../shared/types'
 import { api } from '../api'
-import { McpManager, RESERVED } from './McpManager'
+import { KIND_LABEL, McpManager, RESERVED } from './McpManager'
 
 const authKey = (url: string): string => {
   try {
@@ -164,6 +164,43 @@ export function ConnectorsPanel({ settings, onChange }: { settings: AppSettings;
         </div>
       )}
       <p className="muted small">Changes apply to each chat the next time you send a message.</p>
+    </div>
+  )
+}
+
+/**
+ * Browser version, for someone other than an admin: the server's connectors, which their chats use while
+ * they're on. The server sends only their names and kinds, never their commands, tokens or keys.
+ */
+export function ServerConnectors({ settings }: { settings: AppSettings }) {
+  const names = Object.keys(settings.mcpServers ?? {})
+  return (
+    <div className="connectors-panel">
+      <h2>Connectors</h2>
+      <div className="notice small">The admin of this Photon sets these up. Your chats use the ones that are on, and you can switch one off for a chat from its MCP button.</div>
+      <div className="field">
+        <label>Set up on this Photon</label>
+        {names.length === 0 ? (
+          <p className="muted small">No connectors set up yet.</p>
+        ) : (
+          <div className="mcp-list">
+            {names.map((name) => {
+              const e = settings.mcpServers[name]
+              const on = e.enabled !== false
+              return (
+                <div key={name} className={'mcp-server' + (on ? '' : ' off')} data-server-connector={name}>
+                  <div className="mcp-server-main">
+                    <span className="mcp-server-name mono">{name}</span>
+                    <span className="mcp-kind muted small">{KIND_LABEL[e.type ?? 'stdio']}</span>
+                    <span className="mcp-summary muted small mono">{e.url ?? e.command ?? ''}</span>
+                    <span className="muted small">{on ? 'On' : 'Off'}</span>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
     </div>
   )
 }

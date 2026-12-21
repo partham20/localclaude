@@ -10,7 +10,10 @@ export const ROLES: Role[] = ['admin', 'member', 'guest']
 
 export const ROLE_INFO: Record<Role, { label: string; summary: string }> = {
   admin: { label: 'Admin', summary: 'Everything, including accounts, invite links, sign-ins and server settings.' },
-  member: { label: 'Member', summary: 'All chats, projects and memory. Can’t change sign-ins, keys, settings, mods, plugins, skills, connectors, backups or accounts.' },
+  member: {
+    label: 'Member',
+    summary: 'All chats, projects and memory, and uses the plugins, skills and connectors an admin set up. Can’t change sign-ins, keys, settings, mods, the server’s plugins, skills or connectors, backups or accounts.'
+  },
   guest: { label: 'Guest', summary: 'Only the chats they start. Can’t see other chats, projects or memory, or change anything.' }
 }
 
@@ -56,6 +59,8 @@ const ADMIN_ONLY = new Set([
   'skills:reveal',
   // connectors: testing one runs its command on the server
   'mcp:test',
+  // Claude Code's own connector settings on the server, tokens and all (for copying them into Photon)
+  'mcp:claudeCode',
   'mcp:signIn',
   'mcp:cancelSignIn',
   'mcp:signOut',

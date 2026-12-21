@@ -6,9 +6,10 @@ import { Icon } from './Icon'
 import { Avatar, pickAvatar } from './Avatar'
 import { BackupsPanel } from './Backups'
 import { SyncPanel } from './SyncPanel'
-import { ConnectorsPanel } from './ConnectorsPanel'
+import { ConnectorsPanel, ServerConnectors } from './ConnectorsPanel'
 import { PluginsPanel } from './PluginsPanel'
 import { SkillsPanel } from './SkillsPanel'
+import { OwnConnectors, OwnPlugins, OwnSkills, useOwnExtensions } from './OwnExtensions'
 import { MemoryList } from './Memory'
 import { ObsidianPanel } from './ObsidianPanel'
 import { billsConsoleKey } from '../../../shared/billing'
@@ -28,10 +29,10 @@ import { DeviceSettings } from '../web/DeviceSettings'
 import { DeviceUsage } from '../web/DeviceUsage'
 
 /** Browser version, for members and guests: sections about the server's setup are the admin's. */
-const MEMBER_TABS = new Set(['general', 'appearance', 'keyboard', 'agent', 'company', 'memory', 'usage', 'account', 'about'])
+const MEMBER_TABS = new Set(['general', 'appearance', 'keyboard', 'agent', 'skills', 'plugins', 'connectors', 'company', 'memory', 'usage', 'account', 'about'])
 const GUEST_TABS = new Set(['general', 'appearance', 'keyboard', 'agent', 'account', 'about'])
 /** sections that hold (some of) each person's own settings in the browser version */
-const PERSONAL_TABS = new Set(['general', 'appearance', 'keyboard', 'agent', 'company', 'memory'])
+const PERSONAL_TABS = new Set(['general', 'appearance', 'keyboard', 'agent', 'skills', 'plugins', 'connectors', 'company', 'memory'])
 
 const TABS: [string, string, string][] = [
   ['general', 'General', 'settings'],
@@ -123,6 +124,7 @@ export function SettingsDialog(props: {
   const webUser = useWebUser()
   const admin = canManage(webUser)
   const can = useFeatures()
+  const own = useOwnExtensions()
   // Sync is the desktop app's: the browser version is the server it syncs with
   const tabs = (admin ? TABS : TABS.filter(([k]) => (webUser?.role === 'guest' ? GUEST_TABS : MEMBER_TABS).has(k))).filter(([k]) => k !== 'sync' || !api.isWeb)
   const tabLabel = TABS.find(([k]) => k === props.tab)?.[1] ?? 'Settings'
@@ -178,7 +180,8 @@ export function SettingsDialog(props: {
           {!admin && webUser && (
             <div className="notice web-role-note">
               You’re signed in as {webUser.role === 'guest' ? 'a guest' : 'a member'}. Your name, picture, default model, appearance, shortcuts
-              {webUser.role === 'guest' ? '' : ' and memory'} are your own. Everything else is shared by everyone on this Photon, so only an admin can change it.
+              {webUser.role === 'guest' ? '' : own ? ', memory, and the skills, plugins and connectors you add yourself' : ' and memory'} are your own. Everything else is shared by everyone on
+              this Photon, so only an admin can change it.
             </div>
           )}
 
@@ -491,9 +494,24 @@ export function SettingsDialog(props: {
             </>
           )}
 
-          {props.tab === 'skills' && <SkillsPanel settings={s} onChange={props.onChange} />}
-          {props.tab === 'plugins' && <PluginsPanel settings={s} />}
-          {props.tab === 'connectors' && <ConnectorsPanel settings={s} onChange={props.onChange} />}
+          {props.tab === 'skills' && (
+            <>
+              <SkillsPanel settings={s} onChange={props.onChange} readOnly={!admin} />
+              {own && <OwnSkills />}
+            </>
+          )}
+          {props.tab === 'plugins' && (
+            <>
+              <PluginsPanel settings={admin ? s : undefined} readOnly={!admin} />
+              {own && <OwnPlugins />}
+            </>
+          )}
+          {props.tab === 'connectors' && (
+            <>
+              {admin ? <ConnectorsPanel settings={s} onChange={props.onChange} /> : <ServerConnectors settings={s} />}
+              {own && <OwnConnectors />}
+            </>
+          )}
           {props.tab === 'obsidian' && <ObsidianPanel settings={s} onChange={props.onChange} />}
           {props.tab === 'backups' && <BackupsPanel settings={s} onChange={props.onChange} onRestore={props.onImport} />}
           {props.tab === 'sync' && !api.isWeb && <SyncPanel />}

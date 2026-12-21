@@ -22,6 +22,7 @@ import {
 } from '../shared/extensions'
 import { resolveClaudeBinary, subscriptionEnv } from './claude'
 import { readZip } from './zip'
+import { runAsSync, spawnAs, type RunAs } from './runAs'
 
 /** ~/.claude, or CLAUDE_CONFIG_DIR when that's set (Claude Code does the same). */
 export function claudeDir(): string {
@@ -116,6 +117,47 @@ export function installedPlugins(): InstalledPlugin[] {
         .map((n) => n.slice(0, -3)),
       mcpServers: Object.keys(mcp),
       hooks: existsSync(join(r.installPath, 'hooks', 'hooks.json'))
+    })
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name))
+}
+
+/**
+ * Someone's own installed plugins, read as their Linux user from their own Claude folder (so a link they
+ * made can't show them a file of the server's). Only what the list needs: what each plugin holds isn't read.
+ */
+export function personPlugins(as: RunAs): InstalledPlugin[] {
+  const dir = join(as.home, '.claude')
+  const read = <T>(file: string): T | undefined => {
+    const r = runAsSync(as, '/bin/cat', [file], { timeout: 10_000 })
+    if (r.status !== 0) return undefined
+    try {
+      return JSON.parse(r.stdout) as T
+    } catch {
+      return undefined
+    }
+  }
+  const file = read<{ plugins?: Record<string, InstalledRecord[]> }>(join(dir, 'plugins', 'installed_plugins.json'))
+  const enabled = read<{ enabledPlugins?: Record<string, boolean> }>(join(dir, 'settings.json'))?.enabledPlugins ?? {}
+  const out: InstalledPlugin[] = []
+  for (const [id, records] of Object.entries(file?.plugins ?? {}).slice(0, 100)) {
+    const r = (records ?? []).find((x) => !x.scope || x.scope === 'user') ?? records?.[0]
+    if (!r?.installPath) continue
+    const at = id.lastIndexOf('@')
+    const manifest = read<{ description?: string; version?: string }>(join(r.installPath, '.claude-plugin', 'plugin.json')) ?? {}
+    out.push({
+      id,
+      name: at > 0 ? id.slice(0, at) : id,
+      marketplace: at > 0 ? id.slice(at + 1) : '',
+      version: r.version ?? manifest.version,
+      enabled: enabled[id] !== false,
+      installPath: r.installPath,
+      description: typeof manifest.description === 'string' ? manifest.description.slice(0, 500) : undefined,
+      skills: [],
+      commands: [],
+      agents: [],
+      mcpServers: [],
+      hooks: false
     })
   }
   return out.sort((a, b) => a.name.localeCompare(b.name))
@@ -288,11 +330,15 @@ export function skillsPreamble(skills: SkillInfo[]): string {
 
 // ---------- plugins, through `claude plugin` ----------
 
-function runClaude(args: string[], timeoutMs = 180_000): Promise<{ code: number; out: string; err: string }> {
+function runClaude(args: string[], timeoutMs = 180_000, as?: RunAs): Promise<{ code: number; out: string; err: string }> {
   const bin = resolveClaudeBinary()
   if (!bin) return Promise.resolve({ code: -1, out: '', err: 'Claude Code isn’t installed with Photon.' })
   return new Promise((done) => {
-    const child = spawn(bin, args, { env: { ...subscriptionEnv(), CI: '1', NO_COLOR: '1' }, cwd: homedir(), windowsHide: true })
+    // someone's own plugins: Claude Code runs as their Linux user, in their own Claude folder, with none of the
+    // server's sign-ins or keys (installing a plugin needs none)
+    const child = as
+      ? spawnAs(as, bin, args, { cwd: as.home, env: { PATH: process.env.PATH, LANG: process.env.LANG, CI: '1', NO_COLOR: '1' } })
+      : spawn(bin, args, { env: { ...subscriptionEnv(), CI: '1', NO_COLOR: '1' }, cwd: homedir(), windowsHide: true })
     let out = ''
     let err = ''
     const timer = setTimeout(() => child.kill(), timeoutMs)
@@ -327,9 +373,9 @@ function parseJson<T>(out: string): T | undefined {
   }
 }
 
-export async function pluginState(): Promise<PluginState> {
-  const installed = installedPlugins()
-  const r = await runClaude(['plugin', 'marketplace', 'list', '--json'], 60_000)
+export async function pluginState(as?: RunAs): Promise<PluginState> {
+  const installed = as ? personPlugins(as) : installedPlugins()
+  const r = await runClaude(['plugin', 'marketplace', 'list', '--json'], 60_000, as)
   const list = parseJson<{ name: string; source?: string; repo?: string; url?: string; path?: string; installLocation?: string }[]>(r.out)
   if (!list) return { installed, marketplaces: [], error: clean(r.err || r.out) || 'Claude Code didn’t list your marketplaces.' }
   const marketplaces: Marketplace[] = list.map((m) => ({ name: m.name, source: m.source ?? '', location: m.repo ?? m.url ?? m.path ?? m.installLocation ?? '' }))
@@ -337,8 +383,8 @@ export async function pluginState(): Promise<PluginState> {
 }
 
 /** Every plugin your marketplaces offer (Claude Code's own directory included); can take a moment the first time. */
-export async function availablePlugins(): Promise<{ plugins: AvailablePlugin[]; error?: string }> {
-  const r = await runClaude(['plugin', 'list', '--available', '--json'], 120_000)
+export async function availablePlugins(as?: RunAs): Promise<{ plugins: AvailablePlugin[]; error?: string }> {
+  const r = await runClaude(['plugin', 'list', '--available', '--json'], 120_000, as)
   const parsed = parseJson<{ available?: { pluginId: string; name: string; description?: string; marketplaceName: string; version?: string }[] }>(r.out)
   if (!parsed) return { plugins: [], error: clean(r.err || r.out) || 'Claude Code didn’t list the plugins.' }
   return {
@@ -346,7 +392,7 @@ export async function availablePlugins(): Promise<{ plugins: AvailablePlugin[]; 
   }
 }
 
-export async function pluginAction(a: PluginAction): Promise<PluginActionResult> {
+export async function pluginAction(a: PluginAction, as?: RunAs): Promise<PluginActionResult> {
   const id = 'id' in a ? a.id : ''
   if ('id' in a && !/^[\w.:-]+@[\w.:-]+$/.test(id)) return { ok: false, message: 'That isn’t a plugin id (name@marketplace).' }
   const args =
@@ -367,7 +413,7 @@ export async function pluginAction(a: PluginAction): Promise<PluginActionResult>
                   : ['plugin', 'marketplace', 'update', ...(a.name ? [a.name] : [])]
   if (a.kind === 'addMarketplace' && !a.source.trim()) return { ok: false, message: 'Paste a GitHub repo (owner/repo), a git URL, or a folder.' }
   if (args.some((x) => x.startsWith('-'))) return { ok: false, message: 'That doesn’t look right.' }
-  const r = await runClaude(args)
+  const r = await runClaude(args, 180_000, as)
   const message = clean(r.code === 0 ? r.out || r.err : r.err || r.out) || (r.code === 0 ? 'Done.' : `Claude Code stopped (exit ${r.code}).`)
   return { ok: r.code === 0, message: message.split('\n').slice(-6).join('\n') }
 }

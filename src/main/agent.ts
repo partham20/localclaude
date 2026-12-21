@@ -18,6 +18,7 @@ import type {
   DesignInfo,
   DiffHunk,
   ImageRef,
+  McpServerEntry,
   McpStatus,
   MemoryItem,
   ModelOption,
@@ -131,6 +132,11 @@ export interface PersonalContext {
   accessKey?: string
   /** connectors are off: leave out the MCP servers from Claude Code's own settings and plugins too */
   strictMcp?: boolean
+  /**
+   * the chat owner's own connectors and skills (Admin → Features → their own skills, plugins and connectors),
+   * only when they sent the message: never with the server's connector sign-ins
+   */
+  own?: { mcpServers: Record<string, McpServerEntry>; plugins: { type: 'local'; path: string }[] }
 }
 
 export interface SessionDeps {
@@ -284,6 +290,15 @@ class AgentSession {
         mcpServers[name] = { type: 'stdio', command: cfg.command, args: cfg.args ?? [], env: cfg.env }
       }
     }
+    const personal = this.deps.personal?.(this.meta.id) ?? null
+    // the owner's own connectors, after the server's (a name the server uses stays the server's)
+    if (!design)
+      for (const [name, cfg] of Object.entries(personal?.own?.mcpServers ?? {})) {
+        if (cfg.enabled === false || mcpServers[name] || s.mcpServers[name]) continue
+        if (cfg.type === 'http' || cfg.type === 'sse') mcpServers[name] = { type: cfg.type, url: cfg.url ?? '', headers: cfg.headers }
+        // a program of theirs only runs as their own Linux user
+        else if (cfg.command && runAsForChat(this.meta.id)) mcpServers[name] = { type: 'stdio', command: cfg.command, args: cfg.args ?? [], env: cfg.env }
+      }
     // A fresh in-process server per query: an MCP server instance serves one connection.
     if (s.computerUse && !design && !process.env.LOCALCLAUDE_SERVER) mcpServers['computer-use'] = createComputerServer()
     const project = this.meta.projectId ? this.store.getProject(this.meta.projectId) : undefined
@@ -298,7 +313,6 @@ class AgentSession {
           if (count !== this.meta.artifactCount) this.touchMeta({ artifactCount: count })
         }
       })
-    const personal = this.deps.personal?.(this.meta.id) ?? null
     const globalMemory = (): MemoryItem[] => (personal ? personal.memory.get() : this.store.getGlobalMemory())
     if (s.memory)
       mcpServers['memory'] = createMemoryServer({
@@ -387,6 +401,8 @@ class AgentSession {
       // auto-memory files and its Artifact tool (which publishes pages to claude.ai) stay off here.
       settings: { autoMemoryEnabled: false, enableArtifact: false, ...(skillOverrides(s) && !design ? { skillOverrides: skillOverrides(s) } : {}) },
       mcpServers,
+      // the owner's own skills (a small plugin folder of theirs)
+      plugins: !design && personal?.own?.plugins.length ? personal.own.plugins : undefined,
       // designs leave out the MCP servers from your Claude Code settings and plugins too
       strictMcpConfig: design || personal?.strictMcp || undefined,
       extraArgs: s.chromeIntegration && !design ? { chrome: null } : undefined,

@@ -29,6 +29,7 @@ export type FeatureKey =
   | 'export'
   | 'sharing'
   | 'connectors'
+  | 'ownExtensions'
   | 'chrome'
   | 'computerUse'
   | 'obsidian'
@@ -102,6 +103,12 @@ export const FEATURES: FeatureInfo[] = [
   { key: 'export', label: 'Export', hint: 'Downloading chats, projects and memory', group: 'content' },
   { key: 'sharing', label: 'Sharing chats', hint: 'Sharing a chat with someone, or as a read-only link', group: 'content' },
   { key: 'connectors', label: 'Connectors (MCP)', hint: 'The MCP servers set up in Settings → Connectors', group: 'tools' },
+  {
+    key: 'ownExtensions',
+    label: 'Adding own skills, plugins and connectors',
+    hint: 'Each person adding skills, connectors and plugins that only they see and only their own chats use (local-command connectors and plugins need Separate Linux users). Off unless you turn it on',
+    group: 'tools'
+  },
   { key: 'chrome', label: 'Chrome control', hint: 'Claude driving Chrome through the Claude in Chrome extension', group: 'tools' },
   { key: 'computerUse', label: 'Computer use', hint: 'Screenshots, mouse and keyboard on the server’s screen', group: 'tools' },
   { key: 'obsidian', label: 'Obsidian vault', hint: 'Searching, writing and syncing the linked vault', group: 'tools' },
