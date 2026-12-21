@@ -4,7 +4,7 @@
 // browser's own voices otherwise.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { MAX_VOICE_SECONDS, VOICE_RATE, pcm16, speakableText, type VoiceProvider } from '../../shared/voice'
-import { nextSpeakable, replyVoiceFor, replyVoiceName, voiceChatSettings } from '../../shared/voiceChat'
+import { SPEECH_LANGS, languageVoices, nextSpeakable, replyVoiceFor, replyVoiceName, speechParts, voiceChatSettings, type ReplyVoice } from '../../shared/voiceChat'
 import { api } from './api'
 import { features } from './web/useFeatures'
 
@@ -172,17 +172,22 @@ async function withPickedVoice(token: number, markdown: string, lang: string | u
   if (!can.voiceChat) return false
   const s = voiceChatSettings((await api.getSettings().catch(() => undefined))?.voiceChat)
   const reply = replyVoiceFor(s.reply, can, true)
-  if (reply === 'device' || token !== reading) return false
-  const names = replyVoiceName(reply, s)
-  const { pieces } = nextSpeakable(speakableText(markdown), 0, true)
-  const fetch = (t: string): ReturnType<typeof api.speak> => api.speak(t, reply, names.voice, s.speed, names.tamilVoice).catch(() => ({ audio: '', mime: '', via: 'device' as const }))
-  let next = pieces.length ? fetch(pieces[0]) : null
-  for (let i = 0; i < pieces.length && next && token === reading; i++) {
+  const voices = languageVoices(s, reply, can, true)
+  if (Object.values(voices).every((v) => v === 'device') || token !== reading) return false
+  // each piece split by the voice for its language (one part when it's one voice for all)
+  const parts = nextSpeakable(speakableText(markdown), 0, true).pieces.flatMap((p) => speechParts(p, voices))
+  const say = (r: ReplyVoice, t: string): ReturnType<typeof api.speak> => {
+    if (r === 'device') return Promise.resolve({ audio: '', mime: '', via: 'device' as const })
+    const names = replyVoiceName(r, s)
+    return api.speak(t, r, names.voice, s.speed, names.tamilVoice, names.malayalamVoice).catch(() => ({ audio: '', mime: '', via: 'device' as const }))
+  }
+  let next = parts.length ? say(parts[0].reply, parts[0].text) : null
+  for (let i = 0; i < parts.length && next && token === reading; i++) {
     const r = await next
-    next = i + 1 < pieces.length ? fetch(pieces[i + 1]) : null
+    next = i + 1 < parts.length ? say(parts[i + 1].reply, parts[i + 1].text) : null
     if (token !== reading) break
     if (r.audio) await play(r.audio, r.mime)
-    else await onDevice(pieces[i], lang, s.speed)
+    else await onDevice(parts[i].text, SPEECH_LANGS.find((l) => l.value === parts[i].lang)?.device || lang, s.speed)
   }
   return true
 }

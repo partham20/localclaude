@@ -653,13 +653,14 @@ function registerIpc(): void {
   handle('artifacts:all', () => artifactRefs())
   handle('voice:status', () => voice.status())
   handle('voice:prepare', () => voice.prepare())
-  handle('voice:speak', (text: unknown, provider: unknown, voiceName: unknown, speed: unknown, tamilVoice: unknown) =>
+  handle('voice:speak', (text: unknown, provider: unknown, voiceName: unknown, speed: unknown, tamilVoice: unknown, malayalamVoice: unknown) =>
     tts.speak(
       String(text ?? ''),
       (provider === 'local' || provider === 'gemini' || provider === 'server' ? provider : 'device') as ReplyVoice,
       typeof voiceName === 'string' ? voiceName : undefined,
       typeof speed === 'number' ? speed : 1,
-      typeof tamilVoice === 'string' ? tamilVoice : undefined
+      typeof tamilVoice === 'string' ? tamilVoice : undefined,
+      typeof malayalamVoice === 'string' ? malayalamVoice : undefined
     )
   )
   handle('voice:checkSpeechServer', () => tts.checkServer())

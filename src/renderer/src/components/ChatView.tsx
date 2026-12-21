@@ -39,7 +39,7 @@ import { ContextRing, McpButton, Working } from './StatusWidgets'
 import { TaskBar, type Todo } from './TaskBar'
 import { useVoiceTyping, voiceSupported } from '../voice'
 import { voiceProviderFor } from '../../../shared/voice'
-import { PAUSES, replyVoiceFor, replyVoiceName, voiceChatSettings } from '../../../shared/voiceChat'
+import { PAUSES, languageVoices, replyVoiceFor, replyVoiceName, voiceChatSettings } from '../../../shared/voiceChat'
 import { VoiceChatEngine, voiceChatSupported, type EarPhase } from '../voiceChat'
 import { VoiceChat } from './VoiceChat'
 
@@ -485,6 +485,8 @@ export function ChatView(props: {
         reply,
         deviceVoice: s.deviceVoice,
         ...replyVoiceName(reply, s),
+        voices: languageVoices(s, reply, can, true),
+        namesFor: (r) => replyVoiceName(r, s),
         speed: s.speed,
         silenceMs: PAUSES.find((p) => p.value === s.pause)?.ms ?? 1200,
         bargeIn: s.bargeIn,

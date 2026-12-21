@@ -15,7 +15,21 @@ import { researchPrompt } from '../src/shared/research'
 import { Voice, cleanTranscript, geminiPrompt, geminiText, pcmFromBase64, wavFile, whisperLanguage } from '../src/main/voice'
 import { pcm16, speakableText, voiceProviderFor, voiceServerUrl } from '../src/shared/voice'
 import { Tts, asWav, geminiAudio, wavFromFloat } from '../src/main/tts'
-import { Vad, cleanVoiceChat, isEcho, nextSpeakable, pickDeviceVoice, replyVoiceFor, replyVoiceName, resampleTo16k, speechServerUrl, voiceChatSettings } from '../src/shared/voiceChat'
+import {
+  Vad,
+  cleanVoiceChat,
+  isEcho,
+  languageVoices,
+  nextSpeakable,
+  pickDeviceVoice,
+  replyVoiceFor,
+  replyVoiceName,
+  resampleTo16k,
+  scriptLanguage,
+  speechParts,
+  speechServerUrl,
+  voiceChatSettings
+} from '../src/shared/voiceChat'
 import { ARTIFACT_TOOLS, createArtifactServer, renderArtifactPage } from '../src/main/artifacts'
 import { designPrompt, withDesignBridge } from '../src/main/design'
 import { streamingFields } from '../src/shared/partialJson'
@@ -4186,7 +4200,30 @@ async function voiceChat(): Promise<void> {
   assert.equal(replyVoiceFor('server', { voiceChatServer: true }, false), 'server')
   assert.equal(voiceChatSettings({ serverVoice: 'bm_george', serverTamilVoice: 'Kavitha' }).serverVoice, 'bm_george')
   assert.equal(voiceChatSettings({ serverVoice: 'evil voice' }).serverVoice, 'af_heart')
-  assert.deepEqual(replyVoiceName('server', voiceChatSettings({ serverTamilVoice: 'Kavitha' })), { voice: 'af_heart', tamilVoice: 'Kavitha' })
+  assert.deepEqual(replyVoiceName('server', voiceChatSettings({ serverTamilVoice: 'Kavitha' })), { voice: 'af_heart', tamilVoice: 'Kavitha', malayalamVoice: 'Anjali' })
+  assert.equal(voiceChatSettings({ serverMalayalamVoice: 'Harish' }).serverMalayalamVoice, 'Harish')
+  assert.equal(voiceChatSettings({ serverMalayalamVoice: 'Jaya' }).serverMalayalamVoice, 'Anjali', 'only Malayalam speakers')
+  // a voice for each language: off until picked; Supertonic only for English; a voice you may not use keeps the main one
+  assert.equal(scriptLanguage('ശരി, നാളെ കാണാം.'), 'ml')
+  assert.equal(scriptLanguage('சரி டா.'), 'ta')
+  assert.equal(scriptLanguage('Okay.'), 'en')
+  assert.deepEqual(voiceChatSettings({}).byLanguage, {})
+  assert.deepEqual(voiceChatSettings({ byLanguage: { ml: 'server', ta: 'local' as never, en: 'nope' as never } }).byLanguage, { ml: 'server' })
+  const byLang = voiceChatSettings({ byLanguage: { ml: 'server', ta: 'gemini' } })
+  const allOn = { voiceChatServer: true, voiceChatGemini: true, voiceChatByLanguage: true }
+  assert.deepEqual(languageVoices(byLang, 'device', allOn, true), { en: 'device', ta: 'gemini', ml: 'server' })
+  assert.deepEqual(languageVoices(byLang, 'device', { ...allOn, voiceChatByLanguage: false }, true), { en: 'device', ta: 'device', ml: 'device' }, 'admin switched it off')
+  assert.deepEqual(languageVoices(byLang, 'local', { ...allOn, voiceChatServer: false }, false), { en: 'local', ta: 'local', ml: 'local' }, 'not allowed: the main voice')
+  assert.deepEqual(speechParts('Hello. ശരി.', { en: 'server', ta: 'server', ml: 'server' }), [{ text: 'Hello. ശരി.', reply: 'server' }], 'one voice: one part')
+  assert.deepEqual(speechParts('Hello there. ശരി. நன்றி டா. Bye!', { en: 'device', ta: 'server', ml: 'server' }), [
+    { text: 'Hello there.', reply: 'device', lang: 'en' },
+    { text: 'ശരി. நன்றி டா.', reply: 'server', lang: undefined },
+    { text: 'Bye!', reply: 'device', lang: 'en' }
+  ])
+  assert.deepEqual(speechParts('ശരി.\n\nOkay', { en: 'device', ta: 'device', ml: 'server' }), [
+    { text: 'ശരി.', reply: 'server', lang: 'ml' },
+    { text: 'Okay', reply: 'device', lang: 'en' }
+  ])
   assert.deepEqual(replyVoiceName('gemini', voiceChatSettings({})), { voice: 'Kore' })
   let address: string | undefined
   const sCalls: { url: string; init?: RequestInit }[] = []
@@ -4211,11 +4248,14 @@ async function voiceChat(): Promise<void> {
   assert.equal(spoken.via, 'server')
   assert.equal(Buffer.from(spoken.audio, 'base64').toString('ascii', 0, 4), 'RIFF')
   assert.equal(sCalls.at(-1)!.url, 'http://inblrpc0025:8179/v1/audio/speech')
-  assert.deepEqual(JSON.parse(String(sCalls.at(-1)!.init!.body)), { model: 'photon', input: 'வணக்கம். Hello!', voice: 'am_michael', tamil_voice: 'Kavitha', speed: 1.15, response_format: 'wav' })
+  assert.deepEqual(JSON.parse(String(sCalls.at(-1)!.init!.body)), { model: 'photon', input: 'வணக்கம். Hello!', voice: 'am_michael', tamil_voice: 'Kavitha', malayalam_voice: 'Anjali', speed: 1.15, response_format: 'wav' })
+  await srv.speak('ശരി.', 'server', undefined, 1, undefined, 'Harish')
+  assert.equal(JSON.parse(String(sCalls.at(-1)!.init!.body)).malayalam_voice, 'Harish')
   await srv.speak('Hi', 'server', 'not-a-voice', 1, '<script>')
   const odd = JSON.parse(String(sCalls.at(-1)!.init!.body))
   assert.equal(odd.voice, 'af_heart', 'only known voices are sent')
   assert.equal(odd.tamil_voice, 'Jaya')
+  assert.equal(odd.malayalam_voice, 'Anjali')
   const checked = await srv.checkServer()
   assert.equal(checked.ok, true)
   assert.equal(checked.tamil, true)

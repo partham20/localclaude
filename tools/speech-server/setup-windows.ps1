@@ -8,7 +8,7 @@
        kokoro, parler-tts, fastapi, uvicorn, soundfile.
     4. Downloads the models from Hugging Face on first start:
          Kokoro-82M (English, about 330 MB, Apache 2.0)
-         Indic Parler-TTS (Tamil, about 3.8 GB, Apache 2.0): only with -Tamil. It is gated on Hugging Face:
+         Indic Parler-TTS (Tamil and Malayalam, about 3.8 GB, Apache 2.0): only with -Tamil (or -Malayalam, the same). It is gated on Hugging Face:
          sign in there, accept its conditions on huggingface.co/ai4bharat/indic-parler-tts, make a read
          token, and pass it with -HfToken (kept in the folder's hf\token file, like `hf auth login` does).
     5. Adds one Windows Firewall rule for the port, local network only (only from an admin PowerShell;
@@ -18,7 +18,7 @@
 
   Run it (in PowerShell, from this folder):
     powershell -ExecutionPolicy Bypass -File .\setup-windows.ps1                       # English
-    powershell -ExecutionPolicy Bypass -File .\setup-windows.ps1 -Tamil -HfToken hf_... # English and Tamil
+    powershell -ExecutionPolicy Bypass -File .\setup-windows.ps1 -Tamil -HfToken hf_... # English, Tamil and Malayalam
   Then in Photon: Settings → General → Voice chat → Speech server address: http://<this PC's name>:8179
 
   Undo: stop the server (Stop-Process -Id (Get-Content <folder>\server.pid)), delete the folder, and run:
@@ -28,7 +28,7 @@
 param(
   [string]$Dir = (Join-Path $env:LOCALAPPDATA 'PhotonSpeech'),
   [int]$Port = 8179,
-  [switch]$Tamil,
+  [Alias('Malayalam', 'Indic')][switch]$Tamil,
   [string]$HfToken = '',
   # PyTorch's CUDA build: cu128 runs on driver 570 and newer (RTX 20xx/30xx/40xx/A-series and up)
   [string]$Cuda = 'cu128',
@@ -100,11 +100,11 @@ Copy-Item (Join-Path $PSScriptRoot 'server.py') (Join-Path $Dir 'server.py') -Fo
 $cuda = & $py -c "import torch; print(torch.cuda.is_available())"
 if (-not $Cpu -and $cuda -ne 'True') { Write-Warning 'PyTorch cannot see the NVIDIA card, so the server will run on the processor (slower).' }
 
-# 4. Tamil: the Hugging Face token for the gated model
+# 4. Tamil and Malayalam: the Hugging Face token for the gated model
 if ($Tamil) {
   if ($HfToken) { Set-Content -Path (Join-Path $env:HF_HOME 'token') -Value $HfToken.Trim() -NoNewline -Encoding ASCII }
   if (-not (Test-Path (Join-Path $env:HF_HOME 'token'))) {
-    Write-Warning 'Tamil needs a Hugging Face token (-HfToken hf_...) from an account that accepted huggingface.co/ai4bharat/indic-parler-tts. Starting with English only.'
+    Write-Warning 'Tamil and Malayalam need a Hugging Face token (-HfToken hf_...) from an account that accepted huggingface.co/ai4bharat/indic-parler-tts. Starting with English only.'
   }
 }
 
@@ -167,7 +167,7 @@ if (-not $NoStart) {
   }
   $srv = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
   if ($srv) { Set-Content -Path $pidFile -Value $srv.OwningProcess }
-  Say "Running on $($health.device). English: yes. Tamil: $(if ($health.tamil) { 'yes' } elseif ($health.tamil_error) { "no ($($health.tamil_error))" } else { 'no' })"
+  Say "Running on $($health.device). English: yes. Tamil and Malayalam: $(if ($health.tamil) { 'yes' } elseif ($health.tamil_error) { "no ($($health.tamil_error))" } else { 'no' })"
   $t = Measure-Command { Invoke-WebRequest -Uri "http://127.0.0.1:$Port/v1/audio/speech" -Method Post -ContentType 'application/json' -Body '{"input":"Hello! This is Photon speaking from the graphics card."}' -OutFile (Join-Path $Dir 'sample.wav') -UseBasicParsing }
   Say "Sample: $(Join-Path $Dir 'sample.wav') in $([math]::Round($t.TotalSeconds, 2)) s"
   Say "In Photon, set the speech server address to http://$($env:COMPUTERNAME.ToLower()):$Port"

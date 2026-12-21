@@ -13,6 +13,7 @@ import {
   DEFAULT_GEMINI_TTS_MODEL,
   LOCAL_VOICES,
   MAX_SPEAK_CHARS,
+  SERVER_MALAYALAM_VOICES,
   SERVER_TAMIL_VOICES,
   SERVER_VOICES,
   SUPERTONIC_MODEL,
@@ -139,7 +140,7 @@ export class Tts {
    * Text to speech. `voice` is Supertonic's (F1, M1) or Gemini's (Kore…). Anything that can't be
    * spoken here comes back as "use the device's voice", with a note saying why.
    */
-  async speak(text: string, provider: ReplyVoice, voice?: string, speed = 1, tamilVoice?: string): Promise<SpokenAudio> {
+  async speak(text: string, provider: ReplyVoice, voice?: string, speed = 1, tamilVoice?: string, malayalamVoice?: string): Promise<SpokenAudio> {
     const t = typeof text === 'string' ? text.trim().slice(0, MAX_SPEAK_CHARS) : ''
     const sp = typeof speed === 'number' && speed >= 0.5 && speed <= 2 ? speed : 1
     if (!t || provider === 'device') return { audio: '', mime: '', via: 'device' }
@@ -158,7 +159,7 @@ export class Tts {
       const url = speechServerUrl(this.o.server?.())
       if (!url) return { audio: '', mime: '', via: 'device', note: 'No speech server is set up on this Photon, so your device’s voice reads replies.' }
       try {
-        return { audio: (await this.fromServer(url, t, voice, tamilVoice, sp)).toString('base64'), mime: 'audio/wav', via: 'server' }
+        return { audio: (await this.fromServer(url, t, voice, tamilVoice, sp, malayalamVoice)).toString('base64'), mime: 'audio/wav', via: 'server' }
       } catch (e) {
         log('warn', `[tts] speech server: ${e instanceof Error ? e.message : String(e)}`)
         const why = e instanceof SpeakError ? e.reason : 'couldn’t be reached'
@@ -252,24 +253,24 @@ export class Tts {
     return run
   }
 
-  /** Admin: whether our own speech server answers, how fast, and whether it has Tamil. */
-  async checkServer(): Promise<{ ok: boolean; ms: number; tamil?: boolean; error?: string }> {
+  /** Admin: whether our own speech server answers, how fast, and whether it has Tamil and Malayalam. */
+  async checkServer(): Promise<{ ok: boolean; ms: number; tamil?: boolean; malayalam?: boolean; error?: string }> {
     const url = speechServerUrl(this.o.server?.())
     if (!url) return { ok: false, ms: 0, error: 'Set the server’s address first.' }
     const t0 = Date.now()
     try {
       const res = await (this.o.fetch ?? fetch)(new URL('/health', url), { signal: AbortSignal.timeout(10_000) })
       if (!res.ok) return { ok: false, ms: Date.now() - t0, error: `It answered HTTP ${res.status}.` }
-      const h = (await res.json().catch(() => ({}))) as { tamil?: unknown }
+      const h = (await res.json().catch(() => ({}))) as { tamil?: unknown; malayalam?: unknown }
       await this.fromServer(url, 'Hello.', undefined, undefined, 1)
-      return { ok: true, ms: Date.now() - t0, tamil: h.tamil === true }
+      return { ok: true, ms: Date.now() - t0, tamil: h.tamil === true, malayalam: h.malayalam === true }
     } catch (e) {
       return { ok: false, ms: Date.now() - t0, error: e instanceof SpeakError ? `It ${e.reason}.` : `It couldn’t be reached (${e instanceof Error ? e.message : String(e)}).` }
     }
   }
 
   /** Our own speech server: OpenAI-style /v1/audio/speech, a WAV file back. */
-  private async fromServer(url: string, text: string, voice: string | undefined, tamilVoice: string | undefined, speed: number): Promise<Buffer> {
+  private async fromServer(url: string, text: string, voice: string | undefined, tamilVoice: string | undefined, speed: number, malayalamVoice?: string): Promise<Buffer> {
     const res = await (this.o.fetch ?? fetch)(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -278,6 +279,7 @@ export class Tts {
         input: text,
         voice: SERVER_VOICES.some((v) => v.value === voice) ? voice : SERVER_VOICES[0].value,
         tamil_voice: SERVER_TAMIL_VOICES.some((v) => v.value === tamilVoice) ? tamilVoice : SERVER_TAMIL_VOICES[0].value,
+        malayalam_voice: SERVER_MALAYALAM_VOICES.some((v) => v.value === malayalamVoice) ? malayalamVoice : SERVER_MALAYALAM_VOICES[0].value,
         speed,
         response_format: 'wav'
       }),
