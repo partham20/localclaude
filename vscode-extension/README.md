@@ -5,7 +5,11 @@ self-hosted Photon, without the desktop app.
 
 ## Set up
 
-1. Install: `code --install-extension photon-vscode-0.2.0.vsix`.
+1. Install: in VS Code open **Extensions → ⋯ → Install from VSIX…** and pick `photon-vscode-<version>.vsix`
+   (or drag it onto the Extensions view, or run `code --install-extension photon-vscode-<version>.vsix`).
+   Not by double-clicking it on Windows: that opens Visual Studio's installer, which fails. Needs VS Code 1.82
+   or newer; VSCodium, Cursor and Windsurf work too. One install on your computer covers Remote-SSH, WSL and
+   container windows: Photon runs on your computer and opens the remote folder's files there.
 2. Click the Photon mark in the activity bar, then **Sign in with your browser**. Your Photon opens in the
    browser: sign in there if you aren't already (password and authenticator, or a passkey), allow VS Code,
    and you're sent straight back. VS Code keeps the app key it gets in its secret storage.
@@ -44,7 +48,8 @@ only reaches chats: no settings, accounts or sign-ins. Everything else follows y
 npm install
 npm run typecheck
 npm run build      # dist/extension.js and dist/webview.js
-npm run package    # photon-vscode-0.2.0.vsix
+npm run package    # photon-vscode-<version>.vsix
+npm run smoke      # starts it against a stand-in VS Code (Node 18, a remote folder)
 ```
 
 It shares its client with the app: `src/shared/photonClient.ts` (address checks, app-key calls, the event

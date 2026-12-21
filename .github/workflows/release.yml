@@ -83,7 +83,7 @@ jobs:
       - name: Build the VS Code extension
         if: runner.os == 'Linux'
         working-directory: vscode-extension
-        run: npm ci && npm run package && cp *.vsix ../release/
+        run: npm ci && npm run package && npm run smoke && cp *.vsix ../release/
 
       - uses: actions/upload-artifact@v7
         with:
