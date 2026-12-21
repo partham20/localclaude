@@ -4894,6 +4894,7 @@ async function liveSyncAndBrowserSignIn(): Promise<void> {
   assert.ok(!allowedRedirect('http://127.0.0.1/callback'), 'a port is needed')
   assert.ok(!allowedRedirect('http://evil.example:80/cb'))
   assert.ok(allowedRedirect('vscode://partham20.photon/auth') && allowedRedirect('vscode-insiders://x/y') && allowedRedirect('cursor://x/y'))
+  assert.ok(allowedRedirect('vscodium://x/y') && allowedRedirect('code-oss://x/y') && allowedRedirect('positron://x/y') && allowedRedirect('windsurf://x/y'))
   assert.ok(allowedRedirect('https://vscode.dev/callback') && allowedRedirect('https://abc-123.github.dev/cb'))
   assert.ok(!allowedRedirect('https://evil.example/cb') && !allowedRedirect('https://vscode.dev.evil.example/cb'))
   assert.ok(allowedRedirect('https://chat.example.com/x', 'https://chat.example.com') && !allowedRedirect('https://chat.example.com/x'))
