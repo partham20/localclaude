@@ -1,6 +1,12 @@
 Photon for Windows, macOS and Linux: your Photon account in its own window, with the same sign-in as the website, the phone app and VS Code. See the [README](https://github.com/partham20/localclaude#readme) for everything it does.
 
-## What's new in 1.30.0
+## What's new in 1.31.0
+
+- **Your company's own model, with your own key.** If your company runs a model on its own server behind an API endpoint, an admin can add it in **Settings → Company model**: the server address (up to `/v1`), the API style (**OpenAI-compatible** by default, or **Anthropic-compatible**), the model names and, for an internal certificate, its certificate authority. Everyone then pastes their own API key there and presses **Check the connection**, and chats switch to it from the model menu (Harness → Company model), in the app and in VS Code. Your key is kept encrypted, used only for your own chats and never shown again, to you or to an admin. These chats run through OpenCode (download it in **Settings → OpenCode**), with the company server as the only provider, so files, commands and edits work as in other chats.
+- **Off until an admin turns it on.** Admins can allow it per role, person or device in **Admin → Features** (guests are off). A chat shared with someone still runs on its owner's key, so only the owner can send in it.
+- **The VS Code extension installs and opens everywhere.** One `.vsix` (0.3.0) now installs on VS Code 1.82 or newer, VSCodium, Cursor and Windsurf, and installed once on your computer it works in Remote-SSH, WSL and container windows too. Install it with **Extensions → ⋯ → Install from VSIX…**.
+
+## In 1.30.0
 
 - **Malayalam voices.** Our own speech server's Indic Parler now reads Malayalam sentences too, with a Malayalam voice (Anjali or Harish), so replies mixing English, Tamil and Malayalam work. Pick the voice in **Settings → General → Voice chat** under our speech server. Update the speech server from `tools/speech-server` to get it.
 - **A voice for each language.** In the same place, English, Tamil and Malayalam can each be read by a different voice (this device, Photon's voice for English, Gemini or our own speech server), so each language uses the voice made for it. Each starts on "The same as above", so nothing changes until you pick, and admins can switch it off per role, person or device in **Admin → Features**.
