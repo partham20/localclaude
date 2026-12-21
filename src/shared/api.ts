@@ -242,9 +242,10 @@ export function makeApi(t: ApiTransport) {
     checkVoiceServer: () => inv<{ ok: boolean; ms: number; error?: string }>('voice:checkServer'),
     onVoiceStatus: (cb: (s: VoiceStatus) => void) => on<VoiceStatus>('voice:status', cb),
     /** Voice chat: a reply read aloud by Photon's own voice or Gemini (or "use the device's voice", with why) */
-    speak: (text: string, provider: ReplyVoice, voice?: string, speed?: number, tamilVoice?: string) => inv<SpokenAudio>('voice:speak', text, provider, voice, speed, tamilVoice),
+    speak: (text: string, provider: ReplyVoice, voice?: string, speed?: number, tamilVoice?: string, malayalamVoice?: string) =>
+      inv<SpokenAudio>('voice:speak', text, provider, voice, speed, tamilVoice, malayalamVoice),
     /** admin: see that our own speech server answers (and whether it has Tamil) */
-    checkSpeechServer: () => inv<{ ok: boolean; ms: number; tamil?: boolean; error?: string }>('voice:checkSpeechServer'),
+    checkSpeechServer: () => inv<{ ok: boolean; ms: number; tamil?: boolean; malayalam?: boolean; error?: string }>('voice:checkSpeechServer'),
     ttsStatus: () => inv<TtsStatus>('voice:ttsStatus'),
     prepareTts: () => inv<TtsStatus>('voice:prepareTts'),
     onTtsStatus: (cb: (s: TtsStatus) => void) => on<TtsStatus>('voice:ttsStatus', cb),

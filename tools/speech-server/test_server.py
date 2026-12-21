@@ -50,3 +50,21 @@ def test_api():
     assert c.post("/v1/audio/speech", json={"input": "  "}).status_code == 400
     assert c.post("/v1/audio/speech", json={"input": "x", "speed": 5}).status_code == 422
     assert c.get("/v1/audio/voices").json()["tamil_voices"] == []
+
+
+def test_malayalam():
+    text = "Hello. ഞാൻ സുഖമായിരിക്കുന്നു. நான் நல்லா இருக்கேன்."
+    assert runs(text) == [("en", "Hello."), ("ml", "ഞാൻ സുഖമായിരിക്കുന്നു."), ("ta", "நான் நல்லா இருக்கேன்.")]
+    en, indic = [], []
+    s = Speech(fake(en), fake(indic), "cpu")
+    s.speak(text, "af_heart", "Kavitha", 1, "Harish")
+    assert [(t, v) for t, v, _ in indic] == [("ഞാൻ സുഖമായിരിക്കുന്നു.", "Harish"), ("நான் நல்லா இருக்கேன்.", "Kavitha")]
+    # a Tamil speaker never reads Malayalam: it gets Malayalam's first speaker
+    indic.clear()
+    s.speak("ശരി.", "", "Jaya", 1, "Jaya")
+    assert indic[0][1] == "Anjali"
+    c = TestClient(make_app(s))
+    assert c.get("/health").json()["malayalam"] is True
+    assert c.get("/v1/audio/voices").json()["malayalam_voices"] == ["Anjali", "Harish"]
+    assert c.post("/v1/audio/speech", json={"input": "ശരി.", "malayalam_voice": "Harish"}).status_code == 200
+    assert indic[-1][1] == "Harish"
