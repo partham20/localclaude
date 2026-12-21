@@ -11,6 +11,7 @@ export type FeatureKey =
   | 'voiceChat'
   | 'voiceChatGemini'
   | 'voiceChatServer'
+  | 'voiceChatByLanguage'
   | 'queue'
   | 'scheduled'
   | 'retryVariants'
@@ -69,7 +70,13 @@ export const FEATURES: FeatureInfo[] = [
   {
     key: 'voiceChatServer',
     label: 'Replies read by our own speech server',
-    hint: 'Picking the speech server the admin set up (natural English and Tamil voices on a GPU computer) for voice chat and read-aloud: the reply’s text goes to that computer',
+    hint: 'Picking the speech server the admin set up (natural English, Tamil and Malayalam voices on a GPU computer) for voice chat and read-aloud: the reply’s text goes to that computer',
+    group: 'chat'
+  },
+  {
+    key: 'voiceChatByLanguage',
+    label: 'A reply voice for each language',
+    hint: 'Picking a different voice for English, Tamil or Malayalam sentences (each person picks in Settings; only voices they may already use)',
     group: 'chat'
   },
   { key: 'queue', label: 'Type while Claude works', hint: 'Sending the next message before the reply finishes (it waits its turn)', group: 'chat' },

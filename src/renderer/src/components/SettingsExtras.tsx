@@ -12,13 +12,16 @@ import {
   LOCAL_VOICES,
   PAUSES,
   REPLY_VOICES,
+  SERVER_MALAYALAM_VOICES,
   SERVER_TAMIL_VOICES,
+  SPEECH_LANGS,
   SERVER_VOICES,
   SPEEDS,
   pickDeviceVoice,
   replyVoiceFor,
   replyVoiceName,
   voiceChatSettings,
+  voicesForLanguage,
   type PauseLength,
   type ReplyVoice,
   type TtsStatus,
@@ -403,13 +406,13 @@ export function UsagePanel({ consoleKey = false }: { consoleKey?: boolean }) {
 
 const SAMPLE = 'Hi! This is how I’ll sound when I read replies in voice chat.'
 
-/** Admin: our own speech server (natural English and Tamil voices on a GPU computer), off until an address is set. */
+/** Admin: our own speech server (natural English, Tamil and Malayalam voices on a GPU computer), off until an address is set. */
 function SpeechServerSettings({ settings, onChange, has, onStatus }: { settings: AppSettings; onChange: OnChange; has: boolean; onStatus: (s: TtsStatus) => void }) {
-  const [check, setCheck] = useState<{ ok: boolean; ms: number; tamil?: boolean; error?: string } | 'checking' | null>(null)
+  const [check, setCheck] = useState<{ ok: boolean; ms: number; tamil?: boolean; malayalam?: boolean; error?: string } | 'checking' | null>(null)
   return (
     <>
       <p className="muted small">
-        Our own speech server (optional). Point Photon at a computer that reads text in natural voices, like Kokoro (English) and Indic Parler (Tamil)
+        Our own speech server (optional). Point Photon at a computer that reads text in natural voices, like Kokoro (English) and Indic Parler (Tamil, Malayalam)
         on an NVIDIA graphics card, with an OpenAI-style endpoint. Only replies of people who pick it go there, and their device’s voice takes over if
         it’s down. Setup for Windows: tools/speech-server in Photon’s repository.
       </p>
@@ -429,7 +432,9 @@ function SpeechServerSettings({ settings, onChange, has, onStatus }: { settings:
           {check === 'checking' && <span className="muted small">Checking…</span>}
           {check && check !== 'checking' && (
             <span className={check.ok ? 'small' : 'small danger-text'}>
-              {check.ok ? `It spoke in ${(check.ms / 1000).toFixed(1)} s. Tamil: ${check.tamil ? 'yes' : 'no (English only)'}.` : check.error}
+              {check.ok
+                ? `It spoke in ${(check.ms / 1000).toFixed(1)} s. Tamil and Malayalam: ${check.tamil ? (check.malayalam === false ? 'Tamil only (update the server for Malayalam)' : 'yes') : 'no (English only)'}.`
+                : check.error}
             </span>
           )}
         </div>
@@ -468,6 +473,8 @@ export function VoiceChatSettings({ settings, onChange, admin }: { settings: App
     (r) => (r.value !== 'gemini' || (can.voiceChatGemini && keys.gemini)) && (r.value !== 'server' || (can.voiceChatServer && tts?.server))
   )
   const reply = replyVoiceFor(vc.reply, can, !!keys.gemini, !!tts?.server)
+  /** a voice reads some replies: the main one, or one picked for a language */
+  const uses = (r: ReplyVoice): boolean => reply === r || (!!can.voiceChatByLanguage && offered.some((o) => o.value === r) && Object.values(vc.byLanguage).includes(r))
   const where = api.isWeb ? 'the Photon server' : 'this computer'
   const localState = !tts
     ? ''
@@ -498,7 +505,7 @@ export function VoiceChatSettings({ settings, onChange, admin }: { settings: App
         return
       }
       const names = replyVoiceName(reply, vc)
-      const r = await api.speak(SAMPLE, reply, names.voice, vc.speed, names.tamilVoice)
+      const r = await api.speak(SAMPLE, reply, names.voice, vc.speed, names.tamilVoice, names.malayalamVoice)
       if (r.note) setTryNote(r.note)
       if (!r.audio) return setTrying(false)
       const a = new Audio(`data:${r.mime};base64,${r.audio}`)
@@ -547,7 +554,7 @@ export function VoiceChatSettings({ settings, onChange, admin }: { settings: App
           </select>
         </div>
       )}
-      {reply === 'local' && (
+      {uses('local') && (
         <>
           <div className="row gap">
             <span className="small">Voice</span>
@@ -567,7 +574,7 @@ export function VoiceChatSettings({ settings, onChange, admin }: { settings: App
           {localState && <span className="muted small">{localState} English only. Replies never leave {where}.</span>}
         </>
       )}
-      {reply === 'gemini' && (
+      {uses('gemini') && (
         <>
           <div className="row gap">
             <span className="small">Voice</span>
@@ -582,7 +589,7 @@ export function VoiceChatSettings({ settings, onChange, admin }: { settings: App
           <span className="muted small">Each reply’s text goes to Google to be read. If Gemini can’t, your device’s voice reads it.</span>
         </>
       )}
-      {reply === 'server' && (
+      {uses('server') && (
         <>
           <div className="row gap">
             <span className="small">English voice</span>
@@ -604,8 +611,52 @@ export function VoiceChatSettings({ settings, onChange, admin }: { settings: App
               ))}
             </select>
           </div>
+          <div className="row gap">
+            <span className="small">Malayalam voice</span>
+            <select className="select" value={vc.serverMalayalamVoice} onChange={(e) => set({ serverMalayalamVoice: e.target.value })}>
+              {SERVER_MALAYALAM_VOICES.map((v) => (
+                <option key={v.value} value={v.value}>
+                  {v.label}
+                </option>
+              ))}
+            </select>
+          </div>
           <span className="muted small">
-            Each sentence is read by the voice for its script, so mixed Tamil and English replies work. If the server can’t, your device’s voice reads it.
+            Each sentence is read by the voice for its script, so mixed Tamil, Malayalam and English replies work. If the server can’t, your device’s voice
+            reads it.
+          </span>
+        </>
+      )}
+      {can.voiceChatByLanguage && (
+        <>
+          <span className="small">Voice for each language</span>
+          {SPEECH_LANGS.map(({ value: l, label }) => (
+            <div className="row gap" key={l}>
+              <span className="small">{label}</span>
+              <select
+                className="select"
+                value={vc.byLanguage[l] && offered.some((r) => r.value === vc.byLanguage[l]) ? vc.byLanguage[l] : ''}
+                onChange={(e) => {
+                  const by = { ...vc.byLanguage }
+                  if (e.target.value) by[l] = e.target.value as ReplyVoice
+                  else delete by[l]
+                  set({ byLanguage: by })
+                }}
+              >
+                <option value="">The same as above</option>
+                {offered
+                  .filter((r) => voicesForLanguage(l).includes(r.value))
+                  .map((r) => (
+                    <option key={r.value} value={r.value}>
+                      {r.label}
+                    </option>
+                  ))}
+              </select>
+            </div>
+          ))}
+          <span className="muted small">
+            Optional: a reply’s English, Tamil and Malayalam sentences can each go to the voice made for that language, like Indic Parler on our speech
+            server for Malayalam. Each one uses its own voice settings above.
           </span>
         </>
       )}
