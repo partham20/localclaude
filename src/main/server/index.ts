@@ -32,7 +32,7 @@ import { accessKey, emptyWhenOff, engineFeature, FeaturePolicy, featureArgs, fea
 import { FEATURE_KEYS, type FeatureAccess, type FeatureKey, type GuardOverride } from '../../shared/features'
 import { addMemory, editMemory, removeMemory, setMemory } from '../memory'
 import type { PersonalContext } from '../agent'
-import type { AgentEvent, AppSettings, MemoryItem, PlanUsage, Project } from '../../shared/types'
+import type { AgentEvent, AppSettings, McpServerEntry, MemoryItem, PlanUsage, Project } from '../../shared/types'
 import { newTotpSecret, otpauthUrl, verifyTotp } from './totp'
 import { cleanVoiceChat } from '../../shared/voiceChat'
 import { SyncKeys, SyncTombstones } from './sync'
@@ -42,6 +42,8 @@ import { validChatId, type ChatSyncSide } from '../chatSync'
 import type { SyncChat } from '../../shared/sync'
 import { LinuxUsers, outsideProblem, ownFolderArgs } from './linuxUsers'
 import { insideDir, setRunAsResolver } from '../runAs'
+import { OwnExtensions, type OwnOptions, type OwnPlace } from './own'
+import { publicConnector } from '../../shared/ownExtensions'
 
 export type Handler = (...args: unknown[]) => unknown
 export type ProtocolHandler = (req: Request) => Response | Promise<Response>
@@ -55,6 +57,9 @@ export interface PersonalStore {
   getUserSettings(userId: string): Partial<AppSettings>
   setUserSettings(userId: string, patch: Partial<AppSettings>): Partial<AppSettings>
   forgetUser(userId: string): void
+  /** each person's own connectors (Settings → Connectors → Your own), kept encrypted */
+  getOwnConnectors?(userId: string): Record<string, McpServerEntry>
+  setOwnConnectors?(userId: string, servers: Record<string, McpServerEntry>): void
   getProject(id: string): Project | undefined
   upsertProject(p: Project): void
 }
@@ -106,6 +111,10 @@ export interface WebServerOptions {
   signInTravels?: () => boolean
   /** separate Linux users were turned on or off: chats restart under their new user */
   onLinuxUsersChange?: () => void
+  /** the server's settings as they are now (for the names of its connectors) */
+  serverSettings?: () => AppSettings
+  /** `claude plugin` run as someone, for their own plugins (left out in tests) */
+  ownPlugins?: OwnOptions['plugins']
 }
 
 /** What track() reads from the app's chat events. */
@@ -255,6 +264,8 @@ export class WebServer {
   readonly linux: LinuxUsers
   /** people whose projects were copied into their folder in this run */
   private linuxCopied = new Set<string>()
+  /** each person's own skills, plugins and connectors (Admin → Features) */
+  readonly own: OwnExtensions
 
   constructor(private o: WebServerOptions) {
     this.auth = new WebAuth(join(o.dataDir, 'web'), o.secret)
@@ -293,6 +304,17 @@ export class WebServer {
     mkdirSync(this.downloadsDir, { recursive: true })
     this.linux = new LinuxUsers(join(o.dataDir, 'web', 'linux-users.json'), { workspace: workspaceDir(), dataDir: o.dataDir })
     this.linux.onChange = () => o.onLinuxUsersChange?.()
+    const ownStore = new Map<string, Record<string, McpServerEntry>>()
+    this.own = new OwnExtensions({
+      dataDir: o.dataDir,
+      // kept in the encrypted store; only in memory when there's none (tests)
+      store: {
+        getOwnConnectors: (id) => (o.personal?.getOwnConnectors ? o.personal.getOwnConnectors(id) : { ...(ownStore.get(id) ?? {}) }),
+        setOwnConnectors: (id, servers) => (o.personal?.setOwnConnectors ? o.personal.setOwnConnectors(id, servers) : void ownStore.set(id, servers))
+      },
+      serverConnectors: () => Object.keys(o.serverSettings?.().mcpServers ?? {}),
+      plugins: o.ownPlugins
+    })
     // a chat's Claude Code, harness and git run as its owner's Linux user, while that's on
     setRunAsResolver({ forChat: (id) => this.linux.forUser(this.auth.getUser(this.chatOwner(id))), forPath: (p) => this.linux.forPath(p) })
     this.setupCode = process.env.LOCALCLAUDE_SETUP_CODE || randomBytes(9).toString('base64url')
@@ -573,10 +595,14 @@ export class WebServer {
     const sender = this.lastSender.get(chatId)
     const by = (sender && this.auth.getUser(sender.userId)) || user
     const access = this.accessFor(by, sender?.userId === by.id ? sender.deviceId : undefined)
+    // their own skills, plugins and connectors: only in their own chat, only when they sent the message
+    // (someone a chat is shared with never runs them), and only while it's on for them and that device
+    const mine = by.id === userId && user.role !== 'guest' && access.features.ownExtensions ? this.ownPlace(user) : null
     return {
       memory: this.memoryOf(userId),
       settings: withCodex({ userName: user.name, ...own }, settingsOverlay(access)),
-      accessKey: accessKey(access),
+      accessKey: accessKey(access) + (mine ? `|own${this.own.version(userId)}` : ''),
+      own: mine ? this.own.forChat(mine, access.features.connectors) : undefined,
       strictMcp: !access.features.connectors,
       canSee: (id) => {
         const sc = this.scope(userId, user.role)
@@ -654,8 +680,47 @@ export class WebServer {
   private settingsFor(user: WebUser, base: AppSettings): AppSettings {
     const home = this.linux.isolated(user) ? this.linux.forUser(user)?.home : undefined
     if (home) base = { ...base, defaultCwd: home }
+    // the server's connectors, for anyone but an admin: their names and kinds, never their commands, tokens or keys
+    if (user.role !== 'admin') base = { ...base, mcpServers: Object.fromEntries(Object.entries(base.mcpServers ?? {}).map(([k, v]) => [k, publicConnector(v)])) }
     if (!this.o.personal) return base
     return withCodex({ ...base, userName: user.name }, this.o.personal.getUserSettings(user.id)) as AppSettings
+  }
+
+  /** Where someone's own things live: with a Linux user of their own, in their home and run as them. */
+  private ownPlace(user: WebUser): OwnPlace | null {
+    if (!this.linux.isolated(user)) return { userId: user.id, runAs: null }
+    const r = this.linux.forUser(user)
+    return r ? { userId: user.id, runAs: r } : null
+  }
+
+  /** Someone's own skills, plugins and connectors (the feature itself is checked before this, like any other). */
+  private async ownCall(user: WebUser, ch: string, args: unknown[]): Promise<{ value: unknown } | { error: string }> {
+    if (user.role === 'guest') return { error: 'Guest accounts can’t add skills, plugins or connectors of their own.' }
+    const p = this.ownPlace(user)
+    if (!p) return { error: 'Your folder on this server couldn’t be set up. Ask an admin to look at Admin → Server.' }
+    switch (ch) {
+      case 'own:state':
+        return { value: await this.own.state(p) }
+      case 'own:readSkill': {
+        const r = this.own.readSkill(p, args[0])
+        return 'error' in r ? r : { value: r }
+      }
+      case 'own:saveSkill':
+        return { value: this.own.saveSkill(p, args[0]) }
+      case 'own:deleteSkill':
+        return { value: this.own.deleteSkill(p, args[0]) }
+      case 'own:saveConnector':
+        return { value: this.own.saveConnector(p, args[0], args[1], args[2]) }
+      case 'own:removeConnector':
+        return { value: this.own.removeConnector(p, args[0]) }
+      case 'own:toggleConnector':
+        return { value: this.own.toggleConnector(p, args[0], args[1]) }
+      case 'own:availablePlugins':
+        return { value: await this.own.availablePlugins(p) }
+      case 'own:pluginAction':
+        return { value: await this.own.pluginAction(p, args[0]) }
+    }
+    return { error: `Unknown call ${ch}` }
   }
 
   /**
@@ -682,6 +747,8 @@ export class WebServer {
       while (a.length < n) a.push(undefined)
       return { value: await fn(...a, user.id) }
     }
+    // their own skills, plugins and connectors: only theirs, whoever's they name
+    if (ch.startsWith('own:')) return this.ownCall(user, ch, args)
     if (ch === 'web:usage') {
       await this.plan.fresh()
       return { value: this.myDeviceUsage(user, deviceId) }
@@ -2175,6 +2242,7 @@ export class WebServer {
             this.o.personal?.forgetUser(target.id)
             this.push.forgetUser(target.id)
             this.features.forgetUser(target.id)
+            this.own.forget(target.id)
             this.syncKeys.forgetUser(target.id)
             this.dropSyncListeners(target.id)
             this.appKeys.forgetUser(target.id)

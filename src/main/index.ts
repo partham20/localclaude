@@ -1085,6 +1085,12 @@ function registerIpc(): void {
     if (r.ok) manager.restartIdle()
     return r
   })
+  // ---- each person's own skills, plugins and connectors: the browser version's server answers these for whoever
+  // is signed in (src/main/server/own.ts); the desktop app has no accounts, so its own are simply yours
+  for (const ch of ['own:state', 'own:readSkill', 'own:saveSkill', 'own:deleteSkill', 'own:saveConnector', 'own:removeConnector', 'own:toggleConnector', 'own:availablePlugins', 'own:pluginAction'])
+    handle(ch, () => {
+      throw new Error('Only in the browser version.')
+    })
   handle('mcp:toggle', (id: string, name: string, enabled: boolean) => manager.toggleMcp(id, name, enabled))
   handle('mcp:reconnect', (id: string, name: string) => manager.reconnectMcp(id, name))
   handle('mcp:refresh', (id: string) => manager.refreshMcp(id))
@@ -1428,7 +1434,19 @@ app.whenReady().then(() => {
   serveImages()
   serveProtocol('lcmod', (req) => serveModFile(req.url, (id) => store.lock.ok && !!store.getSettings().mods?.[id]))
   if (SERVER) {
-    web = new WebServer({ ...SERVER, handlers, protocols, personal: store, signInTravels, onLinuxUsersChange: () => manager.restartAllSoon(), rendererDir: join(__dirname, '../renderer'), version: app.getVersion(), sync: store.lock.ok ? { side: syncSide, settings: () => store.getSettings() } : undefined })
+    web = new WebServer({
+      ...SERVER,
+      handlers,
+      protocols,
+      personal: store,
+      signInTravels,
+      onLinuxUsersChange: () => manager.restartAllSoon(),
+      serverSettings: () => store.getSettings(),
+      ownPlugins: { state: (as) => pluginState(as), available: (as) => availablePlugins(as), action: (a, as) => pluginAction(a, as) },
+      rendererDir: join(__dirname, '../renderer'),
+      version: app.getVersion(),
+      sync: store.lock.ok ? { side: syncSide, settings: () => store.getSettings() } : undefined
+    })
     // each chat runs with its owner's memory, name and settings
     const server = web
     manager.setPersonal((id) => server.personalFor(id))

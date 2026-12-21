@@ -71,6 +71,8 @@ import { turnUsage } from '../src/main/turnUsage'
 import { ChatOwners } from '../src/main/server/owners'
 import { FeaturePolicy, accessKey, emptyWhenOff, featureArgs, featureOfCall, featureOffText, settingsOverlay } from '../src/main/server/features'
 import { FEATURES, FEATURE_KEYS } from '../src/shared/features'
+import { OwnExtensions } from '../src/main/server/own'
+import { OWN_LIMITS, OWN_SECRET, OWN_SKILLS_PLUGIN, PHOTON_CONNECTORS, cleanConnector, maskConnector, ownConnectorProblem, publicConnector, unmaskConnector } from '../src/shared/ownExtensions'
 import { describeAgent, placeFromHeaders, placeName, placeOfIp } from '../src/main/server/devices'
 import { DEFAULT_ACCOUNT_URL, accountOrigin, accountUrl, offlinePage } from '../src/main/accountWindow'
 import { UsageLog, dayStart, limitFromForm, toCsv, type UsageEvent } from '../src/main/server/usage'
@@ -112,11 +114,11 @@ import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { MODEL_ALIASES, claudeModelMenu } from '../src/shared/models'
 import { DEFAULTS_VERSION, upgradeDefaults } from '../src/shared/defaults'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { DEFAULT_EXPORT_OPTIONS } from '../src/shared/types'
-import type { AgentEvent, Artifact, ChatMessage, SessionMeta, AppSettings } from '../src/shared/types'
+import type { AgentEvent, Artifact, ChatMessage, SessionMeta, AppSettings, McpServerEntry } from '../src/shared/types'
 import { DEFAULT_SETTINGS } from '../src/shared/types'
 import { StaticCache, compressible, pickEncoding } from '../src/main/server/compress'
 import { brotliDecompressSync, gunzipSync } from 'node:zlib'
@@ -1837,6 +1839,30 @@ async function extensionsAndConnectors() {
   const opts = (m as any).get(chat.id).buildOptions()
   assert.deepEqual(opts.settings.skillOverrides, { theirs: 'off' })
   assert.deepEqual(opts.mcpServers.web.headers, { Authorization: 'Bearer T' })
+  // the owner's own connectors and skills (browser version): after the server's, never with the server's sign-ins,
+  // a local command only as their own Linux user, and their skills folder as a plugin
+  m.setPersonal(() => ({
+    memory: { get: () => [], set: () => {} },
+    settings: {},
+    canSee: () => true,
+    own: {
+      mcpServers: {
+        web: { type: 'http', url: 'https://other.example/mcp' },
+        mine: { type: 'http', url: 'https://e.com/mcp' },
+        tool: { type: 'stdio', command: 'cat' },
+        off: { type: 'http', url: 'https://x.example', enabled: false }
+      },
+      plugins: [{ type: 'local', path: '/data/web/own/u1' }]
+    }
+  }))
+  const ownOpts = (m as any).get(m.create(cwd).id).buildOptions()
+  assert.equal(ownOpts.mcpServers.web.url, 'https://e.com/mcp', 'a name the server uses stays the server’s')
+  assert.deepEqual(ownOpts.mcpServers.mine, { type: 'http', url: 'https://e.com/mcp', headers: undefined }, 'the admin’s sign-in never reaches someone’s own connector')
+  assert.equal(ownOpts.mcpServers.tool, undefined, 'a program of theirs never runs as the server')
+  assert.equal(ownOpts.mcpServers.off, undefined)
+  assert.deepEqual(ownOpts.plugins, [{ type: 'local', path: '/data/web/own/u1' }])
+  m.setPersonal(() => null)
+  assert.equal((m as any).get(m.create(cwd).id).buildOptions().plugins, undefined)
   // DeepSeek chats: told about the skills, and get plugins' MCP servers and the token too
   st._s.settings = { ...st._s.settings, loadUserSettings: true, defaultEngine: 'deepseek' }
   const ds = m.create(cwd)
@@ -2514,6 +2540,10 @@ async function serverMode(): Promise<void> {
   assert.equal(checkCall('admin', 'consoleKey:save', ['k'], scope), null)
   assert.match(checkCall('member', 'consoleKey:save', ['k'], scope)!, /Only an admin/)
   assert.match(checkCall('member', 'settings:set', [{}], scope)!, /Only an admin/)
+  // members see and use the server's plugins, skills and connectors; changing them, and reading Claude Code's own connector config, stays the admin's
+  for (const ch of ['skills:list', 'plugins:state', 'mcp:toggle']) assert.equal(checkCall('member', ch, ch === 'mcp:toggle' ? ['mine', 'x', false] : [], scope), null, `${ch} for a member`)
+  for (const ch of ['skills:save', 'plugins:action', 'mcp:test', 'mcp:claudeCode']) assert.match(checkCall('member', ch, [], scope)!, /Only an admin/, `${ch} for a member`)
+  assert.match(checkCall('guest', 'skills:list', [], scope)!, /only use their own chats/)
   for (const role of ['admin', 'member', 'guest'] as const) {
     assert.match(checkCall(role, 'chat:send', [{ sessionId: 'theirs' }], scope)!, /someone else/, `${role}: chats are private`)
     assert.match(checkCall(role, 'sessions:history', ['theirs'], scope)!, /someone else/)
@@ -2837,12 +2867,117 @@ async function serverMode(): Promise<void> {
   console.log('✓ server mode: 2FA codes, passwords, accounts, roles, invite and reset links, devices, approval, timeouts, usage and limits, audit log, passkeys, request limits, private chats and sharing, server backups, update check, metrics, sessions, lockout, undefined over the wire')
 }
 
+async function ownExtensions(): Promise<void> {
+  // what someone other than an admin sees of the server's connectors: names and kinds, no command lines, tokens or keys
+  assert.deepEqual(publicConnector({ type: 'stdio', command: '/usr/bin/npx', args: ['-y', 'x', '--token', 'sekrit'], env: { API_KEY: 'k' }, enabled: false }), { type: 'stdio', command: 'npx', enabled: false })
+  assert.deepEqual(publicConnector({ type: 'http', url: 'https://mcp.example.com/v1?key=sekrit#x', headers: { Authorization: 'Bearer t' } }), { type: 'http', url: 'https://mcp.example.com/v1' })
+  // their own secrets go back masked, and a masked value keeps what was saved
+  const saved = { type: 'http' as const, url: 'https://a.example/mcp', headers: { Authorization: 'Bearer real', 'X-Team': 'blue' } }
+  const masked = maskConnector(saved)
+  assert.deepEqual(masked.headers, { Authorization: OWN_SECRET, 'X-Team': OWN_SECRET })
+  assert.deepEqual(unmaskConnector({ ...masked, headers: { Authorization: OWN_SECRET, 'X-Team': 'red', 'X-New': OWN_SECRET } }, saved).headers, { Authorization: 'Bearer real', 'X-Team': 'red' }, 'kept, changed, and a mask with nothing behind it dropped')
+  assert.equal(unmaskConnector(masked, undefined).headers, undefined, 'a mask never borrows another connector’s value')
+  assert.match(ownConnectorProblem('x', { type: 'stdio', command: 'npx' }, { isolated: false, taken: [], existing: [] })!, /Linux user of your own/)
+  assert.equal(ownConnectorProblem('x', { type: 'stdio', command: 'npx', args: ['-y'] }, { isolated: true, taken: [], existing: [] }), null)
+  assert.match(ownConnectorProblem('memory', { type: 'http', url: 'https://a.example' }, { isolated: true, taken: PHOTON_CONNECTORS, existing: [] })!, /already used/)
+  assert.match(ownConnectorProblem('a b', { type: 'http', url: 'https://a.example' }, { isolated: true, taken: [], existing: [] })!, /letters, numbers/)
+  assert.match(ownConnectorProblem('x', { type: 'http', url: 'file:///etc/passwd' }, { isolated: true, taken: [], existing: [] })!, /https/)
+  assert.match(ownConnectorProblem('x', { type: 'http', url: 'https://a.example', headers: { A: 1 } }, { isolated: true, taken: [], existing: [] })!, /text/)
+  assert.deepEqual(cleanConnector({ type: 'http', url: ' https://a.example ', extra: 1 } as McpServerEntry), { type: 'http', url: 'https://a.example', enabled: true }, 'unknown fields dropped')
+
+  // the server's side: skills in a plugin folder of theirs, connectors in the (here in-memory) encrypted store
+  const dataDir = mkdtempSync(join(tmpdir(), 'lc-own-'))
+  const kept = new Map<string, Record<string, McpServerEntry>>()
+  let serverNames = ['github']
+  const own = new OwnExtensions({
+    dataDir,
+    store: { getOwnConnectors: (id) => ({ ...(kept.get(id) ?? {}) }), setOwnConnectors: (id, v) => void kept.set(id, v) },
+    serverConnectors: () => serverNames
+  })
+  const sam = { userId: 'u1', runAs: null }
+  const kim = { userId: 'u2', runAs: null }
+  assert.deepEqual(own.forChat(sam, true), { mcpServers: {}, plugins: [] }, 'nothing of their own yet')
+  assert.equal(own.saveSkill(sam, { name: 'Bad Name', description: 'x', body: '' }).ok, false)
+  assert.equal(own.saveSkill(sam, { name: 'notes', description: '', body: '' }).ok, false, 'needs what it is for')
+  const v0 = own.version('u1')
+  assert.deepEqual(own.saveSkill(sam, { name: 'weekly-report', description: 'Write my weekly report', body: 'Use the git log.' }), { ok: true })
+  assert.ok(own.version('u1') > v0, 'a change restarts their chats')
+  assert.deepEqual(own.skills(sam), [{ name: 'weekly-report', description: 'Write my weekly report' }])
+  assert.deepEqual(own.skills(kim), [], 'someone else sees none of them')
+  const root = join(dataDir, 'web', 'own', 'u1')
+  assert.equal(JSON.parse(readFileSync(join(root, '.claude-plugin', 'plugin.json'), 'utf8')).name, OWN_SKILLS_PLUGIN)
+  assert.deepEqual(own.forChat(sam, true).plugins, [{ type: 'local', path: root }], 'their chats load the folder')
+  assert.deepEqual(own.forChat(kim, true).plugins, [])
+  const read = own.readSkill(sam, 'weekly-report')
+  assert.ok(!('error' in read) && read.body.trim() === 'Use the git log.')
+  assert.ok('error' in own.readSkill(sam, '../u2'), 'only a skill name, never a path')
+  assert.match(String((own.saveSkill(sam, { name: 'weekly-report', description: 'again', body: '' }) as { error?: string }).error), /already have/)
+  // rename: the old folder goes
+  assert.deepEqual(own.saveSkill(sam, { name: 'week-report', description: 'Write my weekly report', body: 'b', original: 'weekly-report' }), { ok: true })
+  assert.deepEqual(own.skills(sam).map((x) => x.name), ['week-report'])
+  // a link in their folder is never followed (the server never reads a file through it)
+  mkdirSync(join(root, 'skills', 'sneaky'), { recursive: true })
+  symlinkSync('/etc/hostname', join(root, 'skills', 'sneaky', 'SKILL.md'))
+  assert.deepEqual(own.skills(sam).map((x) => x.name), ['week-report'])
+  assert.ok('error' in own.readSkill(sam, 'sneaky'))
+  assert.equal(own.deleteSkill(sam, 'week-report').ok, true)
+  assert.equal(own.deleteSkill(sam, '../../x').ok, false)
+  assert.deepEqual(own.forChat(sam, true).plugins, [], 'no skills left: no folder')
+
+  // connectors: names the server or Photon uses are taken; a local command needs their own Linux user
+  assert.match(String((own.saveConnector(sam, 'github', { type: 'http', url: 'https://x.example' }) as { error?: string }).error), /already used/)
+  assert.match(String((own.saveConnector(sam, 'memory', { type: 'http', url: 'https://x.example' }) as { error?: string }).error), /already used/)
+  assert.match(String((own.saveConnector(sam, 'tool', { type: 'stdio', command: 'cat', args: ['/etc/passwd'] }) as { error?: string }).error), /Linux user/)
+  assert.deepEqual(own.saveConnector(sam, 'linear', { type: 'http', url: 'https://mcp.linear.app/mcp', headers: { Authorization: 'Bearer lin_123' } }), { ok: true })
+  {
+    const state = await own.state(sam)
+    assert.equal(state.isolated, false)
+    assert.equal(state.plugins, undefined, 'no plugins without a Linux user of their own')
+    assert.deepEqual(state.connectors.linear.headers, { Authorization: OWN_SECRET }, 'the token never goes back to the browser')
+    assert.ok(state.taken.includes('github') && state.taken.includes('memory'))
+    assert.deepEqual((await own.state(kim)).connectors, {}, 'someone else sees none of them')
+    // saved again from the masked form: the token stays
+    assert.deepEqual(own.saveConnector(sam, 'linear-app', state.connectors.linear, 'linear'), { ok: true })
+    assert.deepEqual(kept.get('u1'), { 'linear-app': { type: 'http', url: 'https://mcp.linear.app/mcp', headers: { Authorization: 'Bearer lin_123' }, enabled: true } })
+    // what their chat gets: only while connectors are on for them, never a switched-off one or one the server now uses
+    assert.deepEqual(Object.keys(own.forChat(sam, true).mcpServers), ['linear-app'])
+    assert.deepEqual(own.forChat(sam, false).mcpServers, {}, 'connectors off for them: none of their own either')
+    assert.deepEqual(own.toggleConnector(sam, 'linear-app', false), { ok: true })
+    assert.deepEqual(own.forChat(sam, true).mcpServers, {})
+    own.toggleConnector(sam, 'linear-app', true)
+    serverNames = ['github', 'linear-app']
+    assert.deepEqual(own.forChat(sam, true).mcpServers, {}, 'a name the server took stays the server’s')
+    serverNames = ['github']
+    // a stored local command (from when they had their own Linux user) never runs as the server
+    kept.set('u1', { ...kept.get('u1'), tool: { type: 'stdio', command: 'cat', args: [] } })
+    assert.deepEqual(Object.keys(own.forChat(sam, true).mcpServers), ['linear-app'])
+    assert.equal(own.removeConnector(kim, 'linear-app').ok, false, 'only their own')
+    assert.equal(own.removeConnector(sam, 'linear-app').ok, true)
+    // plugins need their own Linux user
+    assert.match((await own.pluginAction(sam, { kind: 'install', id: 'x@y' })).message, /Linux user/)
+    assert.match(String((await own.availablePlugins(sam)).error), /Linux user/)
+    // limits
+    for (let i = 0; i < OWN_LIMITS.connectors; i++) own.saveConnector(kim, `c${i}`, { type: 'http', url: 'https://x.example' })
+    assert.match(String((own.saveConnector(kim, 'one-more', { type: 'http', url: 'https://x.example' }) as { error?: string }).error), /up to/)
+    // a removed account takes its own things with it
+    own.saveSkill(sam, { name: 'keep', description: 'x', body: '' })
+    own.forget('u1')
+    assert.equal(existsSync(root), false)
+    assert.deepEqual(kept.get('u1'), {})
+    rmSync(dataDir, { recursive: true, force: true })
+    console.log('✓ own skills, plugins and connectors: only theirs, secrets masked, local commands and plugins only as their own Linux user, server names stay the server’s, links never followed')
+  }
+}
+
 function featureAccess(): void {
   const dir = mkdtempSync(join(tmpdir(), 'lc-features-'))
   const file = join(dir, 'features.json')
   const p = new FeaturePolicy(file)
-  // everything on by default; guests start without what they can't use anyway
-  assert.ok(FEATURE_KEYS.every((k) => p.resolve('member', 'u1').features[k]))
+  // everything on by default, except people's own skills, plugins and connectors (off until an admin turns them on);
+  // guests start without what they can't use anyway
+  assert.ok(FEATURE_KEYS.every((k) => k === 'ownExtensions' || p.resolve('member', 'u1').features[k]))
+  for (const role of ['admin', 'member', 'guest'] as const) assert.equal(p.resolve(role, 'u1').features.ownExtensions, false, `own extensions start off for ${role}`)
+  assert.equal(featureOfCall('own:saveConnector', ['x', {}]), 'ownExtensions')
   assert.equal(p.resolve('guest', 'g1').features.projects, false)
   assert.equal(p.resolve('guest', 'g1').features.voice, true)
   assert.equal(p.resolve('guest', 'g1').features.voiceGemini, false, 'guests’ recordings stay here unless the admin says otherwise')
@@ -3621,6 +3756,7 @@ await extensionsAndConnectors()
 designMode()
 streamingJson()
 featureAccess()
+await ownExtensions()
 separateLinuxUsers()
 await chatExtras()
 await schedulesAndResearch()

@@ -160,7 +160,7 @@ Each person (or each device, if you like) gets their own sign-in. The admin mana
 | Role | Can do |
 | --- | --- |
 | **Admin** | Everything: Claude/DeepSeek/OpenCode sign-ins and keys, Settings, mods, plugins, skills, connectors, backups, import, Remote Control, and accounts. |
-| **Member** | Uses the app fully, with their own chats, projects and memory. Can't change sign-ins, keys, server settings or accounts. |
+| **Member** | Uses the app fully, with their own chats, projects and memory, and the plugins, skills and connectors the admin set up (Settings shows them, without their commands, tokens or keys). Can't change sign-ins, keys, server settings, the server's plugins, skills or connectors, or accounts. |
 | **Guest** | Their own chats and the chats shared with them. No projects or memory, and their chats always ask before Claude acts (no *Full access* or *Auto* mode). |
 
 - **Invite links.** Pick a role, how long the link works (1 hour to 30 days), how many times it can be used,
@@ -232,13 +232,15 @@ whether it's online now, and can:
 **Accounts → Features** chooses what each role, person and device can use, one switch per feature:
 voice typing and read-aloud, typing while Claude works, scheduled tasks, keeping earlier replies on
 retry, research mode, temporary chats, projects, memory, artifacts, chat search, Design, DeepSeek and
-OpenCode, export, sharing, connectors, Chrome, computer use, Obsidian and Full access. It also picks the
+OpenCode, export, sharing, connectors, adding own skills, plugins and connectors, Chrome, computer use,
+Obsidian and Full access. It also picks the
 **command guard** mode (Ask, Block or Off) for that role, person or device.
 
 - Pick a role, a person or one of their devices on the left. Each switch is **Default** (follow the
   level above), **On** or **Off**. The closest choice wins: a device's choice beats its owner's, which
   beats the role's. Guests start with projects, memory, export, sharing, scheduled tasks, Design and
-  Full access off; everything else starts on.
+  Full access off; **Adding own skills, plugins and connectors** starts off for everyone; everything
+  else starts on.
 - The server enforces it, not just the screen: a switched-off feature's buttons disappear, and any call
   for it is refused with "… is turned off on this device" (or "for your account") and noted in the
   activity log. Open browsers update at once, and chats pick up the new tools and settings with their
@@ -361,6 +363,25 @@ that can't be changed.
 Every role that can chat can ask Claude to read files or run commands in the container (Claude asks
 first unless the chat allows it). Only give accounts to people you'd trust with that, or turn on
 separate Linux users (below).
+
+### Your own skills, plugins and connectors
+
+Members always see the server's skills, plugins and connectors in Settings and use them in their chats,
+but only an admin changes them. To let people add their own without making them admin, turn on
+**Adding own skills, plugins and connectors** in **Accounts → Features** for a role, a person or one of
+their devices (it's off until you do, and guests never get it). Then Settings → Skills, Plugins and
+Connectors each get a **Your own** part:
+
+- Only that person sees what they add, and only **their own Claude Code chats** use it, and only when
+  they send the message: someone a chat is shared with never runs its owner's connectors.
+- **Skills** are written into a small plugin folder of theirs and loaded as `my-skills:<name>`.
+- **Connectors** are kept encrypted per person. Tokens and keys go in once and are never sent back to
+  any browser. The server's connector sign-ins never reach someone's own connector, and a name the
+  server uses stays the server's.
+- **A local-command connector or a plugin runs a program**, so it needs **Separate Linux users** (below):
+  it then runs as that person, in their own folder, away from the server's data. Without it, people can
+  add skills and remote (HTTP or SSE) connectors only.
+- Removing a person removes their own connectors and skills from the server's data folder.
 
 ### Separate Linux users
 

@@ -68,7 +68,7 @@ function SkillForm({ draft, onDone, onCancel }: { draft: SkillDraft; onDone: () 
   )
 }
 
-export function SkillsPanel({ settings, onChange }: { settings: AppSettings; onChange: (p: Partial<AppSettings>) => Promise<void> }) {
+export function SkillsPanel({ settings, onChange, readOnly }: { settings: AppSettings; onChange: (p: Partial<AppSettings>) => Promise<void>; readOnly?: boolean }) {
   const [skills, setSkills] = useState<SkillInfo[] | null>(null)
   const [draft, setDraft] = useState<SkillDraft | null>(null)
   const [filter, setFilter] = useState('')
@@ -102,7 +102,7 @@ export function SkillsPanel({ settings, onChange }: { settings: AppSettings; onC
   }
 
   const groups: [string, SkillInfo[]][] = [
-    ['Your skills', shown.filter((s) => s.source === 'user')],
+    [readOnly ? 'Set up on this Photon' : 'Your skills', shown.filter((s) => s.source === 'user')],
     [settings.defaultCwd ? `In ${folderName(settings.defaultCwd)} (your default folder)` : 'In your default folder', shown.filter((s) => s.source === 'project')],
     ['From plugins', shown.filter((s) => s.source === 'plugin')]
   ]
@@ -110,25 +110,30 @@ export function SkillsPanel({ settings, onChange }: { settings: AppSettings; onC
   return (
     <div className="skills-panel">
       <h2>Skills</h2>
-      <p className="muted small">
+      {readOnly && <div className="notice small">The admin of this Photon sets these up. Your chats use the ones that are on.</div>}
+      <p className="muted small" hidden={readOnly}>
         A skill is a folder of instructions (a <code>SKILL.md</code>, sometimes with scripts) that Claude reads when a task calls for it. Yours live in{' '}
         <code>~/.claude/skills</code>. Switch one off here and Photon chats won’t use it; Claude Code in a terminal still will.
       </p>
-      {!settings.loadUserSettings && (
+      {!readOnly && !settings.loadUserSettings && (
         <div className="notice small">
           Chats only load your skills and plugins while <b>Load my Claude Code user settings</b> is on, in Tools &amp; computer.
         </div>
       )}
       <div className="row gap skills-actions">
-        <button className="btn" name="newSkill" onClick={() => setDraft({ name: '', description: '', body: '' })}>
-          ＋ New skill
-        </button>
-        <button className="btn ghost" name="importSkill" onClick={() => void add()}>
-          Add from a folder or .zip…
-        </button>
-        <button className="btn ghost" onClick={() => void api.revealSkills()}>
-          Open skills folder
-        </button>
+        {!readOnly && (
+          <>
+            <button className="btn" name="newSkill" onClick={() => setDraft({ name: '', description: '', body: '' })}>
+              ＋ New skill
+            </button>
+            <button className="btn ghost" name="importSkill" onClick={() => void add()}>
+              Add from a folder or .zip…
+            </button>
+            <button className="btn ghost" onClick={() => void api.revealSkills()}>
+              Open skills folder
+            </button>
+          </>
+        )}
         <span className="grow" />
         {(skills?.length ?? 0) > 8 && <input className="input skills-filter" placeholder="Filter skills" value={filter} onChange={(e) => setFilter(e.target.value)} />}
       </div>
@@ -147,7 +152,7 @@ export function SkillsPanel({ settings, onChange }: { settings: AppSettings; onC
       {skills === null ? (
         <p className="muted small">Looking for skills…</p>
       ) : skills.length === 0 ? (
-        <p className="muted small">No skills yet. Make one, add one from a folder or .zip, or install a plugin that has some.</p>
+        <p className="muted small">{readOnly ? 'No skills set up yet.' : 'No skills yet. Make one, add one from a folder or .zip, or install a plugin that has some.'}</p>
       ) : (
         groups
           .filter(([, list]) => list.length)
@@ -158,14 +163,18 @@ export function SkillsPanel({ settings, onChange }: { settings: AppSettings; onC
                 {list.map((s) => (
                   <div key={s.dir} className={'mcp-server skill-row' + (s.enabled ? '' : ' off')} data-skill={s.id}>
                     <div className="mcp-server-main">
-                      <label className="mcp-switch" title={s.enabled ? 'On (click to switch off)' : 'Off (click to switch on)'}>
-                        <input type="checkbox" checked={s.enabled} onChange={() => toggle(s)} />
-                      </label>
+                      {readOnly ? (
+                        <span className="muted small">{s.enabled ? 'On' : 'Off'}</span>
+                      ) : (
+                        <label className="mcp-switch" title={s.enabled ? 'On (click to switch off)' : 'Off (click to switch on)'}>
+                          <input type="checkbox" checked={s.enabled} onChange={() => toggle(s)} />
+                        </label>
+                      )}
                       <span className="mcp-server-name mono">{s.id}</span>
                       <span className="mcp-summary muted small" title={s.description}>
                         {s.description}
                       </span>
-                      {s.editable && (
+                      {s.editable && !readOnly && (
                         <>
                           <button className="btn ghost small" onClick={async () => setDraft(await api.readSkill(s.dir))}>
                             Edit

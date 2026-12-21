@@ -7,10 +7,10 @@ import { api } from '../api'
 /** Names Photon's own servers use. */
 export const RESERVED = ['artifacts', 'memory', 'chats', 'knowledge', 'computer-use']
 
-type Kind = 'stdio' | 'http' | 'sse'
-const KIND_LABEL: Record<Kind, string> = { stdio: 'Local command', http: 'Remote (HTTP)', sse: 'Remote (SSE)' }
+export type Kind = 'stdio' | 'http' | 'sse'
+export const KIND_LABEL: Record<Kind, string> = { stdio: 'Local command', http: 'Remote (HTTP)', sse: 'Remote (SSE)' }
 
-interface Draft {
+export interface Draft {
   original: string | null
   name: string
   type: Kind
@@ -21,7 +21,7 @@ interface Draft {
   headers: string
 }
 
-const toDraft = (name: string | null, e: McpServerEntry): Draft => ({
+export const toDraft = (name: string | null, e: McpServerEntry): Draft => ({
   original: name,
   name: name ?? '',
   type: e.type ?? 'stdio',
@@ -51,9 +51,10 @@ const pairs = (s: string, sep: RegExp): Record<string, string> => {
 }
 
 /** The entry a form describes, or what's wrong with it. */
-function fromDraft(d: Draft, existing: Record<string, McpServerEntry>): { name: string; entry: McpServerEntry } | { error: string } {
+function fromDraft(d: Draft, existing: Record<string, McpServerEntry>, taken: string[] = RESERVED): { name: string; entry: McpServerEntry } | { error: string } {
   const name = d.name.trim()
   if (!/^[A-Za-z0-9_-]+$/.test(name)) return { error: 'Use letters, numbers, - and _ for the name.' }
+  if (taken.includes(name) && !RESERVED.includes(name)) return { error: `“${name}” is already used on this Photon. Pick another name.` }
   if (RESERVED.includes(name)) return { error: `“${name}” is used by Photon itself. Pick another name.` }
   if (name !== d.original && existing[name]) return { error: `There’s already a server called “${name}”.` }
   const enabled = d.original ? existing[d.original]?.enabled : true
@@ -72,15 +73,38 @@ function fromDraft(d: Draft, existing: Record<string, McpServerEntry>): { name: 
   return { name, entry: { type: d.type, url: d.url.trim(), ...(Object.keys(headers).length ? { headers } : {}), enabled } }
 }
 
-const summary = (e: McpServerEntry): string => (e.type === 'http' || e.type === 'sse' ? (e.url ?? '') : [e.command, ...(e.args ?? [])].filter(Boolean).join(' '))
+export const summary = (e: McpServerEntry): string => (e.type === 'http' || e.type === 'sse' ? (e.url ?? '') : [e.command, ...(e.args ?? [])].filter(Boolean).join(' '))
 
-function ServerForm({ draft, existing, onSave, onCancel }: { draft: Draft; existing: Record<string, McpServerEntry>; onSave: (name: string, entry: McpServerEntry) => void; onCancel: () => void }) {
+/**
+ * Add or edit one server. `kinds` limits the types on offer; `noTest` leaves out Test (it runs the server's command
+ * on the server, so it's the admin's); `taken` are names it can't have.
+ */
+export function ServerForm({
+  draft,
+  existing,
+  onSave,
+  onCancel,
+  kinds = ['stdio', 'http', 'sse'],
+  noTest,
+  taken,
+  error: outerError
+}: {
+  draft: Draft
+  existing: Record<string, McpServerEntry>
+  onSave: (name: string, entry: McpServerEntry) => void
+  onCancel: () => void
+  kinds?: Kind[]
+  noTest?: boolean
+  taken?: string[]
+  /** what saving it said, when that's done elsewhere */
+  error?: string | null
+}) {
   const [d, setD] = useState(draft)
   const [error, setError] = useState<string | null>(null)
   const [test, setTest] = useState<McpTestResult | 'testing' | null>(null)
   const set = (patch: Partial<Draft>): void => setD((x) => ({ ...x, ...patch }))
   const built = (): { name: string; entry: McpServerEntry } | null => {
-    const r = fromDraft(d, existing)
+    const r = fromDraft(d, existing, taken)
     if ('error' in r) {
       setError(r.error)
       return null
@@ -98,7 +122,7 @@ function ServerForm({ draft, existing, onSave, onCancel }: { draft: Draft; exist
         <div className="field">
           <label>Type</label>
           <select className="select" name="type" value={d.type} onChange={(e) => set({ type: e.target.value as Kind })}>
-            {(Object.keys(KIND_LABEL) as Kind[]).map((k) => (
+            {kinds.map((k) => (
               <option key={k} value={k}>
                 {KIND_LABEL[k]}
               </option>
@@ -139,21 +163,23 @@ function ServerForm({ draft, existing, onSave, onCancel }: { draft: Draft; exist
           </div>
         </>
       )}
-      {error && <div className="danger-text small">{error}</div>}
+      {(error || outerError) && <div className="danger-text small">{error || outerError}</div>}
       {test && <TestResult result={test} />}
       <div className="row gap end">
-        <button
-          className="btn ghost"
-          disabled={test === 'testing'}
-          onClick={async () => {
-            const b = built()
-            if (!b) return
-            setTest('testing')
-            setTest(await api.testMcpServer(b.entry))
-          }}
-        >
-          Test
-        </button>
+        {!noTest && (
+          <button
+            className="btn ghost"
+            disabled={test === 'testing'}
+            onClick={async () => {
+              const b = built()
+              if (!b) return
+              setTest('testing')
+              setTest(await api.testMcpServer(b.entry))
+            }}
+          >
+            Test
+          </button>
+        )}
         <span className="grow" />
         <button className="btn ghost" onClick={onCancel}>
           Cancel

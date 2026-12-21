@@ -51,6 +51,7 @@ import type { DeepSeekInstallEvent, DeepSeekStatus } from './deepseek'
 import type { FeatureAccess } from './features'
 import type { OpenCodeDownloadEvent, OpenCodeStatus } from './opencode'
 import type { CliEngineId, CliEngineInstallEvent, CliEngineStatus } from './cliEngines'
+import type { OwnSkillDraft, OwnState } from './ownExtensions'
 import type { AvailablePlugin, ClaudeCodeMcpServer, McpAuthInfo, PluginAction, PluginActionResult, PluginState, SkillDraft, SkillInfo } from './extensions'
 
 /** Memory after a change, plus the updated project when it was project memory. */
@@ -185,6 +186,16 @@ export function makeApi(t: ApiTransport) {
     pluginState: () => inv<PluginState>('plugins:state'),
     availablePlugins: () => inv<{ plugins: AvailablePlugin[]; error?: string }>('plugins:available'),
     pluginAction: (a: PluginAction) => inv<PluginActionResult>('plugins:action', a),
+    // browser version: your own skills, plugins and connectors (only you see them; only your chats use them)
+    ownState: () => inv<OwnState>('own:state'),
+    ownReadSkill: (name: string) => inv<OwnSkillDraft>('own:readSkill', name),
+    ownSaveSkill: (d: OwnSkillDraft) => inv<{ ok: true } | { ok: false; error: string }>('own:saveSkill', d),
+    ownDeleteSkill: (name: string) => inv<{ ok: boolean; error?: string }>('own:deleteSkill', name),
+    ownSaveConnector: (name: string, entry: McpServerEntry, original?: string) => inv<{ ok: true } | { ok: false; error: string }>('own:saveConnector', name, entry, original),
+    ownRemoveConnector: (name: string) => inv<{ ok: boolean }>('own:removeConnector', name),
+    ownToggleConnector: (name: string, enabled: boolean) => inv<{ ok: boolean }>('own:toggleConnector', name, enabled),
+    ownAvailablePlugins: () => inv<{ plugins: AvailablePlugin[]; error?: string }>('own:availablePlugins'),
+    ownPluginAction: (a: PluginAction) => inv<PluginActionResult>('own:pluginAction', a),
     createWorktree: (sessionId: string, name: string) => inv<SessionMeta>('git:worktree', sessionId, name),
     /** remove the worktree a try ran in (its branch stays) */
     removeAttemptWorktree: (sessionId: string) => inv<void>('git:removeAttempt', sessionId),

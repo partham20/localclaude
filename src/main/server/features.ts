@@ -30,11 +30,15 @@ export interface FeatureExplained {
   guard: { value: GuardOverride; from: FeatureSource }
 }
 
-/** What guests can't use whatever the role rules say; shown as off for them unless an admin turns it on. */
+/**
+ * What's off for a role unless an admin turns it on: what guests can't use, and new features that start off
+ * for everyone (each person's own skills, plugins and connectors).
+ */
 export const ROLE_DEFAULTS: Record<Role, Partial<FeatureMap>> = {
-  admin: {},
-  member: {},
-  guest: { projects: false, memory: false, export: false, sharing: false, fullAccess: false, terminal: false, scheduled: false, design: false, voiceGemini: false, voiceGroq: false, voiceServer: false, voiceChatGemini: false, voiceChatServer: false, companyEngine: false, followUps: false, pullRequests: false, attempts: false }
+  // people's own skills, plugins and connectors: off until an admin turns them on for a role, person or device
+  admin: { ownExtensions: false },
+  member: { ownExtensions: false },
+  guest: { ownExtensions: false, projects: false, memory: false, export: false, sharing: false, fullAccess: false, terminal: false, scheduled: false, design: false, voiceGemini: false, voiceGroq: false, voiceServer: false, voiceChatGemini: false, voiceChatServer: false, companyEngine: false, followUps: false, pullRequests: false, attempts: false }
 }
 
 const GUARDS = new Set(['', 'ask', 'block', 'off'])
@@ -176,7 +180,8 @@ const BY_CHANNEL: Record<string, FeatureKey> = {
 const BY_PREFIX: [string, FeatureKey][] = [
   ['voice:', 'voice'],
   ['schedules:', 'scheduled'],
-  ['terminal:', 'terminal']
+  ['terminal:', 'terminal'],
+  ['own:', 'ownExtensions']
 ]
 
 /** Project calls that only read: answered with nothing when projects are off, instead of refused. */
