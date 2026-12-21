@@ -1,6 +1,11 @@
 Photon for Windows, macOS and Linux: your Photon account in its own window, with the same sign-in as the website, the phone app and VS Code. See the [README](https://github.com/partham20/localclaude#readme) for everything it does.
 
-## What's new in 1.29.0
+## What's new in 1.30.0
+
+- **Malayalam voices.** Our own speech server's Indic Parler now reads Malayalam sentences too, with a Malayalam voice (Anjali or Harish), so replies mixing English, Tamil and Malayalam work. Pick the voice in **Settings → General → Voice chat** under our speech server. Update the speech server from `tools/speech-server` to get it.
+- **A voice for each language.** In the same place, English, Tamil and Malayalam can each be read by a different voice (this device, Photon's voice for English, Gemini or our own speech server), so each language uses the voice made for it. Each starts on "The same as above", so nothing changes until you pick, and admins can switch it off per role, person or device in **Admin → Features**.
+
+## In 1.29.0
 
 - **Natural English and Tamil voices from your own computer.** Admins can point Photon at a speech server on a PC with a graphics card: Kokoro reads English and Indic Parler reads Tamil, sentence by sentence, so mixed replies work. Set it up with `tools/speech-server/setup-windows.ps1` (see its README), then in **Settings → General → Voice chat** enter the **Speech server address** and press **Check the speech server**. People then pick **Our own speech server** under "Replies read by", with an English and a Tamil voice. The text goes to that computer only, and if it can't be reached, the device's own voice reads instead.
 - **Read aloud uses your voice.** The Read aloud button under a reply now reads with the voice you picked for voice chat's replies.
