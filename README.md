@@ -41,6 +41,7 @@ Everything runs and is stored **on this machine only**. Chats, settings and MCP 
 | Backups | Password-protected backups of everything, by hand or automatically every day or week to a folder you choose (keeping the latest few). They open on any computer with your password |
 | Computer use | Optional: Claude sees your screen and uses the mouse and keyboard, like computer use in the Claude app (see below) |
 | Remote Control | Keep working from your phone: the phone button in the top bar (or typing `/remote-control`) starts Claude Code's Remote Control for the chat's folder. Use it from the Code tab of the Claude mobile app or claude.ai/code; Photon shows the link and a QR code, and asks Claude Code's questions (turning it on, trusting the folder) in the app |
+| Search in Settings | The box at the top of Settings finds any setting by its name or what it does, in every section you can see (Ctrl/⌘+F jumps to it). Pick one, or press Enter for the best match, and its section opens with that setting scrolled into view and highlighted |
 | Context meter | Ring in the composer shows how full the context window is, with a per-category breakdown |
 | Full Claude Code toolset | Read/edit/create files, run shell commands, search the web, fetch pages, subagents, to-do lists |
 | Permission prompts | Allow once / Always allow / Deny with a note, like the Claude app |

@@ -20,6 +20,36 @@ export const steps = [
     }
   },
   {
+    name: 'search in Settings finds a setting in any section and opens it there',
+    run: async (c) => {
+      const input = "__t.q('.settings-search input')"
+      const type = (q) => c.page(`(() => { const i = ${input}; i.focus(); __t.setValue(i, ${JSON.stringify(q)}); return true })()`)
+      const hits = "__t.qa('.settings-results .settings-hit-title').map((e) => e.textContent)"
+      await c.openSettings('General')
+      await type('dark mode')
+      await c.waitFor('Mode in Appearance, with the sections narrowed to the ones that match', `${hits}[0] === 'Mode' && __t.q('.modal-body > fieldset').hidden && __t.qa('.modal-nav .nav-item').some((b) => b.dataset.tab === 'appearance') && !__t.qa('.modal-nav .nav-item').some((b) => b.dataset.tab === 'backups')`)
+      await c.shot('settings-search')
+      await c.page("__t.click(__t.q('.settings-results .settings-hit:not(.settings-hit-section)'))")
+      await c.waitFor('Appearance open at Mode, flashed', "!!__t.q('.nav-item.active[data-tab=\"appearance\"]') && __t.text('.settings-found label').trim() === 'Mode' && " + input + ".value === '' && !__t.q('.modal-body > fieldset').hidden")
+      // Ctrl+F goes to the box; nothing found says so; Esc clears the box first and leaves Settings open
+      await c.page("__t.key(window, 'f', { ctrlKey: true })")
+      await c.waitFor('the search box has the focus', `document.activeElement === ${input}`)
+      await type('zzqx')
+      await c.waitFor('nothing found', "__t.text('.settings-none').includes('No settings match “zzqx”')")
+      await c.page(`__t.key(${input}, 'Escape')`)
+      await c.waitFor('cleared, Settings still open', `${input}.value === '' && !!__t.q('.modal-backdrop')`)
+      // Enter opens the best match, here in another section
+      await type('back up automatically')
+      await c.waitFor('the backup switch found', `${hits}[0] === 'Back up automatically'`)
+      await c.page(`__t.key(${input}, 'Enter')`)
+      await c.waitFor('Backups open at it', "!!__t.q('.nav-item.active[data-tab=\"backups\"]') && __t.text('.settings-found').includes('Back up automatically')")
+      // a section's name opens the section
+      await type('usage')
+      await c.waitFor('Usage first', "__t.q('.settings-results .settings-hit-section')?.dataset.tab === 'usage'")
+      await c.closeModal()
+    }
+  },
+  {
     name: 'new chat gets a streamed reply',
     run: async (c) => {
       await c.page("__t.click(__t.q('.side-new'))")
