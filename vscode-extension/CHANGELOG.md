@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.3
+
+- With Photon on a server, a chat no longer starts in a folder only your computer has (like `d:\dev\app`), which made Claude Code fail to start. It starts in Photon's own folder for new chats instead, unless **Folder** (`photon.folder`) names one on the server.
+
 ## 0.4.2
 
 - Claude's replies use your theme's text colour, so they're easy to read in every theme.

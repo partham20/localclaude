@@ -20,6 +20,16 @@ const FILE_SCHEMES = new Set(['file', 'vscode-remote'])
  *  when VS Code (and Photon) run on Windows */
 const pathOf = (u?: vscode.Uri): string => (!u ? '' : u.scheme === 'file' ? u.fsPath : u.path)
 
+/** Photon runs on this computer (so a folder here is a folder there too). */
+export function serverIsHere(server: string): boolean {
+  try {
+    const host = new URL(server).hostname.replace(/^\[|\]$/g, '').toLowerCase()
+    return host === 'localhost' || host === '::1' || host.startsWith('127.') || host === os.hostname().toLowerCase()
+  } catch {
+    return false
+  }
+}
+
 // node:crypto, not the global `crypto`: older VS Code (and its remote servers) run extensions on Node 18,
 // which has no global Web Crypto, so the panel failed to open there.
 const random = (bytes: number): string => randomBytes(bytes).toString('base64url')
@@ -124,10 +134,17 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
     private diffs: DiffDocs
   ) {}
 
-  /** where new chats start: Settings → Photon → Folder, else the open folder */
+  /**
+   * Where new chats start: Settings → Photon → Folder, else the open folder when Photon can reach it (a Remote-SSH
+   * window on Photon's machine, or Photon on this computer). A folder only this computer has (d:\dev\app with Photon on a
+   * server) is left out, so Photon starts the chat in its own folder instead of failing to start Claude Code.
+   */
   folder(): string {
     const set = vscode.workspace.getConfiguration('photon').get<string>('folder')?.trim()
-    return set || pathOf(vscode.workspace.workspaceFolders?.[0]?.uri) || ''
+    if (set) return set
+    const uri = vscode.workspace.workspaceFolders?.[0]?.uri
+    if (!uri) return ''
+    return uri.scheme !== 'file' || serverIsHere(this.server()) ? pathOf(uri) : ''
   }
 
   server(): string {

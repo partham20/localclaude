@@ -124,6 +124,17 @@ export function outsideProblem(ch: string, args: unknown[], allowed: string[], r
 }
 
 /** A call's arguments with the person's folder where none was given: a new chat starts there. */
+/** A folder that isn't on this server (another computer's, like d:\dev\app from VS Code on Windows): left out, so the server's own is used. */
+export function serverFolderArgs(ch: string, args: unknown[], exists: (p: string) => boolean = existsSync, platform = process.platform): unknown[] {
+  const foreign = (v: unknown): boolean => typeof v === 'string' && v !== '' && ((platform !== 'win32' && /^[A-Za-z]:[\\/]/.test(v)) || !exists(v))
+  if (ch === 'sessions:create' && foreign(args[0])) return [undefined, ...args.slice(1)]
+  if (ch === 'sessions:update' && args[1] && typeof args[1] === 'object' && foreign((args[1] as { cwd?: unknown }).cwd)) {
+    const { cwd: _cwd, ...rest } = args[1] as Record<string, unknown>
+    return [args[0], rest, ...args.slice(2)]
+  }
+  return args
+}
+
 export function ownFolderArgs(ch: string, args: unknown[], home: string): unknown[] {
   if (ch === 'sessions:create' && !args[0]) return [home, ...args.slice(1)]
   return args

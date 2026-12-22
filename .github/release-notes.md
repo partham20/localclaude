@@ -1,6 +1,10 @@
 Photon for Windows, macOS and Linux: your Photon account in its own window, with the same sign-in as the website, the phone app and VS Code. See the [README](https://github.com/partham20/localclaude#readme) for everything it does.
 
-## What's new in 1.34.0
+## What's new in 1.34.1
+
+- **Chats from VS Code start on a server again.** VS Code sent its own folder (like `d:\dev\app` on Windows) as the chat's folder, which a Photon server doesn't have, so Claude Code failed to start ("native binary failed to launch"). The server now starts such a chat in its own folder for new chats, an older chat with a missing folder moves there by itself, and the VS Code extension 0.4.3 only sends a folder Photon can reach. On the desktop, a chat whose folder is gone says which folder is missing.
+
+## In 1.34.0
 
 - **Claude Opus 5.6.** Photon now comes with Claude Code 2.1.354, which knows Opus 5.6, so it shows in the model menu.
 - **Settings → Claude.** Claude gets its own page like Gemini CLI, Codex and DeepSeek: which Claude Code runs your chats, with one click to update to a newer one from npm (so new Claude models show up without waiting for a Photon release) and one click back to the one Photon came with; the model new chats start with; effort; thinking on or off; web search on or off; and a fallback model for when the chosen one is overloaded. On your server, each person sets their own effort, thinking and web search, and admins can switch web search off per role, person or device.
