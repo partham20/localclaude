@@ -40,7 +40,7 @@ import { clientKind, clientLabel, ConnectCodes, destination, handBack, keyName, 
 import { CODEX_FEATURES } from '../../shared/codex'
 import { validChatId, type ChatSyncSide } from '../chatSync'
 import type { SyncChat } from '../../shared/sync'
-import { LinuxUsers, outsideProblem, ownFolderArgs } from './linuxUsers'
+import { LinuxUsers, outsideProblem, ownFolderArgs, serverFolderArgs } from './linuxUsers'
 import { insideDir, setRunAsResolver } from '../runAs'
 import { OwnExtensions, type OwnOptions, type OwnPlace } from './own'
 import { publicConnector } from '../../shared/ownExtensions'
@@ -3063,6 +3063,9 @@ export class WebServer {
       }
     }
     args = featureArgs(ch, args, access)
+    // a folder only the caller's own computer has (a VS Code window's d:\dev\app) can't be a chat's folder here:
+    // the chat starts in this server's folder for new chats instead (or the person's own folder, just below)
+    args = serverFolderArgs(ch, args)
     // someone with a Linux user of their own works in their own folder (Admin → Server → Separate Linux users)
     const mine = this.linux.isolated(user) ? this.linux.forUser(user) : undefined
     if (mine === null) return json(res, 200, { ok: false, error: 'Your folder on this server couldn’t be set up. Ask an admin to look at Admin → Server.' })

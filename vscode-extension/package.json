@@ -2,7 +2,7 @@
   "name": "photon-vscode",
   "displayName": "Photon",
   "description": "Photon in VS Code: your self-hosted Photon's chats (Claude Code, DeepSeek, OpenCode, Gemini CLI, Codex and your company's model) in the side bar, beside your code, or full screen.",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "publisher": "quarks-stream",
   "license": "SEE LICENSE IN LICENSE.txt",
   "engines": {
@@ -185,7 +185,7 @@
         "photon.folder": {
           "type": "string",
           "default": "",
-          "markdownDescription": "The folder on your Photon where new chats start. Empty: the folder open in VS Code (best when VS Code is connected to that machine, for example over Remote-SSH)."
+          "markdownDescription": "The folder on your Photon where new chats start. Empty: the folder open in VS Code when Photon can reach it (Photon on this computer, or a Remote-SSH window on Photon's machine), else Photon's own folder for new chats."
         },
         "photon.openIn": {
           "type": "string",

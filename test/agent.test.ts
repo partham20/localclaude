@@ -2,7 +2,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { AVATAR_MAX_LENGTH, isAvatarImage } from '../src/shared/avatar'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import { MAX_EARLIER, PROJECT_KNOWLEDGE_LIMIT, SessionManager, agentsMdPrompt, cleanAttempt, keepEarlier, systemAppend } from '../src/main/agent'
+import { MAX_EARLIER, PROJECT_KNOWLEDGE_LIMIT, SessionManager, agentsMdPrompt, cleanAttempt, keepEarlier, missingFolderText, systemAppend } from '../src/main/agent'
 import { CODEX_FEATURES, FIX_REVIEW_PROMPT, PREVIEW_PICK_SCRIPT, PULL_REQUEST_PROMPT, REVIEW_PROMPT, codexOn, isLocalUrl, previewNote, previewUrl } from '../src/shared/codex'
 import { continueEarlier } from '../src/main/earlier'
 import { viewVersions } from '../src/shared/versions'
@@ -133,7 +133,7 @@ import { COMPUTER_TOOL, stepText, summarize } from '../src/shared/steps'
 import { countChanges, diffStrings, linesFromPatch } from '../src/shared/diff'
 import assert from 'node:assert/strict'
 import { homePathFor, insideDir, personEnv, wrapCommand, type RunAs } from '../src/main/runAs'
-import { folderName, nextUid, outsideProblem, ownFolderArgs, pathsIn, readHelperConf, realPath } from '../src/main/server/linuxUsers'
+import { folderName, nextUid, outsideProblem, ownFolderArgs, pathsIn, readHelperConf, realPath, serverFolderArgs } from '../src/main/server/linuxUsers'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { agentEnv, authStatus, checkConsoleKey, cleanConsoleKey, cleanOAuthToken, resolveClaudeBinary, setApiKeyOnly, setSavedConsoleKey, setSavedOAuthToken, subscriptionEnv } from '../src/main/claude'
@@ -375,6 +375,37 @@ async function claudeOptions() {
   // an admin can switch web search off for a role, person or device
   assert.equal(settingsOverlay({ features: { ...Object.fromEntries(FEATURE_KEYS.map((k) => [k, true])), webSearch: false } as any, guard: '' }).webSearch, false)
   console.log('✓ Claude options: thinking, web search, fallback model, effort; Claude Code version and which one runs')
+}
+
+async function chatFolderHere() {
+  // a folder from the caller's own computer never becomes a chat's folder on a server
+  const there = (p: string): boolean => p === '/workspace/app'
+  assert.deepEqual(serverFolderArgs('sessions:create', ['d:\\dev\\prod\\client_v2', 'p1'], there, 'linux'), [undefined, 'p1'])
+  assert.deepEqual(serverFolderArgs('sessions:create', ['/home/me/app'], there, 'linux'), [undefined], 'not on this server')
+  assert.deepEqual(serverFolderArgs('sessions:create', ['/workspace/app'], there, 'linux'), ['/workspace/app'])
+  assert.deepEqual(serverFolderArgs('sessions:create', [], there, 'linux'), [])
+  assert.deepEqual(serverFolderArgs('sessions:update', ['id', { cwd: 'C:/x', title: 't' }], there, 'linux'), ['id', { title: 't' }])
+  assert.deepEqual(serverFolderArgs('sessions:update', ['id', { title: 't' }], there, 'linux'), ['id', { title: 't' }])
+  if (process.platform !== 'win32') assert.match(missingFolderText('d:\\dev\\app'), /on your own computer/)
+  assert.match(missingFolderText('/gone/away'), /isn’t on this computer|isn't on this computer/)
+  // a chat whose folder is missing says so, instead of Claude Code's "failed to launch"
+  const meta = mgr.create(join(process.cwd(), 'no-such-folder-here'))
+  const s: any = (mgr as any).get(meta.id)
+  assert.throws(() => s.ensureStarted(), /no-such-folder-here/)
+  // on a server it moves to the server's folder for new chats
+  const st = store.getSettings
+  const was = process.env.LOCALCLAUDE_SERVER
+  process.env.LOCALCLAUDE_SERVER = '1'
+  store.getSettings = () => ({ ...st(), defaultCwd: process.cwd() })
+  try {
+    s.checkFolder()
+    assert.equal(s.meta.cwd, process.cwd())
+  } finally {
+    store.getSettings = st
+    if (was === undefined) delete process.env.LOCALCLAUDE_SERVER
+    else process.env.LOCALCLAUDE_SERVER = was
+  }
+  console.log('✓ chat folders: one from another computer is left out on a server, a missing one is named or replaced')
 }
 
 async function computerUseOption() {
@@ -3634,6 +3665,7 @@ await checkpointsAndRewind()
 await cliEnginesTest()
 await slashCommandOutput()
 await computerUseOption()
+await chatFolderHere()
 await nativeBinaryChoice()
 await claudeOptions()
 await codingAgentOptions()

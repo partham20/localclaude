@@ -434,6 +434,7 @@ class AgentSession {
   private ensureStarted(quiet = false): void {
     if (this.q) return
     this.moveToPersonsFolder()
+    this.checkFolder()
     this.startedKey = this.deps.personal?.(this.meta.id)?.accessKey
     this.queue = new AsyncQueue<SDKUserMessage>()
     this.streaming.clear()
@@ -505,6 +506,23 @@ class AgentSession {
    * their own folder (where a folder of theirs was copied, or their home), and Claude Code's transcript
    * of it is copied into their own Claude folder so it carries on where it was.
    */
+  /**
+   * Claude Code starts in the chat's folder, so it has to be on this computer. A folder from another one (a VS Code
+   * window's d:\dev\app sent to a server) would only fail with "native binary failed to launch". On a server the
+   * chat moves to the server's own folder for new chats; elsewhere you're told which folder is missing.
+   */
+  private checkFolder(): void {
+    const cwd = this.meta.cwd
+    if (!cwd || existsSync(cwd)) return
+    const fallback = this.settings().defaultCwd
+    if (process.env.LOCALCLAUDE_SERVER && fallback && existsSync(fallback)) {
+      log('info', `chat ${this.meta.id}: folder ${cwd} isn't on this server, using ${fallback}`)
+      this.touchMeta({ cwd: fallback, additionalDirs: this.meta.additionalDirs.filter((d) => existsSync(d)) })
+      return
+    }
+    throw new Error(missingFolderText(cwd))
+  }
+
   private moveToPersonsFolder(r: RunAs | null = runAsForChat(this.meta.id)): void {
     if (!r) return
     const dirs = this.meta.additionalDirs.map((d) => homePathFor(r, d)).filter((d) => insideDir(d, r.home))
@@ -1337,6 +1355,14 @@ function structuredPatch(result: unknown): DiffHunk[] | undefined {
 
 function zeroStats() {
   return { costUsd: 0, inputTokens: 0, outputTokens: 0, durationMs: 0, numTurns: 0 }
+}
+
+/** What to say when a chat's folder isn't on the computer that runs Claude Code. */
+export function missingFolderText(cwd: string): string {
+  const foreign = process.platform !== 'win32' && /^[A-Za-z]:[\\/]/.test(cwd)
+  return foreign
+    ? `This chat's folder, ${cwd}, is on your own computer, not on the one running Photon. Pick a folder on Photon's computer for it, or leave the folder empty so Photon uses its own.`
+    : `This chat's folder, ${cwd}, isn't on this computer any more. Pick another folder for it.`
 }
 
 function friendlyError(text: string): string {
