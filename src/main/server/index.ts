@@ -32,7 +32,7 @@ import { accessKey, emptyWhenOff, engineFeature, FeaturePolicy, featureArgs, fea
 import { FEATURE_KEYS, type FeatureAccess, type FeatureKey, type GuardOverride } from '../../shared/features'
 import { addMemory, editMemory, removeMemory, setMemory } from '../memory'
 import type { PersonalContext } from '../agent'
-import type { AgentEvent, AppSettings, MemoryItem, PlanUsage, Project } from '../../shared/types'
+import type { AgentEvent, AppSettings, McpServerEntry, MemoryItem, PlanUsage, Project } from '../../shared/types'
 import { newTotpSecret, otpauthUrl, verifyTotp } from './totp'
 import { cleanVoiceChat } from '../../shared/voiceChat'
 import { SyncKeys, SyncTombstones } from './sync'
@@ -42,6 +42,8 @@ import { validChatId, type ChatSyncSide } from '../chatSync'
 import type { SyncChat } from '../../shared/sync'
 import { LinuxUsers, outsideProblem, ownFolderArgs } from './linuxUsers'
 import { insideDir, setRunAsResolver } from '../runAs'
+import { OwnExtensions, type OwnOptions, type OwnPlace } from './own'
+import { publicConnector } from '../../shared/ownExtensions'
 
 export type Handler = (...args: unknown[]) => unknown
 export type ProtocolHandler = (req: Request) => Response | Promise<Response>
@@ -55,12 +57,15 @@ export interface PersonalStore {
   getUserSettings(userId: string): Partial<AppSettings>
   setUserSettings(userId: string, patch: Partial<AppSettings>): Partial<AppSettings>
   forgetUser(userId: string): void
+  /** each person's own connectors (Settings → Connectors → Your own), kept encrypted */
+  getOwnConnectors?(userId: string): Record<string, McpServerEntry>
+  setOwnConnectors?(userId: string, servers: Record<string, McpServerEntry>): void
   getProject(id: string): Project | undefined
   upsertProject(p: Project): void
 }
 
 /** Settings each person keeps for themselves; the rest are the server's and only an admin changes them. */
-export const PERSONAL_SETTINGS = new Set<keyof AppSettings>(['theme', 'replyFont', 'uiFont', 'appearance', 'keybindings', 'userName', 'userAvatar', 'defaultModel', 'defaultPermissionMode', 'showAllChats', 'voiceLanguage', 'voiceProvider', 'voiceChat', 'codex', 'hiddenEngines'])
+export const PERSONAL_SETTINGS = new Set<keyof AppSettings>(['theme', 'replyFont', 'uiFont', 'appearance', 'keybindings', 'userName', 'userAvatar', 'defaultModel', 'defaultPermissionMode', 'showAllChats', 'voiceLanguage', 'voiceProvider', 'voiceChat', 'codex', 'hiddenEngines', 'effort', 'claudeThinking', 'webSearch'])
 
 /** Settings with others on top, the coding-agent switches merged one by one (an admin's off wins). */
 function cleanCodex(v: unknown): AppSettings['codex'] {
@@ -106,6 +111,10 @@ export interface WebServerOptions {
   signInTravels?: () => boolean
   /** separate Linux users were turned on or off: chats restart under their new user */
   onLinuxUsersChange?: () => void
+  /** the server's settings as they are now (for the names of its connectors) */
+  serverSettings?: () => AppSettings
+  /** `claude plugin` run as someone, for their own plugins (left out in tests) */
+  ownPlugins?: OwnOptions['plugins']
 }
 
 /** What track() reads from the app's chat events. */
@@ -149,6 +158,8 @@ interface PendingSignup {
 const ctx = new AsyncLocalStorage<CallContext>()
 /** terminal calls from a browser, and how many arguments each takes (the server adds who is asking) */
 const TERMINAL_CALLS: Record<string, number> = { 'terminal:open': 1, 'terminal:list': 0, 'terminal:attach': 1, 'terminal:write': 2, 'terminal:resize': 3, 'terminal:close': 1 }
+/** the company model's calls, and how many arguments each takes (the server adds whose key) */
+const COMPANY_CALLS: Record<string, number> = { 'company:status': 0, 'company:models': 0, 'company:saveKey': 1, 'company:removeKey': 0, 'company:check': 0 }
 /** the parts of a chat the server looks at */
 type SessionMetaLite = { id: string; engine?: string; model?: string; permissionMode?: string }
 
@@ -184,6 +195,8 @@ const DEVICE_COOKIE_AGE = 400 * 86_400
 const PASSKEY_COOKIE = 'lc_pk'
 /** where to go after signing in (an app's approve page), for a few minutes */
 const NEXT_COOKIE = 'lc_next'
+/** how long an app's sign-in waits through signing in (and an admin approving a new device) */
+const NEXT_COOKIE_AGE = 30 * 60
 const MAX_UPLOAD = 512 * 1024 * 1024
 
 export class WebServer {
@@ -253,6 +266,8 @@ export class WebServer {
   readonly linux: LinuxUsers
   /** people whose projects were copied into their folder in this run */
   private linuxCopied = new Set<string>()
+  /** each person's own skills, plugins and connectors (Admin → Features) */
+  readonly own: OwnExtensions
 
   constructor(private o: WebServerOptions) {
     this.auth = new WebAuth(join(o.dataDir, 'web'), o.secret)
@@ -291,6 +306,17 @@ export class WebServer {
     mkdirSync(this.downloadsDir, { recursive: true })
     this.linux = new LinuxUsers(join(o.dataDir, 'web', 'linux-users.json'), { workspace: workspaceDir(), dataDir: o.dataDir })
     this.linux.onChange = () => o.onLinuxUsersChange?.()
+    const ownStore = new Map<string, Record<string, McpServerEntry>>()
+    this.own = new OwnExtensions({
+      dataDir: o.dataDir,
+      // kept in the encrypted store; only in memory when there's none (tests)
+      store: {
+        getOwnConnectors: (id) => (o.personal?.getOwnConnectors ? o.personal.getOwnConnectors(id) : { ...(ownStore.get(id) ?? {}) }),
+        setOwnConnectors: (id, servers) => (o.personal?.setOwnConnectors ? o.personal.setOwnConnectors(id, servers) : void ownStore.set(id, servers))
+      },
+      serverConnectors: () => Object.keys(o.serverSettings?.().mcpServers ?? {}),
+      plugins: o.ownPlugins
+    })
     // a chat's Claude Code, harness and git run as its owner's Linux user, while that's on
     setRunAsResolver({ forChat: (id) => this.linux.forUser(this.auth.getUser(this.chatOwner(id))), forPath: (p) => this.linux.forPath(p) })
     this.setupCode = process.env.LOCALCLAUDE_SETUP_CODE || randomBytes(9).toString('base64url')
@@ -571,10 +597,15 @@ export class WebServer {
     const sender = this.lastSender.get(chatId)
     const by = (sender && this.auth.getUser(sender.userId)) || user
     const access = this.accessFor(by, sender?.userId === by.id ? sender.deviceId : undefined)
+    // their own skills, plugins and connectors: only in their own chat, only when they sent the message
+    // (someone a chat is shared with never runs them), and only while it's on for them and that device
+    const mine = by.id === userId && user.role !== 'guest' && access.features.ownExtensions ? this.ownPlace(user) : null
     return {
       memory: this.memoryOf(userId),
       settings: withCodex({ userName: user.name, ...own }, settingsOverlay(access)),
-      accessKey: accessKey(access),
+      // their own effort, thinking and web search change how Claude Code starts, so an idle chat restarts for them
+      accessKey: accessKey(access) + `|${own.effort ?? ''},${own.claudeThinking ?? ''},${own.webSearch ?? ''}` + (mine ? `|own${this.own.version(userId)}` : ''),
+      own: mine ? this.own.forChat(mine, access.features.connectors) : undefined,
       strictMcp: !access.features.connectors,
       canSee: (id) => {
         const sc = this.scope(userId, user.role)
@@ -652,8 +683,47 @@ export class WebServer {
   private settingsFor(user: WebUser, base: AppSettings): AppSettings {
     const home = this.linux.isolated(user) ? this.linux.forUser(user)?.home : undefined
     if (home) base = { ...base, defaultCwd: home }
+    // the server's connectors, for anyone but an admin: their names and kinds, never their commands, tokens or keys
+    if (user.role !== 'admin') base = { ...base, mcpServers: Object.fromEntries(Object.entries(base.mcpServers ?? {}).map(([k, v]) => [k, publicConnector(v)])) }
     if (!this.o.personal) return base
     return withCodex({ ...base, userName: user.name }, this.o.personal.getUserSettings(user.id)) as AppSettings
+  }
+
+  /** Where someone's own things live: with a Linux user of their own, in their home and run as them. */
+  private ownPlace(user: WebUser): OwnPlace | null {
+    if (!this.linux.isolated(user)) return { userId: user.id, runAs: null }
+    const r = this.linux.forUser(user)
+    return r ? { userId: user.id, runAs: r } : null
+  }
+
+  /** Someone's own skills, plugins and connectors (the feature itself is checked before this, like any other). */
+  private async ownCall(user: WebUser, ch: string, args: unknown[]): Promise<{ value: unknown } | { error: string }> {
+    if (user.role === 'guest') return { error: 'Guest accounts can’t add skills, plugins or connectors of their own.' }
+    const p = this.ownPlace(user)
+    if (!p) return { error: 'Your folder on this server couldn’t be set up. Ask an admin to look at Admin → Server.' }
+    switch (ch) {
+      case 'own:state':
+        return { value: await this.own.state(p) }
+      case 'own:readSkill': {
+        const r = this.own.readSkill(p, args[0])
+        return 'error' in r ? r : { value: r }
+      }
+      case 'own:saveSkill':
+        return { value: this.own.saveSkill(p, args[0]) }
+      case 'own:deleteSkill':
+        return { value: this.own.deleteSkill(p, args[0]) }
+      case 'own:saveConnector':
+        return { value: this.own.saveConnector(p, args[0], args[1], args[2]) }
+      case 'own:removeConnector':
+        return { value: this.own.removeConnector(p, args[0]) }
+      case 'own:toggleConnector':
+        return { value: this.own.toggleConnector(p, args[0], args[1]) }
+      case 'own:availablePlugins':
+        return { value: await this.own.availablePlugins(p) }
+      case 'own:pluginAction':
+        return { value: await this.own.pluginAction(p, args[0]) }
+    }
+    return { error: `Unknown call ${ch}` }
   }
 
   /**
@@ -671,6 +741,17 @@ export class WebServer {
       while (a.length < n) a.push(undefined)
       return { value: await fn(...a, user.id) }
     }
+    // the company model: each person's own key, so the server says whose (a browser never names one)
+    if (ch.startsWith('company:')) {
+      const n = COMPANY_CALLS[ch]
+      const fn = this.o.handlers.get(ch)
+      if (n === undefined || !fn) return { error: `Unknown call ${ch}` }
+      const a = args.slice(0, n)
+      while (a.length < n) a.push(undefined)
+      return { value: await fn(...a, user.id) }
+    }
+    // their own skills, plugins and connectors: only theirs, whoever's they name
+    if (ch.startsWith('own:')) return this.ownCall(user, ch, args)
     if (ch === 'web:usage') {
       await this.plan.fresh()
       return { value: this.myDeviceUsage(user, deviceId) }
@@ -691,6 +772,10 @@ export class WebServer {
       // only the known switches, as true or false
       if ('codex' in mine) mine.codex = cleanCodex(mine.codex)
       if ('voiceChat' in mine) mine.voiceChat = cleanVoiceChat(mine.voiceChat)
+      // Claude's effort, thinking and web search: only the values Photon knows
+      if ('effort' in mine && !['', 'low', 'medium', 'high', 'xhigh', 'max'].includes(String(mine.effort))) delete mine.effort
+      if ('claudeThinking' in mine && mine.claudeThinking !== 'adaptive' && mine.claudeThinking !== 'off') delete mine.claudeThinking
+      if ('webSearch' in mine && typeof mine.webSearch !== 'boolean') delete mine.webSearch
       if (typeof mine.userName === 'string') {
         mine.userName = mine.userName.trim().slice(0, 60)
         if (mine.userName) this.auth.setName(user.id, mine.userName)
@@ -1265,7 +1350,7 @@ export class WebServer {
     if (!signed) {
       if (path.startsWith('/api/') || path.startsWith('/proto/')) return send(res, 401, 'application/json', '{"error":"signed out"}')
       // an app asking to sign in: back to its approve page after signing in
-      if (path === '/connect' && method === 'GET' && url.search.length < 3000) res.setHeader('Set-Cookie', this.cookie(NEXT_COOKIE, encodeURIComponent(path + url.search), 15 * 60))
+      if (path === '/connect' && method === 'GET' && url.search.length < 3000) res.setHeader('Set-Cookie', this.cookie(NEXT_COOKIE, encodeURIComponent(path + url.search), NEXT_COOKIE_AGE))
       return redirect(res, '/login')
     }
     const { session, user } = signed
@@ -1280,11 +1365,16 @@ export class WebServer {
 
     // ---- a new device waiting for an admin: only the waiting page
     if (signed.pending) {
-      if (path === '/pending') return html(res, 200, pendingPage({ device: signed.device ? this.auth.deviceName(signed.device) : 'This browser', username: user.username }))
+      if (path === '/pending') return html(res, 200, pendingPage({ device: signed.device ? this.auth.deviceName(signed.device) : 'This browser', username: user.username, app: this.waitingApp(cookies) }))
       if (path.startsWith('/api/') || path.startsWith('/proto/')) return send(res, 403, 'application/json', '{"error":"pending"}')
       return redirect(res, '/pending')
     }
-    if (path === '/pending') return redirect(res, '/')
+    // approved now: an app that asked to sign in (VS Code, the command line) carries on where it was
+    if (path === '/pending') {
+      const next = this.waitingConnect(cookies)
+      if (next) res.setHeader('Set-Cookie', this.cookie(NEXT_COOKIE, '', 0))
+      return redirect(res, next ?? '/')
+    }
 
     // ---- signed in
     if (path === '/connect') return this.connectRoute(req, res, method, url, user, deviceId)
@@ -2164,6 +2254,7 @@ export class WebServer {
             this.o.personal?.forgetUser(target.id)
             this.push.forgetUser(target.id)
             this.features.forgetUser(target.id)
+            this.own.forget(target.id)
             this.syncKeys.forgetUser(target.id)
             this.dropSyncListeners(target.id)
             this.appKeys.forgetUser(target.id)
@@ -2345,11 +2436,11 @@ export class WebServer {
       return { redirect: '/pending' }
     }
     // an app's approve page they were on before signing in
-    const next = safeDecode(parseCookies(req.headers.cookie)[NEXT_COOKIE] ?? '')
+    const next = this.waitingConnect(parseCookies(req.headers.cookie))
     if (next) {
       cookies.push(this.cookie(NEXT_COOKIE, '', 0))
       res.setHeader('Set-Cookie', cookies)
-      if (/^\/connect\?[^\\]*$/.test(next)) return { redirect: next }
+      return { redirect: next }
     }
     return { redirect: '/' }
   }
@@ -2716,7 +2807,7 @@ export class WebServer {
       const ask = parseAsk(url.searchParams, serverOrigin)
       if (typeof ask === 'string') return html(res, 400, connectErrorPage(ask))
       const refused = this.connectRefused(user, ask)
-      if (refused) return html(res, 403, connectErrorPage(refused))
+      if (refused) return html(res, 403, connectErrorPage(refused, handBack(ask, { error: 'access_denied', error_description: refused })))
       return html(res, 200, this.connectHtml(ask, user))
     }
     if (method !== 'POST') return send(res, 405, 'text/plain', 'Method not allowed')
@@ -2730,7 +2821,7 @@ export class WebServer {
       return html(res, 200, connectDonePage({ to: destination(ask.redirectUri), href: handBack(ask, { error: 'access_denied' }), allowed: false, app }))
     }
     const refused = this.connectRefused(user, ask)
-    if (refused) return html(res, 403, connectErrorPage(refused))
+    if (refused) return html(res, 403, connectErrorPage(refused, handBack(ask, { error: 'access_denied', error_description: refused })))
     const ip = this.ip(req)
     const wait = this.auth.lockedFor(ip)
     if (wait) return html(res, 429, this.connectHtml(ask, user, `Too many tries. Wait ${Math.ceil(wait / 60)} minutes.`))
@@ -2754,6 +2845,20 @@ export class WebServer {
     if (user.role === 'guest') return 'Guest accounts can’t sign in apps.'
     if (clientKind(ask.client) === 'sync' && !this.o.sync) return 'Chat sync is off on this server.'
     return null
+  }
+
+  /** The app sign-in this browser started before signing in (/connect?…), if one is waiting. */
+  private waitingConnect(cookies: Record<string, string>): string | null {
+    const next = safeDecode(cookies[NEXT_COOKIE] ?? '')
+    return /^\/connect\?[^\\]*$/.test(next) ? next : null
+  }
+
+  /** Which app is waiting for this sign-in, for the approval page. */
+  private waitingApp(cookies: Record<string, string>): string | undefined {
+    const next = this.waitingConnect(cookies)
+    if (!next) return undefined
+    const ask = parseAsk(new URL(next, 'http://x').searchParams)
+    return typeof ask === 'string' ? undefined : clientLabel(ask.client)
   }
 
   /** POST /connect/token {code, code_verifier}: the key, once. */
@@ -2951,6 +3056,11 @@ export class WebServer {
         this.record('call.refused', { req, user, deviceId, detail: `${ch}: ${why}`, dedupe: `feature|${user.id}|${off}` })
         return json(res, 200, { ok: false, error: why })
       }
+      // a company model chat runs on its owner's own key: someone it's shared with can read it, not send on that key
+      const chat = chatIdOf(ch, args)
+      if (typeof chat === 'string' && this.chatOwner(chat) !== user.id && (await this.engineOf(chat)) === 'company') {
+        return json(res, 200, { ok: false, error: 'This chat runs on the company model with its owner’s own API key, so only they can send in it. Start a chat of your own to use your key.' })
+      }
     }
     args = featureArgs(ch, args, access)
     // someone with a Linux user of their own works in their own folder (Admin → Server → Separate Linux users)
@@ -3030,6 +3140,16 @@ export class WebServer {
     await this.sendWire(req, res, encodeWire(out))
   }
 
+  /** The harness a chat runs on ('claude' when it can't tell). */
+  private async engineOf(id: string): Promise<string> {
+    try {
+      const metas = (await this.o.handlers.get('sessions:list')?.()) as { id: string; engine?: string }[] | undefined
+      return metas?.find((m) => m.id === id)?.engine || 'claude'
+    } catch {
+      return 'claude'
+    }
+  }
+
   /** The feature a chat's harness needs, when it's off for this person. */
   private async engineOff(id: unknown, access: FeatureAccess): Promise<FeatureKey | null> {
     if (typeof id !== 'string') return null
@@ -3103,7 +3223,7 @@ export class WebServer {
     if (ch === 'projects:create' && value && typeof value === 'object' && typeof (value as { id?: unknown }).id === 'string') this.workspaces.setProjectOwner((value as { id: string }).id, user.id)
     if (ch === 'projects:delete' && typeof args[0] === 'string') this.workspaces.forgetProject(args[0])
     // a harness Photon just installed is for everyone to run, when people have their own Linux users
-    if (this.linux.on && (ch === 'engines:install' || ch === 'opencode:download' || ch === 'deepseek:install')) this.linux.openHarnesses()
+    if (this.linux.on && (ch === 'engines:install' || ch === 'claudeCode:install' || ch === 'opencode:download' || ch === 'deepseek:install')) this.linux.openHarnesses()
     return value
   }
 

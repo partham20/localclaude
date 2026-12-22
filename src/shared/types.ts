@@ -49,6 +49,14 @@ export interface AppSettings {
   defaultPermissionMode: PermissionModeUI
   /** Claude's effort ('' = the model's default). Photon's default is medium. */
   effort: '' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+  /** Claude's extended thinking: 'adaptive' = Claude decides when and how much to think (the default), 'off' = no thinking */
+  claudeThinking?: 'adaptive' | 'off'
+  /** Claude: model(s) to switch to while the chosen one is overloaded ('' = none), e.g. "sonnet" */
+  claudeFallbackModel?: string
+  /** Claude: which Claude Code runs chats ('bundled' = the one that came with Photon; 'installed' = a newer one Photon installed, see main/claudeCode.ts) */
+  claudeCodeSource?: 'bundled' | 'installed'
+  /** Claude may search and read the web (WebSearch and WebFetch); off = it works only from the chat and your files */
+  webSearch?: boolean
   /**
    * Which of Photon's one-time default changes this install has had (see upgradeDefaults in shared/defaults.ts).
    * Left out of DEFAULT_SETTINGS on purpose, so a saved settings file without it reads as "none yet".
@@ -75,6 +83,8 @@ export interface AppSettings {
   voiceChat?: import('./voiceChat').VoiceChatSettings
   /** voice chat: Gemini's speech model for spoken replies (admin; empty for the default) */
   ttsGeminiModel?: string
+  /** voice chat and read-aloud: our own speech server, e.g. http://inblrpc0025:8179 (admin; empty: none) */
+  ttsServerUrl?: string
   /** Claude can create artifacts (pages, apps, diagrams, documents) shown in a side panel */
   artifacts: boolean
   /** Claude keeps a memory of useful facts across chats (per project, and global) */
@@ -120,8 +130,17 @@ export interface AppSettings {
   codexModel: string
   /** how to start Codex: '' finds it (installed by Photon, or codex-acp on PATH); else a command or the path to its dist/index.js */
   codexCommand: string
+  /** the company model: your company's own model server (admin; off until switched on, see shared/company.ts) */
+  companyEndpoint?: import('./company').CompanyEndpoint
+  /** the company model: model for new chats, as company/<model> ('' = the first one the admin listed) */
+  companyModel?: string
   /** Gemini CLI and Codex: look on npm for versions newer than the installed one, and offer them ('off' = stay on what's installed) */
   engineUpdates: 'notify' | 'off'
+  /**
+   * The desktop app itself (Windows installer, Linux AppImage and .deb): 'auto' downloads a new version in the
+   * background and asks before restarting into it, 'notify' only says one is out, 'off' never looks (see shared/appUpdate.ts)
+   */
+  appUpdates: import('./appUpdate').AppUpdateMode
   /** harnesses you don't want in the harness menu (your own choice; an admin can switch them off too) */
   hiddenEngines: Engine[]
   /** desktop notification when Claude finishes or needs you while Photon isn't focused */
@@ -184,7 +203,7 @@ export interface AppSettings {
 }
 
 /** The agent harness a chat runs on. */
-export type Engine = 'claude' | 'deepseek' | 'opencode' | 'gemini' | 'codex'
+export type Engine = 'claude' | 'deepseek' | 'opencode' | 'gemini' | 'codex' | 'company'
 
 export interface SessionMeta {
   id: string // SDK session id (UUID) once known, else a local temp id
@@ -554,6 +573,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   codexModel: '',
   codexCommand: '',
   engineUpdates: 'notify',
+  appUpdates: 'auto',
   hiddenEngines: [],
   appearance: DEFAULT_APPEARANCE,
   keybindings: {},

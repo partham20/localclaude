@@ -1,0 +1,6 @@
+# The speech server's packages (PyTorch is installed first, from download.pytorch.org)
+kokoro==0.9.4
+parler-tts==0.2.3
+fastapi
+uvicorn
+soundfile

@@ -656,13 +656,13 @@ ${d.sessions && !d.current ? `<form method="post" action="/account/device">${hid
     .join('')}</table>`
 }
 
-export function pendingPage(o: { device: string; username: string }): string {
+export function pendingPage(o: { device: string; username: string; app?: string }): string {
   return page(
     'Waiting for approval',
     `<meta http-equiv="refresh" content="10">
 <h1>Waiting for approval</h1>
 <p>This Photon lets new devices in only after an admin approves them. An admin can see <b>${esc(o.device)}</b> (signed in as <b>${esc(o.username)}</b>) under Accounts, Devices.</p>
-<p>This page checks again every 10 seconds and opens Photon once you're approved.</p>
+<p>This page checks again every 10 seconds and ${o.app ? `carries on signing in <b>${esc(o.app)}</b>` : 'opens Photon'} once you're approved.</p>
 <form method="post" action="/logout"><button type="submit" class="secondary">Cancel and sign out</button></form>`
   )
 }
@@ -1495,6 +1495,12 @@ export function connectDonePage(o: { to: string; href: string; allowed: boolean;
   )
 }
 
-export function connectErrorPage(text: string): string {
-  return page('Can’t sign in', `<div class="mark">Photon</div><h1>Can’t sign in this app</h1>${err(text)}<p style="margin-top:16px">Start again from the app.</p>`)
+/** The app can't be signed in. With `href` (the app's hand-back address), the app hears why too, so it stops waiting. */
+export function connectErrorPage(text: string, href?: string): string {
+  return page(
+    'Can’t sign in',
+    `${href ? `<meta http-equiv="refresh" content="0;url=${esc(href)}">` : ''}<div class="mark">Photon</div><h1>Can’t sign in this app</h1>${err(text)}${
+      href ? `<p style="margin-top:16px"><a href="${esc(href)}">Back to the app</a></p>` : '<p style="margin-top:16px">Start again from the app.</p>'
+    }`
+  )
 }

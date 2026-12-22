@@ -541,6 +541,32 @@ try {
     // the waiting page notices by itself
     await p.waitForSelector('.side-new', { timeout: 20000 })
     k2.page = p
+    // an app (VS Code) asked to sign in from a new device: after the approval it carries on to its Allow page
+    const k3 = await browser.newContext()
+    const p3 = await k3.newPage()
+    p3.setDefaultTimeout(15000)
+    const ch = createHash('sha256').update(randomBytes(40).toString('base64url')).digest('base64url')
+    await p3.goto(`${BASE}/connect?` + new URLSearchParams({ client: 'vscode', redirect_uri: 'vscode://quarks-stream.photon-vscode/auth', state: 'state-pending', code_challenge: ch, code_challenge_method: 'S256', name: 'Kim laptop' }))
+    await p3.waitForURL(/\/login$/)
+    // the next 30-second step, so the code is a fresh one
+    const kStep = Math.floor(Date.now() / 30000)
+    while (Math.floor(Date.now() / 30000) === kStep) await new Promise((ok) => setTimeout(ok, 250))
+    await p3.fill('#user', 'kim')
+    await p3.fill('#pw', PASSWORD + ' kim')
+    await p3.fill('#code', totp(kim.secret, 1))
+    await p3.click('button[type=submit]')
+    await p3.waitForURL(/\/pending$/)
+    await p3.waitForSelector('text=/carries on signing in Photon for VS Code/')
+    await page.goto(BASE + '/admin/devices')
+    await page.click('table.pending tr[data-owner="kim"] button:has-text("Approve")')
+    await page.waitForSelector('.ok:has-text("is approved")')
+    await p3.waitForSelector('h1:has-text("Allow Photon for VS Code?")', { timeout: 20000 })
+    // named, so the later steps can tell kim's devices apart
+    await p3.goto(BASE + '/account')
+    await p3.fill('tr:has-text("(this one)") input[name=name]', 'Third browser')
+    await p3.click('tr:has-text("(this one)") button:has-text("Rename")')
+    await p3.waitForSelector('.ok:has-text("Device renamed")')
+    await k3.close()
   })
 
   await step('people name their devices and sign one out; an admin can block one', async () => {
@@ -560,7 +586,7 @@ try {
     await kim.p.goto(BASE + '/')
     await kim.p.waitForSelector('.side-new')
     await page.goto(BASE + '/admin/devices')
-    await page.click('tr[data-owner="kim"]:not(:has-text("Second browser")) button:has-text("Block")')
+    await page.click('tr[data-owner="kim"]:not(:has-text("Second browser")):not(:has-text("Third browser")) button:has-text("Block")')
     await page.waitForSelector('.ok:has-text("is blocked")')
     await kim.p.waitForURL(/\/login$/, { timeout: 10000 })
     await page.waitForSelector('tr[data-owner="kim"]:has-text("Blocked")')
@@ -1072,8 +1098,11 @@ try {
     const hits = []
     let onHit = () => {}
     const app = createServer((req, res) => {
-      hits.push(new URL(req.url, 'http://x'))
+      const u = new URL(req.url, 'http://x')
       res.end('ok')
+      // only the hand-back counts: the browser also asks this little server for /favicon.ico
+      if (u.pathname !== '/callback') return
+      hits.push(u)
       onHit()
     })
     await new Promise((ok) => app.listen(0, '127.0.0.1', ok))
@@ -1147,6 +1176,13 @@ try {
     await p2.goto(link('vscode', 'https://evil.example/cb'))
     await p2.waitForSelector('text=/doesn’t trust/')
     await c2.close()
+    // a guest can't sign apps in: the app is told why, so it stops waiting
+    const gu = await signUp(await invite('guest'), 'gu')
+    const refusedBack = new Promise((ok) => (onHit = ok))
+    await gu.p.goto(link('vscode'))
+    await refusedBack
+    if (hits.at(-1).searchParams.get('error') !== 'access_denied' || !/Guest/.test(hits.at(-1).searchParams.get('error_description') ?? '')) throw new Error('guest refusal: ' + hits.at(-1))
+    await gu.c.close()
     await cn.c.close()
     app.close()
   })

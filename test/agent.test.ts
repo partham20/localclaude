@@ -15,7 +15,21 @@ import { researchPrompt } from '../src/shared/research'
 import { Voice, cleanTranscript, geminiPrompt, geminiText, pcmFromBase64, wavFile, whisperLanguage } from '../src/main/voice'
 import { pcm16, speakableText, voiceProviderFor, voiceServerUrl } from '../src/shared/voice'
 import { Tts, asWav, geminiAudio, wavFromFloat } from '../src/main/tts'
-import { Vad, cleanVoiceChat, isEcho, nextSpeakable, pickDeviceVoice, replyVoiceFor, resampleTo16k, voiceChatSettings } from '../src/shared/voiceChat'
+import {
+  Vad,
+  cleanVoiceChat,
+  isEcho,
+  languageVoices,
+  nextSpeakable,
+  pickDeviceVoice,
+  replyVoiceFor,
+  replyVoiceName,
+  resampleTo16k,
+  scriptLanguage,
+  speechParts,
+  speechServerUrl,
+  voiceChatSettings
+} from '../src/shared/voiceChat'
 import { ARTIFACT_TOOLS, createArtifactServer, renderArtifactPage } from '../src/main/artifacts'
 import { designPrompt, withDesignBridge } from '../src/main/design'
 import { streamingFields } from '../src/shared/partialJson'
@@ -51,12 +65,15 @@ import { WebAuth, checkPassword, hashPassword, passwordProblem, usernameProblem 
 import { checkCall, filterResult, guestArgs, maySee, type Scope } from '../src/main/server/roles'
 import { Workspaces } from '../src/main/server/workspaces'
 import { ServerBackups, UpdateCheck, isNewer, metricsText } from '../src/main/server/ops'
+import { cleanUpdateMode, installKind, updateLine, updatePlan, type AppUpdateStatus, type UpdateEnv } from '../src/shared/appUpdate'
 import { markdownHtml, planShare } from '../src/main/server/pages'
 import { PlanMeter, shares } from '../src/main/server/planShare'
 import { turnUsage } from '../src/main/turnUsage'
 import { ChatOwners } from '../src/main/server/owners'
 import { FeaturePolicy, accessKey, emptyWhenOff, featureArgs, featureOfCall, featureOffText, settingsOverlay } from '../src/main/server/features'
 import { FEATURES, FEATURE_KEYS } from '../src/shared/features'
+import { OwnExtensions } from '../src/main/server/own'
+import { OWN_LIMITS, OWN_SECRET, OWN_SKILLS_PLUGIN, PHOTON_CONNECTORS, cleanConnector, maskConnector, ownConnectorProblem, publicConnector, unmaskConnector } from '../src/shared/ownExtensions'
 import { describeAgent, placeFromHeaders, placeName, placeOfIp } from '../src/main/server/devices'
 import { DEFAULT_ACCOUNT_URL, accountOrigin, accountUrl, offlinePage } from '../src/main/accountWindow'
 import { UsageLog, dayStart, limitFromForm, toCsv, type UsageEvent } from '../src/main/server/usage'
@@ -87,6 +104,11 @@ import { DeepSeekSession, cleanDeepSeekKey, displayTool, dshPermissionMode, tool
 import { deepseekModelLabel } from '../src/shared/deepseek'
 import { acpTool, cleanVersion, codexModes, findCli, geminiModes } from '../src/main/cliEngines'
 import { CLI_ENGINES, compareVersions } from '../src/shared/cliEngines'
+import { binaryPackages, elfInterpreter, isMuslHost, launchProblem } from '../src/main/nativeBinary'
+import { claudeCodeVersionOf, cleanSdkVersion } from '../src/shared/claudeCode'
+import { bundledClaudeCode, chooseClaudeCode } from '../src/main/claudeCode'
+import { CompanySession, checkCompany, companyCaFile, companyOpenCodeConfig, setCompanyKeyOwner } from '../src/main/company'
+import { cleanCompany, cleanCompanyKey, companyBaseUrl, companyModelMenu, companyModels, companyReady } from '../src/shared/company'
 import { OpenCodeSession, cleanOpenCodeKey, opencodeConfig, opencodePackage, opencodePermissions, opencodeTool, tarEntryWriter } from '../src/main/opencode'
 import { ACP_FORK } from '../src/main/acpEngine'
 import { CHECKPOINT_MAX_FILE, FileCheckpoints, editedPaths } from '../src/main/checkpoints'
@@ -96,11 +118,11 @@ import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { MODEL_ALIASES, claudeModelMenu } from '../src/shared/models'
 import { DEFAULTS_VERSION, upgradeDefaults } from '../src/shared/defaults'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { DEFAULT_EXPORT_OPTIONS } from '../src/shared/types'
-import type { AgentEvent, Artifact, ChatMessage, SessionMeta, AppSettings } from '../src/shared/types'
+import type { AgentEvent, Artifact, ChatMessage, SessionMeta, AppSettings, McpServerEntry } from '../src/shared/types'
 import { DEFAULT_SETTINGS } from '../src/shared/types'
 import { StaticCache, compressible, pickEncoding } from '../src/main/server/compress'
 import { brotliDecompressSync, gunzipSync } from 'node:zlib'
@@ -114,7 +136,7 @@ import { homePathFor, insideDir, personEnv, wrapCommand, type RunAs } from '../s
 import { folderName, nextUid, outsideProblem, ownFolderArgs, pathsIn, readHelperConf, realPath } from '../src/main/server/linuxUsers'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { agentEnv, authStatus, checkConsoleKey, cleanConsoleKey, cleanOAuthToken, setApiKeyOnly, setSavedConsoleKey, setSavedOAuthToken, subscriptionEnv } from '../src/main/claude'
+import { agentEnv, authStatus, checkConsoleKey, cleanConsoleKey, cleanOAuthToken, resolveClaudeBinary, setApiKeyOnly, setSavedConsoleKey, setSavedOAuthToken, subscriptionEnv } from '../src/main/claude'
 import {
   BUILTIN_THEMES,
   DEFAULT_APPEARANCE,
@@ -295,6 +317,64 @@ async function slashCommandOutput() {
   h({ type: 'result', subtype: 'success', is_error: false, result: 'Hi', total_cost_usd: 0, usage: {}, duration_ms: 1, num_turns: 1 })
   assert.equal(s.history.length, n + 1)
   console.log('✓ slash commands: local command output and result-only replies are shown')
+}
+
+async function nativeBinaryChoice() {
+  const base = '@anthropic-ai/claude-agent-sdk'
+  // the build for this computer's C library comes first
+  assert.deepEqual(binaryPackages(base, 'linux', 'x64', false), [`${base}-linux-x64`, `${base}-linux-x64-musl`])
+  assert.deepEqual(binaryPackages(base, 'linux', 'arm64', true), [`${base}-linux-arm64-musl`, `${base}-linux-arm64`])
+  assert.deepEqual(binaryPackages(base, 'win32', 'x64', false), [`${base}-win32-x64`])
+  if (process.platform === 'linux') {
+    assert.equal(isMuslHost(), !process.report.getReport().header.glibcVersionRuntime)
+    // the loader each Linux build asks for, read from the binary itself
+    const dir = (pkg: string): string => join(process.cwd(), 'node_modules', '@anthropic-ai', pkg, 'claude')
+    const glibc = dir(`claude-agent-sdk-linux-${process.arch}`)
+    const musl = dir(`claude-agent-sdk-linux-${process.arch}-musl`)
+    if (existsSync(glibc)) assert.match(elfInterpreter(glibc) ?? '', /ld-linux/)
+    if (existsSync(musl)) {
+      assert.match(elfInterpreter(musl) ?? '', /ld-musl/)
+      // on a glibc computer the musl build can't start, and the reason names its loader
+      assert.match(launchProblem(musl, (p) => !/ld-musl/.test(p)) ?? '', /needs \/lib\/ld-musl-.*musl build/)
+      assert.equal(launchProblem(musl, () => true), null)
+    }
+    // whatever Photon picks here can start
+    const picked = resolveClaudeBinary()
+    if (picked) assert.equal(launchProblem(picked), null)
+    if (picked && !isMuslHost()) assert.ok(!picked.includes('-musl'), 'a glibc computer never gets the musl build')
+  }
+  assert.equal(elfInterpreter(join(process.cwd(), 'package.json')), undefined, 'not a binary')
+  console.log('✓ Claude Code binary: the build for this computer’s C library, and only one whose loader is here')
+}
+
+async function claudeOptions() {
+  const st = store.getSettings
+  // defaults: thinking as the model decides, web search on, no fallback
+  let opts = (mgr as any).get(mgr.create(process.cwd()).id).buildOptions()
+  assert.equal(opts.thinking, undefined); assert.equal(opts.disallowedTools, undefined); assert.equal(opts.fallbackModel, undefined)
+  store.getSettings = () => ({ ...st(), claudeThinking: 'off', webSearch: false, claudeFallbackModel: ' sonnet ', effort: 'high' })
+  opts = (mgr as any).get(mgr.create(process.cwd()).id).buildOptions()
+  assert.deepEqual(opts.thinking, { type: 'disabled' })
+  assert.deepEqual(opts.disallowedTools, ['WebSearch', 'WebFetch'])
+  assert.equal(opts.fallbackModel, 'sonnet')
+  assert.equal(opts.effort, 'high')
+  store.getSettings = st
+  // Claude Code's version from the Agent SDK, and only real versions reach npm
+  assert.equal(claudeCodeVersionOf({ version: '0.3.354', claudeCodeVersion: '2.1.354' }), '2.1.354')
+  assert.equal(claudeCodeVersionOf({ version: '0.3.325' }), '2.1.325')
+  assert.equal(claudeCodeVersionOf({ version: '1.0.0' }), undefined)
+  assert.equal(claudeCodeVersionOf(undefined), undefined)
+  assert.equal(cleanSdkVersion(undefined), 'latest')
+  assert.equal(cleanSdkVersion('0.3.354'), '0.3.354')
+  assert.equal(cleanSdkVersion('0.3; rm -rf /'), null)
+  // the bundled Claude Code is the one this Photon was tested with, and it knows Opus 5.6
+  const bundled = bundledClaudeCode()
+  assert.ok(bundled.version && compareVersions(bundled.version, '2.1.354') >= 0, 'bundled Claude Code is 2.1.354 or newer')
+  assert.equal(chooseClaudeCode({ claudeCodeSource: 'bundled' }).using, 'bundled')
+  assert.equal(chooseClaudeCode({ claudeCodeSource: 'installed' }).using, 'bundled', 'nothing installed: the bundled one')
+  // an admin can switch web search off for a role, person or device
+  assert.equal(settingsOverlay({ features: { ...Object.fromEntries(FEATURE_KEYS.map((k) => [k, true])), webSearch: false } as any, guard: '' }).webSearch, false)
+  console.log('✓ Claude options: thinking, web search, fallback model, effort; Claude Code version and which one runs')
 }
 
 async function computerUseOption() {
@@ -489,6 +569,12 @@ function memStore() {
       const k = ((s as any).opencodeKeys ??= {})
       if (key) k[env] = key
       else delete k[env]
+    },
+    getCompanyKey: (owner: string) => ((s as any).companyKeys ?? {})[owner] as string | undefined,
+    setCompanyKey: (owner: string, key: string | undefined) => {
+      const k = ((s as any).companyKeys ??= {})
+      if (key) k[owner] = key
+      else delete k[owner]
     },
     getNotePath: (id: string) => s.notes[id],
     setNotePath: (id: string, rel: string | undefined) => (rel ? (s.notes[id] = rel) : delete s.notes[id]),
@@ -1323,6 +1409,124 @@ function tarOf(files: { name: string; data: Buffer; longName?: boolean }[]): Buf
 }
 
 /** OpenCode: which build is downloaded, unpacking it, its tools shown like Claude Code's, permission modes, keys, and a real ACP exchange with the scripted OpenCode. */
+async function companyModel() {
+  // the admin's setup: OpenAI-compatible unless they pick Anthropic, off until switched on
+  const blank = cleanCompany(undefined)
+  assert.equal(blank.style, 'openai')
+  assert.equal(blank.on, false)
+  assert.equal(cleanCompany({ style: 'anthropic' }).style, 'anthropic')
+  assert.equal(cleanCompany({ style: 'weird', on: 'yes' }).style, 'openai')
+  assert.equal(cleanCompany({ on: 'yes' }).on, false, 'only a real true switches it on')
+  // the address up to /v1
+  assert.equal(companyBaseUrl('https://ai.corp.example/v1/'), 'https://ai.corp.example/v1')
+  assert.equal(companyBaseUrl('https://ai.corp.example'), 'https://ai.corp.example/v1')
+  assert.equal(companyBaseUrl('ai-box:8000'), 'http://ai-box:8000/v1')
+  assert.equal(companyBaseUrl('https://ai.corp.example/v1/chat/completions'), 'https://ai.corp.example/v1')
+  assert.equal(companyBaseUrl('https://ai.corp.example/api/v1/messages'), 'https://ai.corp.example/api/v1')
+  assert.equal(companyBaseUrl('ftp://x/v1'), undefined)
+  assert.equal(companyBaseUrl('https://user:pw@x/v1'), undefined, 'no credentials in the address')
+  assert.equal(companyBaseUrl(''), undefined)
+  // models: one per line or comma, no repeats, nothing odd
+  assert.deepEqual(companyModels({ models: 'qwen3-coder, qwen3-32b\nqwen3-coder\n bad name \n' }), ['qwen3-coder', 'qwen3-32b'])
+  assert.deepEqual(companyModelMenu({ ...blank, on: true, baseUrl: 'x', models: 'a,b' }).map((m) => m.value), ['company/a', 'company/b'])
+  assert.ok(!companyReady({ ...blank, baseUrl: 'https://x/v1', models: 'a' }), 'off until switched on')
+  assert.ok(!companyReady({ ...blank, on: true, models: 'a' }), 'needs an address')
+  assert.ok(!companyReady({ ...blank, on: true, baseUrl: 'https://x/v1' }), 'needs a model')
+  const c = { ...blank, on: true, name: 'Delta AI', baseUrl: 'https://ai.corp.example/v1', models: 'qwen3-coder\nqwen3-32b' }
+  assert.ok(companyReady(c))
+  // keys as pasted
+  assert.deepEqual(cleanCompanyKey(' "Bearer sk-abc" '), { key: 'sk-abc' })
+  assert.ok('error' in cleanCompanyKey(''))
+  assert.ok('error' in cleanCompanyKey('two words'))
+
+  // what OpenCode gets: the company server as the only provider, the person's own key, the picked model
+  const oa: any = companyOpenCodeConfig(c, 'sk-mine', { permissionMode: 'default', model: '' })
+  assert.deepEqual(oa.enabled_providers, ['company'])
+  assert.equal(oa.model, 'company/qwen3-coder', 'the first model is the default')
+  assert.equal(oa.provider.company.npm, '@ai-sdk/openai-compatible')
+  assert.deepEqual(oa.provider.company.options, { baseURL: 'https://ai.corp.example/v1', apiKey: 'sk-mine' })
+  assert.deepEqual(Object.keys(oa.provider.company.models), ['qwen3-coder', 'qwen3-32b'])
+  assert.equal(oa.provider.company.name, 'Delta AI')
+  assert.equal(oa.update, 'disable', 'on top of the usual OpenCode chat config')
+  assert.ok(oa.permissions.some((r: any) => r.action === 'shell' && r.effect === 'ask'))
+  const an: any = companyOpenCodeConfig({ ...c, style: 'anthropic' }, 'sk-mine', { permissionMode: 'default', model: 'company/qwen3-32b' })
+  assert.equal(an.provider.company.npm, '@ai-sdk/anthropic')
+  assert.equal(an.provider.company.options.headers.Authorization, 'Bearer sk-mine')
+  assert.equal(an.model, 'company/qwen3-32b', 'the chat’s own model')
+  assert.equal((companyOpenCodeConfig(c, 'k', { permissionMode: 'default', model: 'company/gone' }) as any).model, 'company/qwen3-coder', 'a model no longer listed falls back to the first')
+  assert.throws(() => companyOpenCodeConfig(blank, 'k', { permissionMode: 'default', model: '' }), /isn’t set up/)
+
+  // an internal certificate authority: a file with it (and any the server already trusted), readable by a person's own user
+  assert.equal(companyCaFile('not a cert'), undefined)
+  const pem = '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----'
+  const dir = mkdtempSync(join(tmpdir(), 'lc-co-'))
+  const theirs = join(dir, 'corp.pem')
+  writeFileSync(theirs, '-----BEGIN CERTIFICATE-----\nCORP\n-----END CERTIFICATE-----\n')
+  const ca = companyCaFile(pem, theirs)!
+  assert.ok(readFileSync(ca, 'utf8').includes('CORP') && readFileSync(ca, 'utf8').includes('MIIB'))
+  assert.equal(companyCaFile(pem, theirs), ca, 'the same file each time')
+
+  // "Check the connection": a little server that wants a bearer key and lists its models
+  const { createServer } = await import('node:http')
+  const seen: string[] = []
+  const srv = createServer((req, res) => {
+    seen.push(`${req.method} ${req.url} ${req.headers.authorization ?? ''}`)
+    if (req.headers.authorization !== 'Bearer good') return res.writeHead(401).end('no')
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data: [{ id: 'qwen3-coder' }] }))
+  })
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', () => r()))
+  const port = (srv.address() as any).port
+  const local = { ...c, baseUrl: `http://127.0.0.1:${port}` }
+  const okCheck = await checkCompany(local, 'good')
+  assert.ok(okCheck.ok, okCheck.text)
+  assert.match(okCheck.text, /1 model.*doesn’t list qwen3-32b/)
+  assert.equal(seen[0], 'GET /v1/models Bearer good')
+  const bad = await checkCompany(local, 'wrong')
+  assert.ok(!bad.ok)
+  assert.match(bad.text, /401.*didn’t accept your key/)
+  srv.close()
+  const down = await checkCompany({ ...c, baseUrl: 'http://127.0.0.1:1' }, 'good')
+  assert.ok(!down.ok)
+
+  // chats on it: each runs on its owner's own key, never anyone else's
+  const st: any = memStore()
+  st._s.settings.companyEndpoint = { ...c, baseUrl: 'http://127.0.0.1:9/v1' }
+  const events: any[] = []
+  const m = new SessionManager(st, (e) => events.push(e), { transcriptExists: () => true })
+  const owners: Record<string, string> = {}
+  setCompanyKeyOwner((id) => owners[id] ?? null)
+  const a = m.create(process.cwd())
+  const b = m.create(process.cwd())
+  owners[a.id] = 'alice'
+  owners[b.id] = 'bob'
+  m.setEngine(a.id, 'company')
+  m.setEngine(b.id, 'company')
+  assert.ok((m as any).get(a.id) instanceof CompanySession)
+  process.env.LOCALCLAUDE_OPENCODE = process.cwd() + '/test/e2e/fake-opencode.mjs'
+  process.env.OPENAI_API_KEY = 'sk-SERVER-OWN'
+  st.setOpenCodeKey('ANTHROPIC_API_KEY', 'sk-ant-saved')
+  st.setCompanyKey('alice', 'sk-ALICE')
+  const waitFor = async (what: string, fn: () => boolean) => {
+    for (let i = 0; i < 100 && !fn(); i++) await new Promise((r) => setTimeout(r, 50))
+    assert.ok(fn(), 'timed out waiting for ' + what)
+  }
+  const text = (id: string) => JSON.stringify(m.history(id))
+  // without a key of her own, Bob is told where to add it
+  m.send({ sessionId: b.id, text: 'what do you know', attachments: [] })
+  await waitFor('the error', () => !m.isRunning(b.id) && /Add your own API key/.test(text(b.id)))
+  assert.ok(!text(b.id).includes('sk-ALICE'), 'nobody else’s key')
+  m.send({ sessionId: a.id, text: 'what do you know', attachments: [] })
+  await waitFor('a reply', () => text(a.id).includes('OpenCode facts') && !m.isRunning(a.id))
+  assert.match(text(a.id), /openai=no .*providers=company company=@ai-sdk\/openai-compatible companyKey=sk-ALICE companyModel=company\/qwen3-coder/)
+  delete process.env.OPENAI_API_KEY
+  delete process.env.LOCALCLAUDE_OPENCODE
+  setCompanyKeyOwner(null)
+  ;(m as any).get(a.id).dispose()
+  ;(m as any).get(b.id).dispose()
+  rmSync(dir, { recursive: true, force: true })
+  console.log('✓ company model: setup, OpenAI and Anthropic styles, each person’s own key, certificate authority, connection check')
+}
+
 async function opencodeEngine() {
   assert.equal(opencodePackage('win32', 'x64', false), '@opencode/cli-windows-x64')
   assert.equal(opencodePackage('linux', 'x64', false), '@opencode/cli-linux-x64')
@@ -1697,6 +1901,30 @@ async function extensionsAndConnectors() {
   const opts = (m as any).get(chat.id).buildOptions()
   assert.deepEqual(opts.settings.skillOverrides, { theirs: 'off' })
   assert.deepEqual(opts.mcpServers.web.headers, { Authorization: 'Bearer T' })
+  // the owner's own connectors and skills (browser version): after the server's, never with the server's sign-ins,
+  // a local command only as their own Linux user, and their skills folder as a plugin
+  m.setPersonal(() => ({
+    memory: { get: () => [], set: () => {} },
+    settings: {},
+    canSee: () => true,
+    own: {
+      mcpServers: {
+        web: { type: 'http', url: 'https://other.example/mcp' },
+        mine: { type: 'http', url: 'https://e.com/mcp' },
+        tool: { type: 'stdio', command: 'cat' },
+        off: { type: 'http', url: 'https://x.example', enabled: false }
+      },
+      plugins: [{ type: 'local', path: '/data/web/own/u1' }]
+    }
+  }))
+  const ownOpts = (m as any).get(m.create(cwd).id).buildOptions()
+  assert.equal(ownOpts.mcpServers.web.url, 'https://e.com/mcp', 'a name the server uses stays the server’s')
+  assert.deepEqual(ownOpts.mcpServers.mine, { type: 'http', url: 'https://e.com/mcp', headers: undefined }, 'the admin’s sign-in never reaches someone’s own connector')
+  assert.equal(ownOpts.mcpServers.tool, undefined, 'a program of theirs never runs as the server')
+  assert.equal(ownOpts.mcpServers.off, undefined)
+  assert.deepEqual(ownOpts.plugins, [{ type: 'local', path: '/data/web/own/u1' }])
+  m.setPersonal(() => null)
+  assert.equal((m as any).get(m.create(cwd).id).buildOptions().plugins, undefined)
   // DeepSeek chats: told about the skills, and get plugins' MCP servers and the token too
   st._s.settings = { ...st._s.settings, loadUserSettings: true, defaultEngine: 'deepseek' }
   const ds = m.create(cwd)
@@ -2374,6 +2602,10 @@ async function serverMode(): Promise<void> {
   assert.equal(checkCall('admin', 'consoleKey:save', ['k'], scope), null)
   assert.match(checkCall('member', 'consoleKey:save', ['k'], scope)!, /Only an admin/)
   assert.match(checkCall('member', 'settings:set', [{}], scope)!, /Only an admin/)
+  // members see and use the server's plugins, skills and connectors; changing them, and reading Claude Code's own connector config, stays the admin's
+  for (const ch of ['skills:list', 'plugins:state', 'mcp:toggle']) assert.equal(checkCall('member', ch, ch === 'mcp:toggle' ? ['mine', 'x', false] : [], scope), null, `${ch} for a member`)
+  for (const ch of ['skills:save', 'plugins:action', 'mcp:test', 'mcp:claudeCode']) assert.match(checkCall('member', ch, [], scope)!, /Only an admin/, `${ch} for a member`)
+  assert.match(checkCall('guest', 'skills:list', [], scope)!, /only use their own chats/)
   for (const role of ['admin', 'member', 'guest'] as const) {
     assert.match(checkCall(role, 'chat:send', [{ sessionId: 'theirs' }], scope)!, /someone else/, `${role}: chats are private`)
     assert.match(checkCall(role, 'sessions:history', ['theirs'], scope)!, /someone else/)
@@ -2508,6 +2740,30 @@ async function serverMode(): Promise<void> {
     const down = new UpdateCheck('1.16.0', 'x', fakeFetch({}, 503))
     await down.check()
     assert.ok(!down.available && /503/.test(down.state.error ?? ''))
+
+    // the desktop app updating itself: the installer, AppImage and .deb replace themselves; the rest only hear of it
+    const env = (o: Partial<UpdateEnv>): UpdateEnv => ({ platform: 'win32', packaged: true, server: false, test: false, execPath: 'C:\\Photon\\Photon.exe', ...o })
+    assert.equal(installKind(env({ hasUninstaller: true })), 'nsis')
+    assert.equal(installKind(env({})), 'portable', 'the unzipped Windows copy has no uninstaller')
+    assert.equal(installKind(env({ platform: 'linux', execPath: '/tmp/.mount_x/localclaude', appImage: '/home/a/Photon-1.0.0.AppImage' })), 'appimage')
+    assert.equal(installKind(env({ platform: 'linux', execPath: '/opt/Photon/localclaude', packageType: 'deb\n' })), 'deb')
+    assert.equal(installKind(env({ platform: 'linux', execPath: '/home/a/Photon-1.0.0/localclaude', packageType: 'deb' })), 'portable', 'the tar.gz can carry the .deb’s package-type file')
+    assert.equal(installKind(env({ platform: 'darwin', execPath: '/Applications/Photon.app/Contents/MacOS/Photon' })), 'mac')
+    assert.deepEqual(updatePlan(env({ hasUninstaller: true }), 'auto'), { how: 'self', autoDownload: true, kind: 'nsis' })
+    assert.deepEqual(updatePlan(env({ hasUninstaller: true }), 'notify'), { how: 'self', autoDownload: false, kind: 'nsis' }, 'notify: said, not downloaded')
+    assert.equal(updatePlan(env({ platform: 'linux', execPath: '/x/localclaude' }), 'auto').how, 'notify', 'the portable tar.gz only hears of it')
+    assert.equal(updatePlan(env({ platform: 'darwin' }), 'auto').how, 'notify', 'the Mac app isn’t signed, so it only hears of it')
+    assert.equal(updatePlan(env({ hasUninstaller: true }), 'off').how, 'none')
+    assert.equal(updatePlan(env({ hasUninstaller: true, server: true }), 'auto').how, 'none', 'never in server mode')
+    assert.equal(updatePlan(env({ hasUninstaller: true, packaged: false }), 'auto').how, 'none', 'never in development')
+    assert.equal(updatePlan(env({ hasUninstaller: true, test: true }), 'auto').how, 'none', 'never in tests')
+    assert.match(updatePlan(env({ hasUninstaller: true }), 'auto', false).why ?? '', /admin/, 'the admin turned it off')
+    assert.equal(cleanUpdateMode('notify'), 'notify')
+    assert.equal(cleanUpdateMode('nonsense'), 'auto')
+    const st = (o: Partial<AppUpdateStatus>): AppUpdateStatus => ({ mode: 'auto', allowed: true, supported: true, how: 'self', kind: 'nsis', state: 'idle', current: '1.0.0', releaseUrl: 'x', ...o })
+    assert.equal(updateLine(st({ state: 'ready', latest: '1.1.0' })), 'Photon 1.1.0 is ready. Restart to update.')
+    assert.match(updateLine(st({ how: 'notify', kind: 'portable', state: 'available', latest: '1.1.0' })), /release page/)
+    assert.equal(updateLine(st({ state: 'downloading', latest: '1.1.0', percent: 42.4 })), 'Downloading Photon 1.1.0… 42%')
 
     const text = metricsText([
       { name: 'lc_up', help: 'Up.', type: 'gauge', values: [{ value: 1 }] },
@@ -2697,12 +2953,117 @@ async function serverMode(): Promise<void> {
   console.log('✓ server mode: 2FA codes, passwords, accounts, roles, invite and reset links, devices, approval, timeouts, usage and limits, audit log, passkeys, request limits, private chats and sharing, server backups, update check, metrics, sessions, lockout, undefined over the wire')
 }
 
+async function ownExtensions(): Promise<void> {
+  // what someone other than an admin sees of the server's connectors: names and kinds, no command lines, tokens or keys
+  assert.deepEqual(publicConnector({ type: 'stdio', command: '/usr/bin/npx', args: ['-y', 'x', '--token', 'sekrit'], env: { API_KEY: 'k' }, enabled: false }), { type: 'stdio', command: 'npx', enabled: false })
+  assert.deepEqual(publicConnector({ type: 'http', url: 'https://mcp.example.com/v1?key=sekrit#x', headers: { Authorization: 'Bearer t' } }), { type: 'http', url: 'https://mcp.example.com/v1' })
+  // their own secrets go back masked, and a masked value keeps what was saved
+  const saved = { type: 'http' as const, url: 'https://a.example/mcp', headers: { Authorization: 'Bearer real', 'X-Team': 'blue' } }
+  const masked = maskConnector(saved)
+  assert.deepEqual(masked.headers, { Authorization: OWN_SECRET, 'X-Team': OWN_SECRET })
+  assert.deepEqual(unmaskConnector({ ...masked, headers: { Authorization: OWN_SECRET, 'X-Team': 'red', 'X-New': OWN_SECRET } }, saved).headers, { Authorization: 'Bearer real', 'X-Team': 'red' }, 'kept, changed, and a mask with nothing behind it dropped')
+  assert.equal(unmaskConnector(masked, undefined).headers, undefined, 'a mask never borrows another connector’s value')
+  assert.match(ownConnectorProblem('x', { type: 'stdio', command: 'npx' }, { isolated: false, taken: [], existing: [] })!, /Linux user of your own/)
+  assert.equal(ownConnectorProblem('x', { type: 'stdio', command: 'npx', args: ['-y'] }, { isolated: true, taken: [], existing: [] }), null)
+  assert.match(ownConnectorProblem('memory', { type: 'http', url: 'https://a.example' }, { isolated: true, taken: PHOTON_CONNECTORS, existing: [] })!, /already used/)
+  assert.match(ownConnectorProblem('a b', { type: 'http', url: 'https://a.example' }, { isolated: true, taken: [], existing: [] })!, /letters, numbers/)
+  assert.match(ownConnectorProblem('x', { type: 'http', url: 'file:///etc/passwd' }, { isolated: true, taken: [], existing: [] })!, /https/)
+  assert.match(ownConnectorProblem('x', { type: 'http', url: 'https://a.example', headers: { A: 1 } }, { isolated: true, taken: [], existing: [] })!, /text/)
+  assert.deepEqual(cleanConnector({ type: 'http', url: ' https://a.example ', extra: 1 } as McpServerEntry), { type: 'http', url: 'https://a.example', enabled: true }, 'unknown fields dropped')
+
+  // the server's side: skills in a plugin folder of theirs, connectors in the (here in-memory) encrypted store
+  const dataDir = mkdtempSync(join(tmpdir(), 'lc-own-'))
+  const kept = new Map<string, Record<string, McpServerEntry>>()
+  let serverNames = ['github']
+  const own = new OwnExtensions({
+    dataDir,
+    store: { getOwnConnectors: (id) => ({ ...(kept.get(id) ?? {}) }), setOwnConnectors: (id, v) => void kept.set(id, v) },
+    serverConnectors: () => serverNames
+  })
+  const sam = { userId: 'u1', runAs: null }
+  const kim = { userId: 'u2', runAs: null }
+  assert.deepEqual(own.forChat(sam, true), { mcpServers: {}, plugins: [] }, 'nothing of their own yet')
+  assert.equal(own.saveSkill(sam, { name: 'Bad Name', description: 'x', body: '' }).ok, false)
+  assert.equal(own.saveSkill(sam, { name: 'notes', description: '', body: '' }).ok, false, 'needs what it is for')
+  const v0 = own.version('u1')
+  assert.deepEqual(own.saveSkill(sam, { name: 'weekly-report', description: 'Write my weekly report', body: 'Use the git log.' }), { ok: true })
+  assert.ok(own.version('u1') > v0, 'a change restarts their chats')
+  assert.deepEqual(own.skills(sam), [{ name: 'weekly-report', description: 'Write my weekly report' }])
+  assert.deepEqual(own.skills(kim), [], 'someone else sees none of them')
+  const root = join(dataDir, 'web', 'own', 'u1')
+  assert.equal(JSON.parse(readFileSync(join(root, '.claude-plugin', 'plugin.json'), 'utf8')).name, OWN_SKILLS_PLUGIN)
+  assert.deepEqual(own.forChat(sam, true).plugins, [{ type: 'local', path: root }], 'their chats load the folder')
+  assert.deepEqual(own.forChat(kim, true).plugins, [])
+  const read = own.readSkill(sam, 'weekly-report')
+  assert.ok(!('error' in read) && read.body.trim() === 'Use the git log.')
+  assert.ok('error' in own.readSkill(sam, '../u2'), 'only a skill name, never a path')
+  assert.match(String((own.saveSkill(sam, { name: 'weekly-report', description: 'again', body: '' }) as { error?: string }).error), /already have/)
+  // rename: the old folder goes
+  assert.deepEqual(own.saveSkill(sam, { name: 'week-report', description: 'Write my weekly report', body: 'b', original: 'weekly-report' }), { ok: true })
+  assert.deepEqual(own.skills(sam).map((x) => x.name), ['week-report'])
+  // a link in their folder is never followed (the server never reads a file through it)
+  mkdirSync(join(root, 'skills', 'sneaky'), { recursive: true })
+  symlinkSync('/etc/hostname', join(root, 'skills', 'sneaky', 'SKILL.md'))
+  assert.deepEqual(own.skills(sam).map((x) => x.name), ['week-report'])
+  assert.ok('error' in own.readSkill(sam, 'sneaky'))
+  assert.equal(own.deleteSkill(sam, 'week-report').ok, true)
+  assert.equal(own.deleteSkill(sam, '../../x').ok, false)
+  assert.deepEqual(own.forChat(sam, true).plugins, [], 'no skills left: no folder')
+
+  // connectors: names the server or Photon uses are taken; a local command needs their own Linux user
+  assert.match(String((own.saveConnector(sam, 'github', { type: 'http', url: 'https://x.example' }) as { error?: string }).error), /already used/)
+  assert.match(String((own.saveConnector(sam, 'memory', { type: 'http', url: 'https://x.example' }) as { error?: string }).error), /already used/)
+  assert.match(String((own.saveConnector(sam, 'tool', { type: 'stdio', command: 'cat', args: ['/etc/passwd'] }) as { error?: string }).error), /Linux user/)
+  assert.deepEqual(own.saveConnector(sam, 'linear', { type: 'http', url: 'https://mcp.linear.app/mcp', headers: { Authorization: 'Bearer lin_123' } }), { ok: true })
+  {
+    const state = await own.state(sam)
+    assert.equal(state.isolated, false)
+    assert.equal(state.plugins, undefined, 'no plugins without a Linux user of their own')
+    assert.deepEqual(state.connectors.linear.headers, { Authorization: OWN_SECRET }, 'the token never goes back to the browser')
+    assert.ok(state.taken.includes('github') && state.taken.includes('memory'))
+    assert.deepEqual((await own.state(kim)).connectors, {}, 'someone else sees none of them')
+    // saved again from the masked form: the token stays
+    assert.deepEqual(own.saveConnector(sam, 'linear-app', state.connectors.linear, 'linear'), { ok: true })
+    assert.deepEqual(kept.get('u1'), { 'linear-app': { type: 'http', url: 'https://mcp.linear.app/mcp', headers: { Authorization: 'Bearer lin_123' }, enabled: true } })
+    // what their chat gets: only while connectors are on for them, never a switched-off one or one the server now uses
+    assert.deepEqual(Object.keys(own.forChat(sam, true).mcpServers), ['linear-app'])
+    assert.deepEqual(own.forChat(sam, false).mcpServers, {}, 'connectors off for them: none of their own either')
+    assert.deepEqual(own.toggleConnector(sam, 'linear-app', false), { ok: true })
+    assert.deepEqual(own.forChat(sam, true).mcpServers, {})
+    own.toggleConnector(sam, 'linear-app', true)
+    serverNames = ['github', 'linear-app']
+    assert.deepEqual(own.forChat(sam, true).mcpServers, {}, 'a name the server took stays the server’s')
+    serverNames = ['github']
+    // a stored local command (from when they had their own Linux user) never runs as the server
+    kept.set('u1', { ...kept.get('u1'), tool: { type: 'stdio', command: 'cat', args: [] } })
+    assert.deepEqual(Object.keys(own.forChat(sam, true).mcpServers), ['linear-app'])
+    assert.equal(own.removeConnector(kim, 'linear-app').ok, false, 'only their own')
+    assert.equal(own.removeConnector(sam, 'linear-app').ok, true)
+    // plugins need their own Linux user
+    assert.match((await own.pluginAction(sam, { kind: 'install', id: 'x@y' })).message, /Linux user/)
+    assert.match(String((await own.availablePlugins(sam)).error), /Linux user/)
+    // limits
+    for (let i = 0; i < OWN_LIMITS.connectors; i++) own.saveConnector(kim, `c${i}`, { type: 'http', url: 'https://x.example' })
+    assert.match(String((own.saveConnector(kim, 'one-more', { type: 'http', url: 'https://x.example' }) as { error?: string }).error), /up to/)
+    // a removed account takes its own things with it
+    own.saveSkill(sam, { name: 'keep', description: 'x', body: '' })
+    own.forget('u1')
+    assert.equal(existsSync(root), false)
+    assert.deepEqual(kept.get('u1'), {})
+    rmSync(dataDir, { recursive: true, force: true })
+    console.log('✓ own skills, plugins and connectors: only theirs, secrets masked, local commands and plugins only as their own Linux user, server names stay the server’s, links never followed')
+  }
+}
+
 function featureAccess(): void {
   const dir = mkdtempSync(join(tmpdir(), 'lc-features-'))
   const file = join(dir, 'features.json')
   const p = new FeaturePolicy(file)
-  // everything on by default; guests start without what they can't use anyway
-  assert.ok(FEATURE_KEYS.every((k) => p.resolve('member', 'u1').features[k]))
+  // everything on by default, except people's own skills, plugins and connectors (off until an admin turns them on);
+  // guests start without what they can't use anyway
+  assert.ok(FEATURE_KEYS.every((k) => k === 'ownExtensions' || p.resolve('member', 'u1').features[k]))
+  for (const role of ['admin', 'member', 'guest'] as const) assert.equal(p.resolve(role, 'u1').features.ownExtensions, false, `own extensions start off for ${role}`)
+  assert.equal(featureOfCall('own:saveConnector', ['x', {}]), 'ownExtensions')
   assert.equal(p.resolve('guest', 'g1').features.projects, false)
   assert.equal(p.resolve('guest', 'g1').features.voice, true)
   assert.equal(p.resolve('guest', 'g1').features.voiceGemini, false, 'guests’ recordings stay here unless the admin says otherwise')
@@ -3049,6 +3410,7 @@ await signInChoices()
 await consoleKeyBilling()
 await deepseekEngine()
 await opencodeEngine()
+await companyModel()
 await acpRewind()
 await subscriptionToken()
 // ---------------------------------------------------------------- Web Push (browser version notifications)
@@ -3272,6 +3634,8 @@ await checkpointsAndRewind()
 await cliEnginesTest()
 await slashCommandOutput()
 await computerUseOption()
+await nativeBinaryChoice()
+await claudeOptions()
 await codingAgentOptions()
 diffHelpers()
 await artifactTool()
@@ -3480,6 +3844,7 @@ await extensionsAndConnectors()
 designMode()
 streamingJson()
 featureAccess()
+await ownExtensions()
 separateLinuxUsers()
 await chatExtras()
 await schedulesAndResearch()
@@ -4047,6 +4412,86 @@ async function voiceChat(): Promise<void> {
   assert.equal(asWav(wavFromFloat(new Float32Array(10), 8000).toString('base64')).readUInt32LE(24), 8000, 'a WAV file stays as it is')
   rmSync(dir, { recursive: true, force: true })
 
+  // our own speech server: off until the admin sets an address; one OpenAI-style call per piece; down → the device reads
+  assert.equal(speechServerUrl('inblrpc0025:8179'), 'http://inblrpc0025:8179/v1/audio/speech')
+  assert.equal(speechServerUrl('http://10.0.0.5:8179/v1/'), 'http://10.0.0.5:8179/v1/audio/speech')
+  assert.equal(speechServerUrl('https://tts.example/api/speak?x=1'), 'https://tts.example/api/speak')
+  assert.equal(speechServerUrl('ftp://x'), undefined)
+  assert.equal(speechServerUrl('http://u:p@x'), undefined)
+  assert.equal(speechServerUrl(''), undefined)
+  assert.equal(replyVoiceFor('server', { voiceChatServer: false }, true), 'device')
+  assert.equal(replyVoiceFor('server', { voiceChatServer: true }, true, false), 'device', 'no address, no server')
+  assert.equal(replyVoiceFor('server', { voiceChatServer: true }, false), 'server')
+  assert.equal(voiceChatSettings({ serverVoice: 'bm_george', serverTamilVoice: 'Kavitha' }).serverVoice, 'bm_george')
+  assert.equal(voiceChatSettings({ serverVoice: 'evil voice' }).serverVoice, 'af_heart')
+  assert.deepEqual(replyVoiceName('server', voiceChatSettings({ serverTamilVoice: 'Kavitha' })), { voice: 'af_heart', tamilVoice: 'Kavitha', malayalamVoice: 'Anjali' })
+  assert.equal(voiceChatSettings({ serverMalayalamVoice: 'Harish' }).serverMalayalamVoice, 'Harish')
+  assert.equal(voiceChatSettings({ serverMalayalamVoice: 'Jaya' }).serverMalayalamVoice, 'Anjali', 'only Malayalam speakers')
+  // a voice for each language: off until picked; Supertonic only for English; a voice you may not use keeps the main one
+  assert.equal(scriptLanguage('ശരി, നാളെ കാണാം.'), 'ml')
+  assert.equal(scriptLanguage('சரி டா.'), 'ta')
+  assert.equal(scriptLanguage('Okay.'), 'en')
+  assert.deepEqual(voiceChatSettings({}).byLanguage, {})
+  assert.deepEqual(voiceChatSettings({ byLanguage: { ml: 'server', ta: 'local' as never, en: 'nope' as never } }).byLanguage, { ml: 'server' })
+  const byLang = voiceChatSettings({ byLanguage: { ml: 'server', ta: 'gemini' } })
+  const allOn = { voiceChatServer: true, voiceChatGemini: true, voiceChatByLanguage: true }
+  assert.deepEqual(languageVoices(byLang, 'device', allOn, true), { en: 'device', ta: 'gemini', ml: 'server' })
+  assert.deepEqual(languageVoices(byLang, 'device', { ...allOn, voiceChatByLanguage: false }, true), { en: 'device', ta: 'device', ml: 'device' }, 'admin switched it off')
+  assert.deepEqual(languageVoices(byLang, 'local', { ...allOn, voiceChatServer: false }, false), { en: 'local', ta: 'local', ml: 'local' }, 'not allowed: the main voice')
+  assert.deepEqual(speechParts('Hello. ശരി.', { en: 'server', ta: 'server', ml: 'server' }), [{ text: 'Hello. ശരി.', reply: 'server' }], 'one voice: one part')
+  assert.deepEqual(speechParts('Hello there. ശരി. நன்றி டா. Bye!', { en: 'device', ta: 'server', ml: 'server' }), [
+    { text: 'Hello there.', reply: 'device', lang: 'en' },
+    { text: 'ശരി. நன்றி டா.', reply: 'server', lang: undefined },
+    { text: 'Bye!', reply: 'device', lang: 'en' }
+  ])
+  assert.deepEqual(speechParts('ശരി.\n\nOkay', { en: 'device', ta: 'device', ml: 'server' }), [
+    { text: 'ശരി.', reply: 'server', lang: 'ml' },
+    { text: 'Okay', reply: 'device', lang: 'en' }
+  ])
+  assert.deepEqual(replyVoiceName('gemini', voiceChatSettings({})), { voice: 'Kore' })
+  let address: string | undefined
+  const sCalls: { url: string; init?: RequestInit }[] = []
+  let sAnswer: () => Response = () => new Response(wavFromFloat(new Float32Array(240), 24_000))
+  const srv = new Tts({
+    cacheDir: tmpdir(),
+    server: () => address,
+    fetch: (async (url: string | URL, init?: RequestInit) => {
+      sCalls.push({ url: String(url), init })
+      if (String(url).endsWith('/health')) return new Response(JSON.stringify({ ok: true, tamil: true }))
+      return sAnswer()
+    }) as unknown as typeof fetch
+  })
+  assert.equal(srv.status().server, false)
+  const none = await srv.speak('Hello', 'server')
+  assert.equal(none.via, 'device')
+  assert.match(none.note ?? '', /No speech server/)
+  assert.deepEqual(await srv.checkServer(), { ok: false, ms: 0, error: 'Set the server’s address first.' })
+  address = 'inblrpc0025:8179'
+  assert.equal(srv.status().server, true)
+  const spoken = await srv.speak('வணக்கம். Hello!', 'server', 'am_michael', 1.15, 'Kavitha')
+  assert.equal(spoken.via, 'server')
+  assert.equal(Buffer.from(spoken.audio, 'base64').toString('ascii', 0, 4), 'RIFF')
+  assert.equal(sCalls.at(-1)!.url, 'http://inblrpc0025:8179/v1/audio/speech')
+  assert.deepEqual(JSON.parse(String(sCalls.at(-1)!.init!.body)), { model: 'photon', input: 'வணக்கம். Hello!', voice: 'am_michael', tamil_voice: 'Kavitha', malayalam_voice: 'Anjali', speed: 1.15, response_format: 'wav' })
+  await srv.speak('ശരി.', 'server', undefined, 1, undefined, 'Harish')
+  assert.equal(JSON.parse(String(sCalls.at(-1)!.init!.body)).malayalam_voice, 'Harish')
+  await srv.speak('Hi', 'server', 'not-a-voice', 1, '<script>')
+  const odd = JSON.parse(String(sCalls.at(-1)!.init!.body))
+  assert.equal(odd.voice, 'af_heart', 'only known voices are sent')
+  assert.equal(odd.tamil_voice, 'Jaya')
+  assert.equal(odd.malayalam_voice, 'Anjali')
+  const checked = await srv.checkServer()
+  assert.equal(checked.ok, true)
+  assert.equal(checked.tamil, true)
+  assert.ok(sCalls.some((c) => c.url === 'http://inblrpc0025:8179/health'))
+  sAnswer = () => new Response('nope', { status: 404 })
+  const lost = await srv.speak('Hello', 'server')
+  assert.equal(lost.via, 'device')
+  assert.match(lost.note ?? '', /isn’t at that address/)
+  sAnswer = () => new Response('{"not":"audio"}')
+  assert.match((await srv.speak('Hello', 'server')).note ?? '', /sent no audio/)
+  assert.equal((await srv.checkServer()).ok, false)
+
   // an admin decides: voice chat and Gemini's voice are features; without Gemini, the device reads
   assert.equal(featureOfCall('voice:speak', ['hi', 'local']), 'voiceChat')
   assert.equal(featureOfCall('voice:prepareTts', []), 'voiceChat')
@@ -4056,6 +4501,9 @@ async function voiceChat(): Promise<void> {
   assert.equal(featureArgs('voice:speak', ['hi', 'gemini', 'Kore'], noGemini)[1], 'device')
   assert.equal(featureArgs('voice:speak', ['hi', 'local'], noGemini)[1], 'local')
   assert.equal(featureArgs('voice:speak', ['hi', 'openai'], all)[1], 'device')
+  const noServer = { ...all, features: { ...all.features, voiceChatServer: false } }
+  assert.equal(featureArgs('voice:speak', ['hi', 'server', 'af_heart', 1, 'Jaya'], all)[1], 'server')
+  assert.deepEqual(featureArgs('voice:speak', ['hi', 'server', 'af_heart', 1, 'Jaya'], noServer), ['hi', 'device', 'af_heart', 1, 'Jaya'])
   console.log('✓ voice chat: replies read a sentence at a time, hears when you start and stop, echo isn’t you; Photon’s voice loaded once, Gemini where allowed, the device’s voice when either fails')
 }
 
@@ -4670,6 +5118,7 @@ async function liveSyncAndBrowserSignIn(): Promise<void> {
   assert.ok(!allowedRedirect('http://127.0.0.1/callback'), 'a port is needed')
   assert.ok(!allowedRedirect('http://evil.example:80/cb'))
   assert.ok(allowedRedirect('vscode://partham20.photon/auth') && allowedRedirect('vscode-insiders://x/y') && allowedRedirect('cursor://x/y'))
+  assert.ok(allowedRedirect('vscodium://x/y') && allowedRedirect('code-oss://x/y') && allowedRedirect('positron://x/y') && allowedRedirect('windsurf://x/y'))
   assert.ok(allowedRedirect('https://vscode.dev/callback') && allowedRedirect('https://abc-123.github.dev/cb'))
   assert.ok(!allowedRedirect('https://evil.example/cb') && !allowedRedirect('https://vscode.dev.evil.example/cb'))
   assert.ok(allowedRedirect('https://chat.example.com/x', 'https://chat.example.com') && !allowedRedirect('https://chat.example.com/x'))
@@ -4813,6 +5262,10 @@ function separateLinuxUsers(): void {
   // their programs get their own home and Claude folder, and none of the server's own secrets
   const env = personEnv(r, { PATH: '/bin', LOCALCLAUDE_SECRET: 's', LOCALCLAUDE_SECRET_FILE: '/f', HOME: '/data/home', CLAUDE_CONFIG_DIR: '/data/home/.claude', CLAUDE_CODE_OAUTH_TOKEN: 't', XDG_CONFIG_HOME: '/x', TMPDIR: '/data/tmp', GONE: undefined })
   assert.deepEqual(env, { PATH: '/bin', HOME: r.home, CLAUDE_CONFIG_DIR: '/workspace/users/alice/.claude', CLAUDE_CODE_OAUTH_TOKEN: 't', USER: 'photon-alice', LOGNAME: 'photon-alice' })
+  // the config Photon writes for each OpenCode chat goes through; the server's own OpenCode config doesn't
+  const oc = personEnv(r, { OPENCODE_CONFIG: '/srv/opencode.json', OPENCODE_CONFIG_DIR: '/srv', OPENCODE_CONFIG_CONTENT: '{"model":"company/q"}' })
+  assert.equal(oc.OPENCODE_CONFIG_CONTENT, '{"model":"company/q"}')
+  assert.ok(!('OPENCODE_CONFIG' in oc) && !('OPENCODE_CONFIG_DIR' in oc))
   assert.deepEqual(wrapCommand(r, 'git', ['status'], '/workspace/users/alice/p/'), { bin: r.helper, args: ['exec', '50001', '/workspace/users/alice/p', 'git', 'status'] })
   assert.deepEqual(wrapCommand(r, 'claude', [], ''), { bin: r.helper, args: ['exec', '50001', r.home, 'claude'] })
   // the helper's settings, as the entrypoint writes them

@@ -2,12 +2,26 @@
 // run on the CPU here (on the server, in the browser version) with transformers.js, downloaded once from
 // Hugging Face into Photon's data folder. Gemini reads replies in many languages with the Gemini key the
 // admin added for voice typing; only then does the reply's text leave this computer. The device's own
-// voices need nothing from here. When Supertonic or Gemini can't speak, the answer says so and the app
+// voices need nothing from here. "Our own speech server" is a computer on the network that the admin set up
+// (tools/speech-server: Kokoro for English, Indic Parler for Tamil), reached with an OpenAI-style
+// /v1/audio/speech call; only then does the text go to that computer. When Supertonic, Gemini or the server can't speak, the answer says so and the app
 // falls back to the device's voice, so a reply is never lost.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { log } from './log'
-import { DEFAULT_GEMINI_TTS_MODEL, LOCAL_VOICES, MAX_SPEAK_CHARS, SUPERTONIC_MODEL, type ReplyVoice, type SpokenAudio, type TtsStatus } from '../shared/voiceChat'
+import {
+  DEFAULT_GEMINI_TTS_MODEL,
+  LOCAL_VOICES,
+  MAX_SPEAK_CHARS,
+  SERVER_MALAYALAM_VOICES,
+  SERVER_TAMIL_VOICES,
+  SERVER_VOICES,
+  SUPERTONIC_MODEL,
+  speechServerUrl,
+  type ReplyVoice,
+  type SpokenAudio,
+  type TtsStatus
+} from '../shared/voiceChat'
 
 /** Supertonic as transformers.js loads it: text in, audio out. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -82,6 +96,8 @@ export function asWav(b64: string, rate = 24_000): Buffer {
 }
 
 const CLOUD_TIMEOUT_MS = 30_000
+/** a long Tamil sentence can take a while on a small card */
+const SERVER_TIMEOUT_MS = 45_000
 
 export class Tts {
   private synth: Synth | null = null
@@ -100,6 +116,8 @@ export class Tts {
       geminiKey?: () => string | undefined
       /** the admin's choice of Gemini speech model (empty for the default) */
       geminiModel?: () => string | undefined
+      /** our own speech server's address, as the admin typed it (empty: none) */
+      server?: () => string | undefined
       /** tests: stand in for the network and for loading Supertonic */
       fetch?: typeof fetch
       loader?: (onProgress: (file: string, loaded: number, total: number) => void, cacheDir: string) => Promise<Synth>
@@ -113,7 +131,8 @@ export class Tts {
     return {
       local: this.synth ? 'ready' : this.loading ? 'loading' : this.error ? 'error' : 'not-downloaded',
       progress: this.loading && total ? Math.min(1, done / total) : undefined,
-      error: this.loading ? undefined : this.error
+      error: this.loading ? undefined : this.error,
+      server: !!speechServerUrl(this.o.server?.())
     }
   }
 
@@ -121,7 +140,7 @@ export class Tts {
    * Text to speech. `voice` is Supertonic's (F1, M1) or Gemini's (Kore…). Anything that can't be
    * spoken here comes back as "use the device's voice", with a note saying why.
    */
-  async speak(text: string, provider: ReplyVoice, voice?: string, speed = 1): Promise<SpokenAudio> {
+  async speak(text: string, provider: ReplyVoice, voice?: string, speed = 1, tamilVoice?: string, malayalamVoice?: string): Promise<SpokenAudio> {
     const t = typeof text === 'string' ? text.trim().slice(0, MAX_SPEAK_CHARS) : ''
     const sp = typeof speed === 'number' && speed >= 0.5 && speed <= 2 ? speed : 1
     if (!t || provider === 'device') return { audio: '', mime: '', via: 'device' }
@@ -134,6 +153,17 @@ export class Tts {
         log('warn', `[tts] Gemini: ${e instanceof Error ? e.message : String(e)}`)
         const why = e instanceof SpeakError ? e.reason : 'couldn’t be reached'
         return { audio: '', mime: '', via: 'device', note: `Gemini ${why}, so your device’s voice reads this.` }
+      }
+    }
+    if (provider === 'server') {
+      const url = speechServerUrl(this.o.server?.())
+      if (!url) return { audio: '', mime: '', via: 'device', note: 'No speech server is set up on this Photon, so your device’s voice reads replies.' }
+      try {
+        return { audio: (await this.fromServer(url, t, voice, tamilVoice, sp, malayalamVoice)).toString('base64'), mime: 'audio/wav', via: 'server' }
+      } catch (e) {
+        log('warn', `[tts] speech server: ${e instanceof Error ? e.message : String(e)}`)
+        const why = e instanceof SpeakError ? e.reason : 'couldn’t be reached'
+        return { audio: '', mime: '', via: 'device', note: `The speech server ${why}, so your device’s voice reads this.` }
       }
     }
     try {
@@ -221,6 +251,47 @@ export class Tts {
     })
     this.chain = run.catch(() => undefined)
     return run
+  }
+
+  /** Admin: whether our own speech server answers, how fast, and whether it has Tamil and Malayalam. */
+  async checkServer(): Promise<{ ok: boolean; ms: number; tamil?: boolean; malayalam?: boolean; error?: string }> {
+    const url = speechServerUrl(this.o.server?.())
+    if (!url) return { ok: false, ms: 0, error: 'Set the server’s address first.' }
+    const t0 = Date.now()
+    try {
+      const res = await (this.o.fetch ?? fetch)(new URL('/health', url), { signal: AbortSignal.timeout(10_000) })
+      if (!res.ok) return { ok: false, ms: Date.now() - t0, error: `It answered HTTP ${res.status}.` }
+      const h = (await res.json().catch(() => ({}))) as { tamil?: unknown; malayalam?: unknown }
+      await this.fromServer(url, 'Hello.', undefined, undefined, 1)
+      return { ok: true, ms: Date.now() - t0, tamil: h.tamil === true, malayalam: h.malayalam === true }
+    } catch (e) {
+      return { ok: false, ms: Date.now() - t0, error: e instanceof SpeakError ? `It ${e.reason}.` : `It couldn’t be reached (${e instanceof Error ? e.message : String(e)}).` }
+    }
+  }
+
+  /** Our own speech server: OpenAI-style /v1/audio/speech, a WAV file back. */
+  private async fromServer(url: string, text: string, voice: string | undefined, tamilVoice: string | undefined, speed: number, malayalamVoice?: string): Promise<Buffer> {
+    const res = await (this.o.fetch ?? fetch)(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: 'photon',
+        input: text,
+        voice: SERVER_VOICES.some((v) => v.value === voice) ? voice : SERVER_VOICES[0].value,
+        tamil_voice: SERVER_TAMIL_VOICES.some((v) => v.value === tamilVoice) ? tamilVoice : SERVER_TAMIL_VOICES[0].value,
+        malayalam_voice: SERVER_MALAYALAM_VOICES.some((v) => v.value === malayalamVoice) ? malayalamVoice : SERVER_MALAYALAM_VOICES[0].value,
+        speed,
+        response_format: 'wav'
+      }),
+      signal: AbortSignal.timeout(SERVER_TIMEOUT_MS)
+    })
+    if (!res.ok) {
+      const body = await res.text().catch(() => '')
+      throw new SpeakError(`HTTP ${res.status}: ${body.slice(0, 300)}`, res.status === 404 ? 'isn’t at that address (check it)' : 'had a problem')
+    }
+    const buf = Buffer.from(await res.arrayBuffer())
+    if (buf.length < 44 || buf.toString('ascii', 0, 4) !== 'RIFF') throw new SpeakError('not a WAV file', 'sent no audio')
+    return buf
   }
 
   /** Gemini's speech model through the Interactions API. */

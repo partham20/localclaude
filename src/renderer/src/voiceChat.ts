@@ -1,10 +1,10 @@
 // Voice chat's ears and mouth. The microphone stays open; a voice-activity detector (shared/voiceChat)
 // hears when you start and stop talking, what you said is written out by voice typing's service, and
-// replies are read aloud piece by piece: by the device's own voice, or as audio from Photon's voice
-// or Gemini (played through the same audio context, so the browser's echo cancelling knows about it).
+// replies are read aloud piece by piece: by the device's own voice, or as audio from Photon's voice,
+// Gemini or our own speech server (played through the same audio context, so the browser's echo cancelling knows about it).
 // Talking over a reply stops it; if what was "heard" turns out to be the reply's own echo, it carries on.
 import { pcm16, speakableText, type VoiceProvider } from '../../shared/voice'
-import { Vad, isEcho, pickDeviceVoice, resampleTo16k, type ReplyVoice } from '../../shared/voiceChat'
+import { SPEECH_LANGS, Vad, isEcho, pickDeviceVoice, resampleTo16k, speechParts, type ReplyVoice, type SpeechLang } from '../../shared/voiceChat'
 import { api } from './api'
 
 export type EarPhase = 'starting' | 'listening' | 'hearing' | 'transcribing' | 'speaking' | 'error'
@@ -17,6 +17,12 @@ export interface VoiceChatOptions {
   /** the device voice's voiceURI, Photon's voice (F1, M1) or Gemini's (Kore…) */
   deviceVoice?: string
   voice?: string
+  /** the speech server's Tamil and Malayalam voices (Jaya…, Anjali…) */
+  tamilVoice?: string
+  malayalamVoice?: string
+  /** a different reply voice for some languages (shared/voiceChat languageVoices), and its voice names */
+  voices?: Record<SpeechLang, ReplyVoice>
+  namesFor?: (r: ReplyVoice) => { voice?: string; tamilVoice?: string; malayalamVoice?: string }
   speed: number
   silenceMs: number
   bargeIn: boolean
@@ -52,6 +58,9 @@ export const voiceChatSupported = (): boolean =>
 
 interface Piece {
   text: string
+  /** who reads it, and its language when that's known (for the device's voice) */
+  reply: ReplyVoice
+  lang?: SpeechLang
   /** audio from the computer or server, fetched as soon as the piece is queued */
   audio?: Promise<{ buf: AudioBuffer | null; note?: string }>
 }
@@ -73,6 +82,8 @@ export class VoiceChatEngine {
   private noted = new Set<string>()
   private deviceVoices: SpeechSynthesisVoice[] = []
   private reply: ReplyVoice
+  /** the device has no voices: Photon's voice reads what it would have */
+  private noDevice = false
 
   constructor(
     private o: VoiceChatOptions,
@@ -114,9 +125,10 @@ export class VoiceChatEngine {
     this.analyser = ctx.createAnalyser()
     this.analyser.fftSize = 512
     this.analyser.connect(ctx.destination)
-    if (this.reply === 'device') await this.checkDeviceVoices()
+    const all = [this.reply, ...Object.values(this.o.voices ?? {})]
+    if (all.includes('device')) await this.checkDeviceVoices()
     // the first time, Photon's voice downloads: start now, while you talk
-    if (this.reply === 'local') void api.prepareTts().catch(() => {})
+    if (all.includes('local')) void api.prepareTts().catch(() => {})
     if (this.o.stt === 'local') void api.prepareVoice().catch(() => {})
     this.set('listening')
   }
@@ -153,7 +165,7 @@ export class VoiceChatEngine {
 
   /** How loud it is right now, 0..1: your voice while listening, the reply's while it's read. */
   level(): number {
-    if (this.phase === 'speaking' && this.analyser && this.playing && this.reply !== 'device') {
+    if (this.phase === 'speaking' && this.analyser && this.playing && this.playing.piece.reply !== 'device') {
       const d = new Uint8Array(this.analyser.fftSize)
       this.analyser.getByteTimeDomainData(d)
       let s = 0
@@ -185,9 +197,14 @@ export class VoiceChatEngine {
   say(markdown: string): void {
     const text = speakableText(markdown)
     if (!text || this.stopped) return
-    const piece: Piece = { text }
-    if (this.reply !== 'device') piece.audio = this.fetchAudio(text)
-    this.queue.push(piece)
+    const parts = this.o.voices ? speechParts(text, this.o.voices) : [{ text, reply: this.o.reply }]
+    for (const part of parts) {
+      // the main voice is what it became (Photon's, on a device with no voices)
+      const reply = part.reply === this.o.reply ? this.reply : part.reply === 'device' && this.noDevice ? 'local' : part.reply
+      const piece: Piece = { text: part.text, reply, lang: part.lang }
+      if (reply !== 'device') piece.audio = this.fetchAudio(part.text, reply)
+      this.queue.push(piece)
+    }
     this.pump()
   }
 
@@ -280,11 +297,11 @@ export class VoiceChatEngine {
     this.playing = { piece, stop }
     if (this.phase === 'listening') this.set('speaking')
     this.on.speaking(piece.text)
-    if (!piece.audio) return this.speakOnDevice(piece.text, finish, stopFns)
+    if (!piece.audio) return this.speakOnDevice(piece, finish, stopFns)
     void piece.audio.then(({ buf, note }) => {
       if (done) return
       if (note) this.note(note)
-      if (!buf || !this.ctx) return this.speakOnDevice(piece.text, finish, stopFns)
+      if (!buf || !this.ctx) return this.speakOnDevice(piece, finish, stopFns)
       const src = this.ctx.createBufferSource()
       src.buffer = buf
       src.connect(this.analyser ?? this.ctx.destination)
@@ -301,11 +318,13 @@ export class VoiceChatEngine {
     })
   }
 
-  private speakOnDevice(text: string, finish: () => void, stopFns: (() => void)[]): void {
+  private speakOnDevice(piece: Piece, finish: () => void, stopFns: (() => void)[]): void {
     if (!('speechSynthesis' in window) || !this.deviceVoiceOk()) return finish()
-    const u = new SpeechSynthesisUtterance(text)
-    const lang = this.o.language && this.o.language !== 'auto' ? this.o.language : navigator.language
-    const v = pickDeviceVoice(this.deviceVoices.length ? this.deviceVoices : window.speechSynthesis.getVoices(), lang, this.o.deviceVoice)
+    const u = new SpeechSynthesisUtterance(piece.text)
+    // a Tamil or Malayalam part gets a voice for its language, not the one picked for yours
+    const forLang = SPEECH_LANGS.find((l) => l.value === piece.lang)?.device
+    const lang = forLang || (this.o.language && this.o.language !== 'auto' ? this.o.language : navigator.language)
+    const v = pickDeviceVoice(this.deviceVoices.length ? this.deviceVoices : window.speechSynthesis.getVoices(), lang, forLang ? undefined : this.o.deviceVoice)
     if (v) {
       u.voice = v
       u.lang = v.lang
@@ -347,14 +366,16 @@ export class VoiceChatEngine {
 
   private noDeviceVoice(): void {
     if (this.o.localAllowed) {
-      this.reply = 'local'
+      if (this.reply === 'device') this.reply = 'local'
+      this.noDevice = true
       this.note('This device has no voices of its own, so Photon’s voice reads replies. The first time, it downloads once.')
       void api.prepareTts().catch(() => {})
     } else this.note('This device has no voices for reading replies aloud, so replies are shown only.')
   }
 
-  private fetchAudio(text: string): Promise<{ buf: AudioBuffer | null; note?: string }> {
-    return api.speak(text, this.reply, this.o.voice, this.o.speed).then(
+  private fetchAudio(text: string, reply: ReplyVoice): Promise<{ buf: AudioBuffer | null; note?: string }> {
+    const n = reply === this.o.reply ? this.o : (this.o.namesFor?.(reply) ?? {})
+    return api.speak(text, reply, n.voice, this.o.speed, n.tamilVoice, n.malayalamVoice).then(
       async (r) => {
         if (!r.audio || !this.ctx) return { buf: null, note: r.note }
         try {

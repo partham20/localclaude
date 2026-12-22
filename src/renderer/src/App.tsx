@@ -35,6 +35,7 @@ import type { ModInfo } from '../../shared/types'
 import { ChatView } from './components/ChatView'
 import { ArtifactsView, DesignsView, ExportDialog, ProjectView, ProjectsView, SchedulesView, SettingsDialog, SetupScreen, TerminalPanel } from './lazy'
 import { useFeatures } from './web/useFeatures'
+import { updateBridge, useAppUpdate } from './appUpdate'
 import { greeting } from './greeting'
 import { PHONE, useMedia } from './useMedia'
 import { canManage, useWebUser } from './web/useWebUser'
@@ -47,6 +48,7 @@ import { Spark } from './components/Spark'
 import { billsConsoleKey } from '../../shared/billing'
 import { ENGINES, engineLabel } from '../../shared/deepseek'
 import { CLI_ENGINES } from '../../shared/cliEngines'
+import { engineSetUp } from './engines'
 
 export interface SessionRuntime {
   status: 'idle' | 'running' | 'starting'
@@ -663,9 +665,29 @@ export default function App() {
     if (offeredUpdates.current || !settings || settings.engineUpdates === 'off' || !canManage(webUser)) return
     offeredUpdates.current = true
     const t = setTimeout(() => {
-      void api.engineUpdates().then((list) => {
+      void api.engineUpdates().then(async (list) => {
         const u = list[0]
-        if (!u) return
+        if (!u) {
+          // Claude Code itself: a newer one knows newer Claude models
+          const cc = await api.claudeCodeStatus().catch(() => null)
+          if (!cc?.updateAvailable || !cc.latest || !cc.canInstall) return
+          setToast({
+            text: `Claude Code ${cc.latest} is out (chats use ${cc.version ?? 'an older one'}). New Claude models show up once Claude Code knows them.`,
+            action: {
+              label: 'Update',
+              run: () => {
+                const off = api.onClaudeCodeInstall((e) => {
+                  if (e.type !== 'done') return
+                  off()
+                  setToast(e.ok ? { text: `Claude Code ${e.version} installed. Settings → Claude can go back to the one Photon came with.` } : { text: e.error ?? 'Claude Code couldn’t be updated.', error: true })
+                })
+                setToast({ text: 'Updating Claude Code…' })
+                void api.installClaudeCode(cc.latestSdk)
+              }
+            }
+          })
+          return
+        }
         const label = CLI_ENGINES[u.engine].label
         setToast({
           text: `${label} ${u.latest} is out (you have ${u.version}).${list.length > 1 ? ` ${CLI_ENGINES[list[1].engine].label} has an update too, in Settings.` : ''}`,
@@ -686,6 +708,31 @@ export default function App() {
     }, 8000)
     return () => clearTimeout(t)
   }, [settings, webUser])
+  // the desktop app itself: a new version downloaded and waiting for a restart (or out, where this copy can't
+  // update itself). Said once for each version; Settings → General → Updates keeps the buttons.
+  const appUpdate = useAppUpdate()
+  const toldUpdate = useRef('')
+  useEffect(() => {
+    const b = updateBridge()
+    if (!b || !appUpdate || !can.appUpdates || appUpdate.how === 'none') return
+    const key = `${appUpdate.state}:${appUpdate.latest}`
+    if (toldUpdate.current === key) return
+    if (appUpdate.state === 'ready') {
+      toldUpdate.current = key
+      setToast({ text: `Photon ${appUpdate.latest} is ready.`, action: { label: 'Restart to update', run: () => void b.restart() } })
+    } else if (appUpdate.state === 'available') {
+      toldUpdate.current = key
+      setToast(
+        appUpdate.how === 'self'
+          ? { text: `Photon ${appUpdate.latest} is out.`, action: { label: 'Download', run: () => void b.download() } }
+          : { text: `Photon ${appUpdate.latest} is out.`, action: { label: 'Open the download page', run: () => void b.openReleasePage() } }
+      )
+    }
+  }, [appUpdate, can.appUpdates])
+  // the installed app: what the admin allows this person and device (Admin → Features) reaches its updater
+  useEffect(() => {
+    if (api.isWeb) void updateBridge()?.setAllowed?.(can.appUpdates).catch(() => {})
+  }, [can.appUpdates])
   const [terminalOpen, setTerminalOpen] = useState(() => {
     try {
       return localStorage.getItem('photon.terminal.open') === '1'
@@ -835,15 +882,17 @@ export default function App() {
       ['account', 'Account & sign-in', 'key'],
       ['usage', 'Usage', 'sliders']
     ]
+    tabs.push(['claude', 'Claude: model, effort, thinking, Claude Code version', 'sparkle'])
     tabs.push(['deepseek', 'DeepSeek Harness', 'terminal'])
     tabs.push(['opencode', 'OpenCode', 'terminal'])
     tabs.push(['gemini', 'Gemini CLI', 'terminal'])
     tabs.push(['codex', 'Codex', 'terminal'])
+    tabs.push(['company', 'Company model', 'key'])
     for (const [tab, label, icon] of tabs) items.push({ id: `settings:${tab}`, title: `Settings: ${label}`, run: () => setSettingsOpen(tab), icon, group: 'Settings' })
     // switch harness: the chat you're in, and what new chats use
     const current = sessions.find((x) => x.id === activeId)
     if (current && !current.design) {
-      for (const to of ENGINES.map((e) => e.value).filter((v) => v !== (current.engine ?? 'claude')))
+      for (const to of ENGINES.map((e) => e.value).filter((v) => v !== (current.engine ?? 'claude') && (!settings || engineSetUp(v, settings))))
         items.push({
           id: 'engine:switch:' + to,
           title: `Switch harness: move this chat to ${engineLabel(to)}`,
@@ -858,7 +907,7 @@ export default function App() {
         })
     }
     if (settings) {
-      for (const next of ENGINES.map((e) => e.value).filter((v) => v !== settings.defaultEngine))
+      for (const next of ENGINES.map((e) => e.value).filter((v) => v !== settings.defaultEngine && engineSetUp(v, settings)))
         items.push({
           id: 'engine:default:' + next,
           title: `Switch harness: new chats use ${engineLabel(next)}`,

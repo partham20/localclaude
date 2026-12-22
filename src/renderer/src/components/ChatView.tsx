@@ -14,6 +14,7 @@ import { DEEPSEEK_EFFORTS, DEEPSEEK_MODELS, ENGINES, deepseekModelLabel, engineL
 import { OPENCODE_MODELS, opencodeModelLabel, opencodeProvider } from '../../../shared/opencode'
 import type { Engine } from '../../../shared/types'
 import { CLI_DEFAULT_MODELS, isCliEngine } from '../../../shared/cliEngines'
+import { companyModelMenu, companySettings } from '../../../shared/company'
 import { engineInMenu } from '../engines'
 import { ArtifactPanel, type PanelState } from './ArtifactPanel'
 import { ChoiceDialog } from './ChoiceDialog'
@@ -38,7 +39,7 @@ import { ContextRing, McpButton, Working } from './StatusWidgets'
 import { TaskBar, type Todo } from './TaskBar'
 import { useVoiceTyping, voiceSupported } from '../voice'
 import { voiceProviderFor } from '../../../shared/voice'
-import { PAUSES, replyVoiceFor, voiceChatSettings } from '../../../shared/voiceChat'
+import { PAUSES, languageVoices, replyVoiceFor, replyVoiceName, voiceChatSettings } from '../../../shared/voiceChat'
 import { VoiceChatEngine, voiceChatSupported, type EarPhase } from '../voiceChat'
 import { VoiceChat } from './VoiceChat'
 
@@ -280,6 +281,9 @@ export function ChatView(props: {
 
   const deepseek = meta.engine === 'deepseek'
   const opencode = meta.engine === 'opencode'
+  const company = meta.engine === 'company'
+  // the company model's menu: the models the admin listed (Settings → Company model)
+  const coModels = companyModelMenu(companySettings(props.settings))
   const [dsModels, setDsModels] = useState(DEEPSEEK_MODELS)
   const [ocModels, setOcModels] = useState(OPENCODE_MODELS)
   // Gemini CLI or Codex: the models a running chat listed
@@ -480,7 +484,9 @@ export function ChatView(props: {
         stt: voiceProviderFor(props.settings.voiceProvider, can),
         reply,
         deviceVoice: s.deviceVoice,
-        voice: reply === 'gemini' ? s.geminiVoice : s.localVoice,
+        ...replyVoiceName(reply, s),
+        voices: languageVoices(s, reply, can, true),
+        namesFor: (r) => replyVoiceName(r, s),
         speed: s.speed,
         silenceMs: PAUSES.find((p) => p.value === s.pause)?.ms ?? 1200,
         bargeIn: s.bargeIn,
@@ -636,12 +642,14 @@ export function ChatView(props: {
     ? deepseekModelLabel(meta.model || runtime.init?.model || '', dsModels)
     : opencode
       ? opencodeModelLabel(meta.model || runtime.init?.model || '', ocModels)
+      : company
+      ? (coModels.find((m) => m.value === (meta.model || runtime.init?.model))?.displayName ?? coModels[0]?.displayName ?? 'Company model')
       : meta.model
       ? (models.find((m) => m.value === meta.model)?.displayName ?? prettyModel(meta.model))
       : prettyModel(runtime.init?.model)
   const effortLabel = deepseek
     ? DEEPSEEK_EFFORTS.find((e) => e.value === props.settings.deepseekEffort && e.value)?.label
-    : opencode || cli === 'gemini'
+    : opencode || company || cli === 'gemini'
       ? undefined
       : EFFORTS.find((e) => e.value === props.settings.effort && e.value)?.label
 
@@ -772,6 +780,18 @@ export function ChatView(props: {
     ? [...engineEntries, { section: 'Model' }, ...cliEntries()]
     : opencode
     ? [...engineEntries, { section: 'Model' }, ...ocEntries()]
+    : company
+    ? [
+        ...engineEntries,
+        { section: 'Model' },
+        ...coModels.map((m, i) => ({
+          key: 'm:' + m.value,
+          label: m.displayName,
+          hint: m.description,
+          checked: meta.model ? meta.model === m.value : i === 0,
+          onSelect: () => void api.setModel(meta.id, m.value)
+        }))
+      ]
     : deepseek
     ? [
         ...engineEntries,
@@ -787,7 +807,20 @@ export function ChatView(props: {
         ...models.map((m) => ({ key: 'm:' + m.value, label: m.displayName, hint: m.description, checked: meta.model === m.value, onSelect: () => void api.setModel(meta.id, m.value) })),
         'divider',
         { section: 'Effort' },
-        ...EFFORTS.map((e) => ({ key: 'e:' + e.value, label: e.label, checked: props.settings.effort === e.value, onSelect: () => void props.onSettings({ effort: e.value }) }))
+        ...EFFORTS.map((e) => ({ key: 'e:' + e.value, label: e.label, checked: props.settings.effort === e.value, onSelect: () => void props.onSettings({ effort: e.value }) })),
+        'divider',
+        ...(can.webSearch && !design
+          ? [
+              {
+                key: 'web-search',
+                label: 'Web search',
+                hint: props.settings.webSearch === false ? 'Off: no searching or reading web pages' : 'Claude can search and read the web',
+                checked: props.settings.webSearch !== false,
+                onSelect: () => void props.onSettings({ webSearch: props.settings.webSearch === false })
+              }
+            ]
+          : []),
+        { key: 'claude-settings', label: 'More Claude options…', hint: 'Thinking, fallback model, Claude Code version', onSelect: () => props.onOpenSettings('claude') }
       ]
 
   const attach = async (): Promise<void> => {

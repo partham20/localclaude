@@ -10,7 +10,10 @@ export const ROLES: Role[] = ['admin', 'member', 'guest']
 
 export const ROLE_INFO: Record<Role, { label: string; summary: string }> = {
   admin: { label: 'Admin', summary: 'Everything, including accounts, invite links, sign-ins and server settings.' },
-  member: { label: 'Member', summary: 'All chats, projects and memory. Can’t change sign-ins, keys, settings, mods, plugins, skills, connectors, backups or accounts.' },
+  member: {
+    label: 'Member',
+    summary: 'All chats, projects and memory, and uses the plugins, skills and connectors an admin set up. Can’t change sign-ins, keys, settings, mods, the server’s plugins, skills or connectors, backups or accounts.'
+  },
   guest: { label: 'Guest', summary: 'Only the chats they start. Can’t see other chats, projects or memory, or change anything.' }
 }
 
@@ -19,6 +22,7 @@ const ADMIN_ONLY = new Set([
   'voice:saveKey',
   'voice:removeKey',
   'voice:checkServer',
+  'voice:checkSpeechServer',
   'app:resetData',
   'log:reveal',
   // Claude, DeepSeek and OpenCode sign-ins and keys
@@ -44,6 +48,14 @@ const ADMIN_ONLY = new Set([
   'engines:removeKey',
   'engines:signIn',
   'engines:checkNow',
+  'claudeCode:install',
+  'claudeCode:checkNow',
+  // the app's own updates (nothing to update in server mode, but never anyone's to start)
+  'update:check',
+  'update:download',
+  'update:restart',
+  'update:setMode',
+  'update:openReleasePage',
   // settings are shared by everyone (and some name programs the server runs)
   'settings:set',
   'mods:openFolder',
@@ -55,6 +67,8 @@ const ADMIN_ONLY = new Set([
   'skills:reveal',
   // connectors: testing one runs its command on the server
   'mcp:test',
+  // Claude Code's own connector settings on the server, tokens and all (for copying them into Photon)
+  'mcp:claudeCode',
   'mcp:signIn',
   'mcp:cancelSignIn',
   'mcp:signOut',
@@ -88,8 +102,11 @@ const GUEST_ALLOWED = new Set([
   'deepseek:models',
   'opencode:status',
   'opencode:models',
+  'company:status',
+  'company:models',
   'engines:status',
   'engines:models',
+  'claudeCode:status',
   'models:list',
   'mods:list',
   'settings:get',

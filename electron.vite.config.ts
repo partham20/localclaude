@@ -16,7 +16,8 @@ export default defineConfig({
     plugins: [externalizeDepsPlugin()],
     build: {
       rollupOptions: {
-        input: { index: resolve('src/preload/index.ts') },
+        // account: the installed app's window onto your server (only the app's updates)
+        input: { index: resolve('src/preload/index.ts'), account: resolve('src/preload/account.ts') },
         // Sandboxed preload scripts must be CommonJS
         output: { format: 'cjs', entryFileNames: '[name].cjs' }
       }

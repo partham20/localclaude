@@ -30,11 +30,15 @@ export interface FeatureExplained {
   guard: { value: GuardOverride; from: FeatureSource }
 }
 
-/** What guests can't use whatever the role rules say; shown as off for them unless an admin turns it on. */
+/**
+ * What's off for a role unless an admin turns it on: what guests can't use, and new features that start off
+ * for everyone (each person's own skills, plugins and connectors).
+ */
 export const ROLE_DEFAULTS: Record<Role, Partial<FeatureMap>> = {
-  admin: {},
-  member: {},
-  guest: { projects: false, memory: false, export: false, sharing: false, fullAccess: false, terminal: false, scheduled: false, design: false, voiceGemini: false, voiceGroq: false, voiceServer: false, voiceChatGemini: false, followUps: false, pullRequests: false, attempts: false }
+  // people's own skills, plugins and connectors: off until an admin turns them on for a role, person or device
+  admin: { ownExtensions: false },
+  member: { ownExtensions: false },
+  guest: { ownExtensions: false, projects: false, memory: false, export: false, sharing: false, fullAccess: false, terminal: false, scheduled: false, design: false, voiceGemini: false, voiceGroq: false, voiceServer: false, voiceChatGemini: false, voiceChatServer: false, companyEngine: false, followUps: false, pullRequests: false, attempts: false }
 }
 
 const GUARDS = new Set(['', 'ask', 'block', 'off'])
@@ -167,14 +171,19 @@ const BY_CHANNEL: Record<string, FeatureKey> = {
   'memory:add': 'memory',
   'memory:edit': 'memory',
   'memory:remove': 'memory',
-  'memory:clear': 'memory'
+  'memory:clear': 'memory',
+  'company:saveKey': 'companyEngine',
+  'company:check': 'companyEngine'
 }
 
 /** Prefixes of calls that belong to a feature (any call that starts with them). */
 const BY_PREFIX: [string, FeatureKey][] = [
   ['voice:', 'voice'],
   ['schedules:', 'scheduled'],
-  ['terminal:', 'terminal']
+  ['terminal:', 'terminal'],
+  ['own:', 'ownExtensions'],
+  // the desktop app's own updates (they never run in server mode; the account app asks its own window)
+  ['update:', 'appUpdates']
 ]
 
 /** Project calls that only read: answered with nothing when projects are off, instead of refused. */
@@ -234,10 +243,11 @@ export function featureArgs(ch: string, args: unknown[], access: FeatureAccess):
     const ok = (p === 'gemini' && access.features.voiceGemini) || (p === 'groq' && access.features.voiceGroq) || (p === 'server' && access.features.voiceServer)
     return [args[0], args[1], ok ? p : 'local', ...args.slice(3)]
   }
-  // replies read by Gemini only where that's on for this person and device; otherwise the device's voice
+  // replies read by Gemini or our own speech server only where that's on for this person and device;
+  // otherwise the device's voice
   if (ch === 'voice:speak') {
     const p = args[1]
-    const ok = p === 'local' || (p === 'gemini' && access.features.voiceChatGemini)
+    const ok = p === 'local' || (p === 'gemini' && access.features.voiceChatGemini) || (p === 'server' && access.features.voiceChatServer)
     return [args[0], ok ? p : 'device', ...args.slice(2)]
   }
   if (ch === 'chat:rewind' && !access.features.retryVariants) {
@@ -256,6 +266,8 @@ export function featureOffText(key: FeatureKey, byDevice: boolean): string {
 export function emptyWhenOff(ch: string, access: FeatureAccess): { value: unknown } | undefined {
   if (ch === 'projects:list' && !access.features.projects) return { value: [] }
   if (ch === 'memory:global' && !access.features.memory) return { value: [] }
+  // the company model's menu is empty for whoever may not use it
+  if (ch === 'company:models' && !access.features.companyEngine) return { value: [] }
   return undefined
 }
 
@@ -269,6 +281,7 @@ export function settingsOverlay(access: FeatureAccess): Partial<AppSettings> {
   if (!f.artifacts) o.artifacts = false
   if (!f.memory) o.memory = false
   if (!f.chatSearch) o.chatSearch = false
+  if (!f.webSearch) o.webSearch = false
   if (!f.chrome) o.chromeIntegration = false
   if (!f.computerUse) o.computerUse = false
   if (!f.obsidian) o.obsidianEnabled = false

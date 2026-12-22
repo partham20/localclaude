@@ -5,15 +5,34 @@
 //
 // The chat can live in three places, each its own copy of the same page: the Photon side bar, an
 // editor tab (beside your code or in the same group), and a tab maximized to fill the window.
+import { createHash, randomBytes } from 'node:crypto'
 import * as os from 'node:os'
 import * as vscode from 'vscode'
+import { checkForUpdate, startUpdateChecks } from './update'
 import { connectPhoton, isAppKey, normalizeServer, type PhotonClient, type PhotonHello } from '../../src/shared/photonClient'
 
 const KEY_SECRET = 'photon.appKey'
 const PANEL = 'photon.panel'
 const DIFF_SCHEME = 'photon-diff'
+/** files on this computer, or on the remote one VS Code is connected to */
+const FILE_SCHEMES = new Set(['file', 'vscode-remote'])
+/** a file's path as its own machine writes it: C:\… on Windows, and /home/… on a Linux remote even
+ *  when VS Code (and Photon) run on Windows */
+const pathOf = (u?: vscode.Uri): string => (!u ? '' : u.scheme === 'file' ? u.fsPath : u.path)
 
-const b64url = (b: Uint8Array): string => Buffer.from(b).toString('base64url')
+// node:crypto, not the global `crypto`: older VS Code (and its remote servers) run extensions on Node 18,
+// which has no global Web Crypto, so the panel failed to open there.
+const random = (bytes: number): string => randomBytes(bytes).toString('base64url')
+
+/** Where Photon's server hands a browser sign-in back to (src/main/server/connect.ts): an editor's own
+ *  link (vscode://…), or VS Code on the web. Elsewhere the extension asks for an app key instead. */
+const APP_SCHEMES = new Set(['vscode', 'vscode-insiders', 'vscodium', 'cursor', 'windsurf', 'code-oss', 'positron', 'trae', 'kiro'])
+const WEB_EDITOR_HOSTS = [/^vscode\.dev$/, /^insiders\.vscode\.dev$/, /^[a-z0-9-]+\.github\.dev$/]
+const canHandBack = (u: vscode.Uri): boolean =>
+  u.scheme === 'https'
+    ? WEB_EDITOR_HOSTS.some((r) => r.test(u.authority.replace(/:\d+$/, '')))
+    : // in a browser (code-server and the like) an app link can't reach the editor
+      vscode.env.uiKind !== vscode.UIKind.Web && APP_SCHEMES.has(u.scheme)
 
 /** What the panel may ask of the server: chats only (no settings, accounts or sign-ins). */
 const CALLS = new Set([
@@ -33,7 +52,11 @@ const CALLS = new Set([
   'setEngine',
   'listModels',
   'deepseekModels',
-  'opencodeModels'
+  'opencodeModels',
+  'companyModels',
+  'engineModels',
+  'listSkills',
+  'getSettings'
 ])
 
 type Where = 'sidebar' | 'tab' | 'beside' | 'full'
@@ -44,6 +67,7 @@ type FromView =
   | { type: 'call'; id: number; method: string; args: unknown[] }
   | { type: 'signIn' }
   | { type: 'signInKey' }
+  | { type: 'cancelSignIn' }
   | { type: 'signOut' }
   | { type: 'openFile'; path: string; line?: number; cwd?: string }
   | { type: 'openDiff'; path: string; before: string; after: string }
@@ -103,7 +127,7 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
   /** where new chats start: Settings → Photon → Folder, else the open folder */
   folder(): string {
     const set = vscode.workspace.getConfiguration('photon').get<string>('folder')?.trim()
-    return set || vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || ''
+    return set || pathOf(vscode.workspace.workspaceFolders?.[0]?.uri) || ''
   }
 
   server(): string {
@@ -177,10 +201,15 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
   async signIn(): Promise<void> {
     const address = await this.askServer('')
     if (!address) return
-    const verifier = b64url(crypto.getRandomValues(new Uint8Array(48)))
-    const challenge = b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))))
-    const state = b64url(crypto.getRandomValues(new Uint8Array(24)))
+    const verifier = random(48)
+    const challenge = createHash('sha256').update(verifier).digest('base64url')
+    const state = random(24)
     const back = await vscode.env.asExternalUri(vscode.Uri.parse(`${vscode.env.uriScheme}://${this.ctx.extension.id}/auth`))
+    if (!canHandBack(back)) {
+      // e.g. code-server or an editor Photon doesn't know: the browser can't send the sign-in back here
+      void vscode.window.showInformationMessage(`Photon: ${vscode.env.appName} can’t take a browser sign-in, so use an app key (Account → Apps on your Photon).`)
+      return this.signInWithKey(address)
+    }
     const u = new URL(address + '/connect')
     u.searchParams.set('client', 'vscode')
     u.searchParams.set('redirect_uri', back.toString(true))
@@ -190,7 +219,8 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
     u.searchParams.set('name', `${vscode.env.appName} on ${os.hostname()}`.slice(0, 60))
     this.waitingAuth?.cancel()
     const got = new Promise<URLSearchParams | null>((ok) => {
-      const timer = setTimeout(() => ok(null), 10 * 60_000)
+      // long enough for an admin to approve a new device on the way
+      const timer = setTimeout(() => ok(null), 30 * 60_000)
       this.waitingAuth = {
         state,
         done: (q) => {
@@ -204,6 +234,7 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
       }
     })
     void vscode.env.openExternal(vscode.Uri.parse(u.toString(), true))
+    this.error = ''
     this.signingIn = true
     this.sendState()
     void vscode.window
@@ -221,7 +252,11 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
     this.sendState()
     if (!q) return
     if (q.get('error')) {
-      void vscode.window.showWarningMessage(q.get('error') === 'access_denied' ? 'Photon: sign-in was cancelled in the browser.' : `Photon: ${q.get('error_description') || q.get('error')}`)
+      // your Photon says why when it refused (a guest account, say); a plain Deny says nothing more
+      const why = q.get('error_description')
+      if (why) this.error = why
+      this.sendState()
+      void vscode.window.showWarningMessage(why ? `Photon: ${why}` : q.get('error') === 'access_denied' ? 'Photon: sign-in was cancelled in the browser.' : `Photon: ${q.get('error')}`)
       return
     }
     try {
@@ -238,7 +273,7 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
     }
   }
 
-  /** the browser sent us back (vscode://photon-local.photon-vscode/auth?code=…&state=…) */
+  /** the browser sent us back (vscode://quarks-stream.photon-vscode/auth?code=…&state=…) */
   handleUri(uri: vscode.Uri): void {
     if (uri.path !== '/auth') return
     const q = new URLSearchParams(uri.query)
@@ -275,10 +310,10 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
   private html(webview: vscode.Webview, kind: Host['kind'], chatId: string | null): string {
     const media = vscode.Uri.joinPath(this.ctx.extensionUri, 'media')
     const dist = vscode.Uri.joinPath(this.ctx.extensionUri, 'dist')
-    const nonce = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('')
+    const nonce = randomBytes(16).toString('hex')
     const css = webview.asWebviewUri(vscode.Uri.joinPath(media, 'webview.css'))
     const js = webview.asWebviewUri(vscode.Uri.joinPath(dist, 'webview.js'))
-    const boot = JSON.stringify({ host: kind, chatId }).replace(/</g, '\\u003c')
+    const boot = JSON.stringify({ host: kind, chatId, colors: colors() }).replace(/</g, '\\u003c')
     return `<!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src 'nonce-${nonce}'; img-src ${webview.cspSource} data: blob:;">
 <meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="${css}"></head>
@@ -379,6 +414,11 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
     void host.webview.postMessage(msg)
   }
 
+  /** Settings → Photon → reply text and accent colours changed: every open page takes them at once. */
+  colorsChanged(): void {
+    this.broadcast({ type: 'colors', colors: colors() })
+  }
+
   private broadcast(msg: unknown): void {
     for (const h of this.hosts) if (h.ready) this.post(h, msg)
   }
@@ -399,6 +439,7 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
       error: this.error,
       folder: this.folder(),
       otherEngines: this.hello?.features?.features?.otherEngines !== false,
+      can: this.hello?.features?.features ?? {},
       maximized: this.maximized,
       signingIn: this.signingIn
     }
@@ -417,11 +458,11 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
 
   private sendEditor(): void {
     const ed = vscode.window.activeTextEditor
-    if (!ed || ed.document.uri.scheme !== 'file') return this.broadcast({ type: 'editor', file: null })
+    if (!ed || !FILE_SCHEMES.has(ed.document.uri.scheme)) return this.broadcast({ type: 'editor', file: null })
     const sel = ed.selection
     this.broadcast({
       type: 'editor',
-      file: ed.document.uri.fsPath,
+      file: pathOf(ed.document.uri),
       lines: sel.isEmpty ? null : [sel.start.line + 1, sel.end.line + 1]
     })
   }
@@ -447,7 +488,7 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
     const ed = vscode.window.activeTextEditor
     if (!ed) return null
     const sel = ed.selection
-    const path = ed.document.uri.fsPath
+    const path = pathOf(ed.document.uri)
     if (sel.isEmpty) return `@${path} `
     const text = ed.document.getText(sel)
     const fence = text.includes('```') ? '````' : '```'
@@ -459,11 +500,20 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
     if (t) void this.insert(t)
   }
 
+  /** a path on the machine the open folder is on: this computer, or the remote one (SSH, WSL, a
+   *  container), since Photon may run here while the folder is there */
+  private uriFor(path: string): vscode.Uri {
+    const base = vscode.workspace.workspaceFolders?.[0]?.uri
+    if (!base || base.scheme === 'file') return vscode.Uri.file(path)
+    const p = path.replace(/\\/g, '/')
+    return base.with({ path: p.startsWith('/') ? p : '/' + p, query: '', fragment: '' })
+  }
+
   private async resolvePath(path: string, cwd?: string): Promise<vscode.Uri | undefined> {
     const tries: vscode.Uri[] = []
-    if (/^([a-zA-Z]:)?[\\/]/.test(path)) tries.push(vscode.Uri.file(path))
+    if (/^([a-zA-Z]:)?[\\/]/.test(path)) tries.push(this.uriFor(path))
     else {
-      if (cwd) tries.push(vscode.Uri.joinPath(vscode.Uri.file(cwd), path))
+      if (cwd) tries.push(vscode.Uri.joinPath(this.uriFor(cwd), path))
       for (const f of vscode.workspace.workspaceFolders ?? []) tries.push(vscode.Uri.joinPath(f.uri, path))
     }
     for (const u of tries) {
@@ -492,6 +542,9 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
         return this.signIn()
       case 'signInKey':
         return this.signInWithKey()
+      case 'cancelSignIn':
+        this.waitingAuth?.cancel()
+        return
       case 'signOut':
         return this.signOut()
       case 'openServer':
@@ -513,7 +566,7 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
         return this.maximize()
       case 'pickFiles': {
         const picked = await vscode.window.showOpenDialog({ canSelectMany: true, defaultUri: vscode.workspace.workspaceFolders?.[0]?.uri, openLabel: 'Add to message' })
-        if (picked?.length) this.post(host, { type: 'insert', text: picked.map((u) => '@' + u.fsPath).join(' ') + ' ', inline: true })
+        if (picked?.length) this.post(host, { type: 'insert', text: picked.map((u) => '@' + pathOf(u)).join(' ') + ' ', inline: true })
         return
       }
       case 'addActiveFile': {
@@ -560,6 +613,12 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
 }
 
 export function activate(ctx: vscode.ExtensionContext): void {
+  // the copy from before the Marketplace publisher became "quarks-stream" (0.4.0 and older) registers the same
+  // commands, so this one waits until it's gone
+  if (ctx.extension.id !== OLD_ID && vscode.extensions?.getExtension(OLD_ID)) {
+    void replaceOldCopy()
+    return
+  }
   const diffs = new DiffDocs()
   const photon = new Photon(ctx, diffs)
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100)
@@ -581,21 +640,46 @@ export function activate(ctx: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('photon.toggleMaximize', () => photon.maximize()),
     vscode.commands.registerCommand('photon.signIn', () => photon.signIn()),
     vscode.commands.registerCommand('photon.signOut', () => photon.signOut()),
+    vscode.commands.registerCommand('photon.checkForUpdates', () => checkForUpdate(ctx, true)),
+    startUpdateChecks(ctx),
     vscode.commands.registerCommand('photon.newChat', () => photon.command('newChat')),
     vscode.commands.registerCommand('photon.history', () => photon.command('history')),
     vscode.commands.registerCommand('photon.askAboutSelection', () => photon.askAboutSelection()),
     vscode.commands.registerCommand('photon.addFile', (uri?: vscode.Uri) => {
-      const path = uri?.fsPath ?? vscode.window.activeTextEditor?.document.uri.fsPath
+      const path = pathOf(uri ?? vscode.window.activeTextEditor?.document.uri)
       if (path) void photon.insert('@' + path + ' ')
     }),
     vscode.window.onDidChangeActiveTextEditor(() => photon.editorContext()),
     vscode.window.onDidChangeTextEditorSelection(() => photon.editorContext()),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('photon.server') || e.affectsConfiguration('photon.folder')) void photon.connect()
+      if (e.affectsConfiguration('photon.replyTextColor') || e.affectsConfiguration('photon.accentColor')) photon.colorsChanged()
     }),
     { dispose: () => photon.dispose() }
   )
   void photon.connect()
 }
 
+const OLD_ID = 'photon-local.photon-vscode'
+
+async function replaceOldCopy(): Promise<void> {
+  const pick = await vscode.window.showInformationMessage(
+    'Photon for VS Code was updated, and the older copy is still installed. Remove it and reload to finish (you sign in again once).',
+    'Remove and reload'
+  )
+  if (pick !== 'Remove and reload') return
+  try {
+    await vscode.commands.executeCommand('workbench.extensions.uninstallExtension', OLD_ID)
+    await vscode.commands.executeCommand('workbench.action.reloadWindow')
+  } catch (e) {
+    void vscode.window.showErrorMessage(`Photon: couldn’t remove the older copy. Uninstall “Photon” by photon-local in the Extensions view. ${(e as Error).message}`)
+  }
+}
+
 export function deactivate(): void {}
+
+/** The colours set in Settings → Photon ('' = the theme's text colour, Photon's own accent). */
+export function colors(): { reply: string; accent: string } {
+  const c = vscode.workspace.getConfiguration('photon')
+  return { reply: (c.get<string>('replyTextColor') ?? '').trim().slice(0, 60), accent: (c.get<string>('accentColor') ?? '').trim().slice(0, 60) }
+}

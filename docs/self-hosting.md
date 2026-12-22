@@ -160,7 +160,7 @@ Each person (or each device, if you like) gets their own sign-in. The admin mana
 | Role | Can do |
 | --- | --- |
 | **Admin** | Everything: Claude/DeepSeek/OpenCode sign-ins and keys, Settings, mods, plugins, skills, connectors, backups, import, Remote Control, and accounts. |
-| **Member** | Uses the app fully, with their own chats, projects and memory. Can't change sign-ins, keys, server settings or accounts. |
+| **Member** | Uses the app fully, with their own chats, projects and memory, and the plugins, skills and connectors the admin set up (Settings shows them, without their commands, tokens or keys). Can't change sign-ins, keys, server settings, the server's plugins, skills or connectors, or accounts. |
 | **Guest** | Their own chats and the chats shared with them. No projects or memory, and their chats always ask before Claude acts (no *Full access* or *Auto* mode). |
 
 - **Invite links.** Pick a role, how long the link works (1 hour to 30 days), how many times it can be used,
@@ -232,13 +232,15 @@ whether it's online now, and can:
 **Accounts → Features** chooses what each role, person and device can use, one switch per feature:
 voice typing and read-aloud, typing while Claude works, scheduled tasks, keeping earlier replies on
 retry, research mode, temporary chats, projects, memory, artifacts, chat search, Design, DeepSeek and
-OpenCode, export, sharing, connectors, Chrome, computer use, Obsidian and Full access. It also picks the
+OpenCode, export, sharing, connectors, adding own skills, plugins and connectors, Chrome, computer use,
+Obsidian and Full access. It also picks the
 **command guard** mode (Ask, Block or Off) for that role, person or device.
 
 - Pick a role, a person or one of their devices on the left. Each switch is **Default** (follow the
   level above), **On** or **Off**. The closest choice wins: a device's choice beats its owner's, which
   beats the role's. Guests start with projects, memory, export, sharing, scheduled tasks, Design and
-  Full access off; everything else starts on.
+  Full access off; **Adding own skills, plugins and connectors** starts off for everyone; everything
+  else starts on.
 - The server enforces it, not just the screen: a switched-off feature's buttons disappear, and any call
   for it is refused with "… is turned off on this device" (or "for your account") and noted in the
   activity log. Open browsers update at once, and chats pick up the new tools and settings with their
@@ -362,6 +364,25 @@ Every role that can chat can ask Claude to read files or run commands in the con
 first unless the chat allows it). Only give accounts to people you'd trust with that, or turn on
 separate Linux users (below).
 
+### Your own skills, plugins and connectors
+
+Members always see the server's skills, plugins and connectors in Settings and use them in their chats,
+but only an admin changes them. To let people add their own without making them admin, turn on
+**Adding own skills, plugins and connectors** in **Accounts → Features** for a role, a person or one of
+their devices (it's off until you do, and guests never get it). Then Settings → Skills, Plugins and
+Connectors each get a **Your own** part:
+
+- Only that person sees what they add, and only **their own Claude Code chats** use it, and only when
+  they send the message: someone a chat is shared with never runs its owner's connectors.
+- **Skills** are written into a small plugin folder of theirs and loaded as `my-skills:<name>`.
+- **Connectors** are kept encrypted per person. Tokens and keys go in once and are never sent back to
+  any browser. The server's connector sign-ins never reach someone's own connector, and a name the
+  server uses stays the server's.
+- **A local-command connector or a plugin runs a program**, so it needs **Separate Linux users** (below):
+  it then runs as that person, in their own folder, away from the server's data. Without it, people can
+  add skills and remote (HTTP or SSE) connectors only.
+- Removing a person removes their own connectors and skills from the server's data folder.
+
 ### Separate Linux users
 
 Off by default. With it on, everyone still uses the server's one Claude sign-in, but each member and
@@ -405,6 +426,25 @@ Good to know:
 - Turning it off runs everything as the server again. Chats that moved keep working, and Claude gets
   the earlier messages again as context where its own memory of the chat stayed with the person's user.
 - Without the two `.env` lines, nothing changes: the container runs unprivileged as before.
+
+## A company model server, with each person's own key
+
+If your company runs its own model behind an API endpoint and gives each approved person their own key,
+Photon can use it as a harness. Off until an admin switches it on.
+
+1. Admin, in **Settings → Company model**: switch it on, set the server address (up to `/v1`), pick the API
+   style (**OpenAI-compatible** `/v1/chat/completions`, the default, or **Anthropic-compatible** `/v1/messages`),
+   and list the model names, the first being the default. For a server with an internal or self-signed
+   certificate, paste its certificate authority (PEM); certificate checks stay on.
+2. Download OpenCode in **Settings → OpenCode**: company model chats run through it, with the company
+   server as its only provider (files, commands and edits work as in other OpenCode chats).
+3. Each person, in **Settings → Company model**: paste their own key and press **Check the connection**.
+   The key is kept encrypted in the server's store, used only for that person's own chats, and never sent
+   back to any browser, theirs or an admin's. It isn't in exports or backups.
+4. Chats switch to it from the model menu (Harness → Company model). A chat shared with someone else still
+   runs on its owner's key, so only the owner can send in it.
+
+**Admin → Features → Company model** turns it on or off for each role, person and device (off for guests).
 
 ## Keeping it running
 

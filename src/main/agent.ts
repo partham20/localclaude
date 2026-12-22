@@ -18,6 +18,7 @@ import type {
   DesignInfo,
   DiffHunk,
   ImageRef,
+  McpServerEntry,
   McpStatus,
   MemoryItem,
   ModelOption,
@@ -58,6 +59,7 @@ import { MEMORY_TOOLS, createMemoryServer, memoryPrompt } from './memory'
 import type { SecureStore } from './store'
 import { DeepSeekSession } from './deepseek'
 import { OpenCodeSession } from './opencode'
+import { CompanySession } from './company'
 import { CliEngineSession } from './cliEngines'
 import type { CliEngineId } from '../shared/cliEngines'
 import { engineLabel } from '../shared/deepseek'
@@ -80,6 +82,8 @@ const GUARD_ANSWER_MS = (GUARD_HOOK_TIMEOUT_S - 30) * 1000
 
 /** Titles a chat has until its first message names it. */
 const NEW_TITLES = new Set(['New chat', 'New design'])
+/** Settings → Claude → Web search off: the tools Claude Code reaches the web with */
+const WEB_TOOLS = ['WebSearch', 'WebFetch']
 
 /** Push-based async iterable used as the streaming prompt for query(). */
 class AsyncQueue<T> implements AsyncIterable<T> {
@@ -130,6 +134,11 @@ export interface PersonalContext {
   accessKey?: string
   /** connectors are off: leave out the MCP servers from Claude Code's own settings and plugins too */
   strictMcp?: boolean
+  /**
+   * the chat owner's own connectors and skills (Admin → Features → their own skills, plugins and connectors),
+   * only when they sent the message: never with the server's connector sign-ins
+   */
+  own?: { mcpServers: Record<string, McpServerEntry>; plugins: { type: 'local'; path: string }[] }
 }
 
 export interface SessionDeps {
@@ -283,6 +292,15 @@ class AgentSession {
         mcpServers[name] = { type: 'stdio', command: cfg.command, args: cfg.args ?? [], env: cfg.env }
       }
     }
+    const personal = this.deps.personal?.(this.meta.id) ?? null
+    // the owner's own connectors, after the server's (a name the server uses stays the server's)
+    if (!design)
+      for (const [name, cfg] of Object.entries(personal?.own?.mcpServers ?? {})) {
+        if (cfg.enabled === false || mcpServers[name] || s.mcpServers[name]) continue
+        if (cfg.type === 'http' || cfg.type === 'sse') mcpServers[name] = { type: cfg.type, url: cfg.url ?? '', headers: cfg.headers }
+        // a program of theirs only runs as their own Linux user
+        else if (cfg.command && runAsForChat(this.meta.id)) mcpServers[name] = { type: 'stdio', command: cfg.command, args: cfg.args ?? [], env: cfg.env }
+      }
     // A fresh in-process server per query: an MCP server instance serves one connection.
     if (s.computerUse && !design && !process.env.LOCALCLAUDE_SERVER) mcpServers['computer-use'] = createComputerServer()
     const project = this.meta.projectId ? this.store.getProject(this.meta.projectId) : undefined
@@ -297,7 +315,6 @@ class AgentSession {
           if (count !== this.meta.artifactCount) this.touchMeta({ artifactCount: count })
         }
       })
-    const personal = this.deps.personal?.(this.meta.id) ?? null
     const globalMemory = (): MemoryItem[] => (personal ? personal.memory.get() : this.store.getGlobalMemory())
     if (s.memory)
       mcpServers['memory'] = createMemoryServer({
@@ -386,6 +403,8 @@ class AgentSession {
       // auto-memory files and its Artifact tool (which publishes pages to claude.ai) stay off here.
       settings: { autoMemoryEnabled: false, enableArtifact: false, ...(skillOverrides(s) && !design ? { skillOverrides: skillOverrides(s) } : {}) },
       mcpServers,
+      // the owner's own skills (a small plugin folder of theirs)
+      plugins: !design && personal?.own?.plugins.length ? personal.own.plugins : undefined,
       // designs leave out the MCP servers from your Claude Code settings and plugins too
       strictMcpConfig: design || personal?.strictMcp || undefined,
       extraArgs: s.chromeIntegration && !design ? { chrome: null } : undefined,
@@ -393,6 +412,11 @@ class AgentSession {
       // bubblewrap on Linux). Where it can't run, Claude Code carries on without it rather than failing.
       sandbox: codexOn(s, 'sandbox') && !design ? { enabled: true, failIfUnavailable: false } : undefined,
       effort: s.effort || undefined,
+      // Settings → Claude: thinking off, and a model to fall back on while the chosen one is overloaded
+      thinking: s.claudeThinking === 'off' ? { type: 'disabled' } : undefined,
+      fallbackModel: s.claudeFallbackModel?.trim() || undefined,
+      // web search off: Claude works only from the chat, its files and its tools
+      disallowedTools: s.webSearch === false ? WEB_TOOLS : undefined,
       resume: this.meta.sdkSessionId,
       resumeSessionAt: this.meta.sdkSessionId ? this.meta.resumeAt : undefined,
       // Back up files before Claude edits them so any user message can be rewound to.
@@ -1337,13 +1361,15 @@ export function engineModel(st: AppSettings, engine: Engine): string {
       return st.geminiModel ?? ''
     case 'codex':
       return st.codexModel ?? ''
+    case 'company':
+      return st.companyModel ?? ''
     default:
       return st.defaultModel
   }
 }
 
 export class SessionManager {
-  private sessions = new Map<string, AgentSession | DeepSeekSession | OpenCodeSession | CliEngineSession>()
+  private sessions = new Map<string, AgentSession | DeepSeekSession | OpenCodeSession | CliEngineSession | CompanySession>()
   private reportedModels: ModelOption[] = []
   /** Claude Code's model menu: from this run, else the one remembered from an earlier run */
   get models(): ModelOption[] {
@@ -1419,7 +1445,7 @@ export class SessionManager {
     return this.index.search(query, { limit: 40 })
   }
 
-  private get(id: string): AgentSession | DeepSeekSession | OpenCodeSession | CliEngineSession {
+  private get(id: string): AgentSession | DeepSeekSession | OpenCodeSession | CliEngineSession | CompanySession {
     let s = this.sessions.get(id)
     if (!s) {
       const meta = this.store.getSession(id)
@@ -1440,6 +1466,15 @@ export class SessionManager {
         })
         this.sessions.set(id, cs)
         return cs
+      }
+      if (meta.engine === 'company') {
+        const co = new CompanySession(meta, this.store, this.emit, this.settingsFor(id), {
+          titleFor: this.deps.titleFor,
+          // the model menu comes from the admin's list (Settings → Company model)
+          onModels: () => {}
+        })
+        this.sessions.set(id, co)
+        return co
       }
       if (meta.engine === 'opencode') {
         const oc = new OpenCodeSession(meta, this.store, this.emit, this.settingsFor(id), {

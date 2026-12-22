@@ -9,3 +9,4 @@ e2e-shots/
 .env
 data/
 workspace/
+__pycache__/

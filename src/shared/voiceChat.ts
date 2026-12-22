@@ -4,7 +4,7 @@
 // it on in Settings → Voice chat, and an admin can turn it off per role, person or device.
 
 /** Who reads replies aloud. */
-export type ReplyVoice = 'device' | 'local' | 'gemini'
+export type ReplyVoice = 'device' | 'local' | 'gemini' | 'server'
 
 export const REPLY_VOICES: { value: ReplyVoice; label: string; hint: string }[] = [
   { value: 'device', label: 'This device’s voice', hint: 'Instant and free, from your phone’s or computer’s own voices. Quality depends on the device.' },
@@ -13,8 +13,132 @@ export const REPLY_VOICES: { value: ReplyVoice; label: string; hint: string }[] 
     label: 'Photon’s voice (Supertonic)',
     hint: 'A natural English voice that runs on this computer (on the server, in the browser version). Downloaded once from Hugging Face on first use.'
   },
-  { value: 'gemini', label: 'Gemini (Google)', hint: 'Natural voices in many languages, Tamil and Hindi included. The reply’s text is sent to Google. Uses the Gemini key from voice typing.' }
+  { value: 'gemini', label: 'Gemini (Google)', hint: 'Natural voices in many languages, Tamil and Hindi included. The reply’s text is sent to Google. Uses the Gemini key from voice typing.' },
+  {
+    value: 'server',
+    label: 'Our own speech server',
+    hint: 'Natural voices from the computer the admin set up: Kokoro for English, Indic Parler for Tamil and Malayalam. Replies go to that computer only.'
+  }
 ]
+
+/** Kokoro's English voices on our own speech server (tools/speech-server; Kokoro-82M's VOICES.md). */
+export const SERVER_VOICES: { value: string; label: string }[] = [
+  { value: 'af_heart', label: 'Heart (American, female)' },
+  { value: 'af_bella', label: 'Bella (American, female)' },
+  { value: 'af_nicole', label: 'Nicole (American, female, soft)' },
+  { value: 'am_michael', label: 'Michael (American, male)' },
+  { value: 'am_fenrir', label: 'Fenrir (American, male)' },
+  { value: 'bf_emma', label: 'Emma (British, female)' },
+  { value: 'bm_george', label: 'George (British, male)' },
+  { value: 'bm_fable', label: 'Fable (British, male)' }
+]
+/** Indic Parler-TTS's Tamil speakers there (when the admin set it up with Tamil). */
+export const SERVER_TAMIL_VOICES: { value: string; label: string }[] = [
+  { value: 'Jaya', label: 'Jaya (female)' },
+  { value: 'Kavitha', label: 'Kavitha (female)' }
+]
+
+/** Indic Parler-TTS's recommended Malayalam speakers (its model card). */
+export const SERVER_MALAYALAM_VOICES: { value: string; label: string }[] = [
+  { value: 'Anjali', label: 'Anjali (female)' },
+  { value: 'Harish', label: 'Harish (male)' }
+]
+
+// ---- a voice for each language
+
+/** The languages a reply's sentences are told apart by (from their letters). */
+export type SpeechLang = 'en' | 'ta' | 'ml'
+export const SPEECH_LANGS: { value: SpeechLang; label: string; device: string }[] = [
+  { value: 'en', label: 'English', device: '' },
+  { value: 'ta', label: 'Tamil', device: 'ta-IN' },
+  { value: 'ml', label: 'Malayalam', device: 'ml-IN' }
+]
+/** Which voices can read each language ('' is "the same as above"). Supertonic is English only. */
+export function voicesForLanguage(lang: SpeechLang): ReplyVoice[] {
+  return lang === 'en' ? ['device', 'local', 'gemini', 'server'] : ['device', 'gemini', 'server']
+}
+
+const TAMIL_LETTERS = /[\u0B80-\u0BFF]/
+const MALAYALAM_LETTERS = /[\u0D00-\u0D7F]/
+/** A sentence's language from its letters: Tamil or Malayalam if it has any, otherwise English. */
+export function scriptLanguage(text: string): SpeechLang {
+  return TAMIL_LETTERS.test(text) ? 'ta' : MALAYALAM_LETTERS.test(text) ? 'ml' : 'en'
+}
+
+/** The reply voice for each language: the picked one where you may use it, otherwise the main one. */
+export function languageVoices(
+  s: Required<VoiceChatSettings>,
+  main: ReplyVoice,
+  can: { voiceChatGemini?: boolean; voiceChatServer?: boolean; voiceChatByLanguage?: boolean },
+  hasGeminiKey: boolean,
+  hasServer = true
+): Record<SpeechLang, ReplyVoice> {
+  const out = { en: main, ta: main, ml: main }
+  if (!can.voiceChatByLanguage) return out
+  for (const { value: l } of SPEECH_LANGS) {
+    const picked = s.byLanguage[l]
+    if (!picked || !voicesForLanguage(l).includes(picked)) continue
+    const v = replyVoiceFor(picked, can, hasGeminiKey, hasServer)
+    // a voice you may not use falls back to the main one, not straight to the device's
+    if (v === picked) out[l] = v
+  }
+  return out
+}
+
+/** One part of a piece of a reply, and who reads it. `lang` is set when the part is one language. */
+export interface SpeechPart {
+  text: string
+  reply: ReplyVoice
+  lang?: SpeechLang
+}
+
+/**
+ * A piece of a reply split by who reads each sentence. With one voice for everything it stays whole
+ * (the speech server splits it itself); otherwise each run of sentences in one language goes to that
+ * language's voice, and runs that share a voice stay together.
+ */
+export function speechParts(text: string, voices: Record<SpeechLang, ReplyVoice>): SpeechPart[] {
+  if (!text.trim()) return []
+  if (voices.en === voices.ta && voices.en === voices.ml) return [{ text, reply: voices.en }]
+  const out: SpeechPart[] = []
+  for (const m of text.matchAll(/[^.!?।\n]+[.!?।]*\s*|\n+/g)) {
+    const s = m[0]
+    if (!s.trim()) {
+      if (out.length) out[out.length - 1].text += s
+      continue
+    }
+    const lang = scriptLanguage(s)
+    const reply = voices[lang]
+    const last = out[out.length - 1]
+    if (last && last.reply === reply) {
+      last.text += s
+      if (last.lang !== lang) last.lang = undefined
+    } else out.push({ text: s, reply, lang })
+  }
+  return out.map((p) => ({ ...p, text: p.text.trim() })).filter((p) => p.text)
+}
+
+/**
+ * Where to send text on our own speech server, from what the admin typed: a bare address like
+ * http://inblrpc0025:8179 gets the OpenAI-style path (/v1/audio/speech); a full path is kept.
+ * Undefined if it isn't an http(s) address.
+ */
+export function speechServerUrl(raw: string | undefined): string | undefined {
+  const t = (raw ?? '').trim()
+  if (!t) return undefined
+  let u: URL
+  try {
+    u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(t) ? t : `http://${t}`)
+  } catch {
+    return undefined
+  }
+  if ((u.protocol !== 'http:' && u.protocol !== 'https:') || !u.hostname || u.username || u.password) return undefined
+  const path = u.pathname.replace(/\/+$/, '')
+  u.pathname = !path ? '/v1/audio/speech' : /\/v1$/.test(path) ? `${path}/audio/speech` : path
+  u.hash = ''
+  u.search = ''
+  return u.toString()
+}
 
 /** Supertonic's voices (from its model card). */
 export const LOCAL_VOICES: { value: string; label: string }[] = [
@@ -62,6 +186,12 @@ export interface VoiceChatSettings {
   deviceVoice?: string
   localVoice?: string
   geminiVoice?: string
+  /** our own speech server's English, Tamil and Malayalam voices */
+  serverVoice?: string
+  serverTamilVoice?: string
+  serverMalayalamVoice?: string
+  /** a different reply voice for a language (missing: the same as `reply`) */
+  byLanguage?: Partial<Record<SpeechLang, ReplyVoice>>
   speed?: number
   pause?: PauseLength
   /** talking while a reply is read stops it and sends what you say */
@@ -74,6 +204,10 @@ export const VOICE_CHAT_DEFAULTS: Required<VoiceChatSettings> = {
   deviceVoice: '',
   localVoice: 'F1',
   geminiVoice: 'Kore',
+  serverVoice: 'af_heart',
+  serverTamilVoice: 'Jaya',
+  serverMalayalamVoice: 'Anjali',
+  byLanguage: {},
   speed: 1,
   pause: 'normal',
   bargeIn: true
@@ -87,6 +221,17 @@ export function voiceChatSettings(v: VoiceChatSettings | undefined): Required<Vo
   if (typeof v.deviceVoice === 'string') s.deviceVoice = v.deviceVoice.slice(0, 300)
   if (LOCAL_VOICES.some((r) => r.value === v.localVoice)) s.localVoice = v.localVoice as string
   if (typeof v.geminiVoice === 'string' && /^[A-Za-z][\w-]{1,40}$/.test(v.geminiVoice)) s.geminiVoice = v.geminiVoice
+  if (SERVER_VOICES.some((r) => r.value === v.serverVoice)) s.serverVoice = v.serverVoice as string
+  if (SERVER_TAMIL_VOICES.some((r) => r.value === v.serverTamilVoice)) s.serverTamilVoice = v.serverTamilVoice as string
+  if (SERVER_MALAYALAM_VOICES.some((r) => r.value === v.serverMalayalamVoice)) s.serverMalayalamVoice = v.serverMalayalamVoice as string
+  if (v.byLanguage && typeof v.byLanguage === 'object') {
+    const by: Partial<Record<SpeechLang, ReplyVoice>> = {}
+    for (const { value: l } of SPEECH_LANGS) {
+      const r = (v.byLanguage as Record<string, unknown>)[l]
+      if (typeof r === 'string' && voicesForLanguage(l).includes(r as ReplyVoice)) by[l] = r as ReplyVoice
+    }
+    s.byLanguage = by
+  }
   if (typeof v.speed === 'number' && v.speed >= 0.5 && v.speed <= 2) s.speed = v.speed
   if (PAUSES.some((p) => p.value === v.pause)) s.pause = v.pause as PauseLength
   if (typeof v.bargeIn === 'boolean') s.bargeIn = v.bargeIn
@@ -102,9 +247,18 @@ export function cleanVoiceChat(v: unknown): VoiceChatSettings {
 }
 
 /** The voice that will read replies: the one you picked if you may use it, otherwise the device's. */
-export function replyVoiceFor(picked: ReplyVoice, can: { voiceChatGemini?: boolean }, hasGeminiKey: boolean): ReplyVoice {
+export function replyVoiceFor(picked: ReplyVoice, can: { voiceChatGemini?: boolean; voiceChatServer?: boolean }, hasGeminiKey: boolean, hasServer = true): ReplyVoice {
   if (picked === 'gemini') return can.voiceChatGemini && hasGeminiKey ? 'gemini' : 'device'
+  if (picked === 'server') return can.voiceChatServer && hasServer ? 'server' : 'device'
   return picked
+}
+
+/** The voice name sent for a reply voice (the speech server also gets the Tamil and Malayalam ones). */
+export function replyVoiceName(reply: ReplyVoice, s: Required<VoiceChatSettings>): { voice?: string; tamilVoice?: string; malayalamVoice?: string } {
+  if (reply === 'gemini') return { voice: s.geminiVoice }
+  if (reply === 'server') return { voice: s.serverVoice, tamilVoice: s.serverTamilVoice, malayalamVoice: s.serverMalayalamVoice }
+  if (reply === 'local') return { voice: s.localVoice }
+  return {}
 }
 
 /** What came back from the computer or server: audio to play, or "use the device's voice" (with why). */
@@ -122,6 +276,8 @@ export interface TtsStatus {
   /** while downloading: 0..1 */
   progress?: number
   error?: string
+  /** an address for our own speech server is set (admin) */
+  server?: boolean
 }
 
 /** The longest piece of text sent to be spoken at once. */

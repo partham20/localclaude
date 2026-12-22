@@ -1,6 +1,41 @@
 Photon for Windows, macOS and Linux: your Photon account in its own window, with the same sign-in as the website, the phone app and VS Code. See the [README](https://github.com/partham20/localclaude#readme) for everything it does.
 
-## What's new in 1.28.0
+## What's new in 1.34.0
+
+- **Claude Opus 5.6.** Photon now comes with Claude Code 2.1.354, which knows Opus 5.6, so it shows in the model menu.
+- **Settings → Claude.** Claude gets its own page like Gemini CLI, Codex and DeepSeek: which Claude Code runs your chats, with one click to update to a newer one from npm (so new Claude models show up without waiting for a Photon release) and one click back to the one Photon came with; the model new chats start with; effort; thinking on or off; web search on or off; and a fallback model for when the chosen one is overloaded. On your server, each person sets their own effort, thinking and web search, and admins can switch web search off per role, person or device.
+- **The desktop app updates itself.** The Windows installer, the AppImage and the .deb now download a new version by themselves and ask you to restart (**Settings → General → Updates**: download then ask, just tell me, or off). Nothing installs until you click **Restart**. The portable zip and tar.gz and the Mac app tell you a new version is out. Install 1.34.0 by hand once; updates start from the next release.
+- **Photon for VS Code 0.4.2.** Claude's replies use your theme's text colour, with **Reply text color** and **Accent color** settings to change them. Published as `quarks-stream.photon-vscode`.
+- **Claude Code on Linux.** Photon picks the Claude Code build made for your computer's C library (glibc or musl) and skips one that can't run there.
+
+## In 1.33.0
+
+- **Signing in from VS Code no longer gets stuck.** If your Photon makes new devices wait for an admin's approval, the browser now carries on to **Allow** once they approve, instead of leaving VS Code on "Waiting for your browser". An account that can't sign apps in (a guest) is told why in VS Code. The same goes for the command line and the desktop app's sync.
+- **Photon for VS Code 0.4.0.** **Cancel** while it waits for the browser; switch chats to Gemini CLI and Codex too (following what your account has on and what you hid); type **/** for the chat's slash commands and your skills, including your own. Install it once from this release's `.vsix`: from then on it checks for a newer one once a day and updates with one click (**Photon: Check for updates**). It's also ready for the VS Code Marketplace and Open VSX, so once it's listed there VS Code updates it by itself.
+
+## In 1.32.0
+
+- **Members see the plugins, skills and connectors.** In the browser version, members now find Settings → Skills, Plugins and Connectors too, with everything the admin set up, and their chats use the ones that are on. Only an admin changes them, and members never see a connector's command line, tokens or keys.
+- **Your own skills, plugins and connectors.** When an admin allows it in **Admin → Features → Adding own skills, plugins and connectors** (off until then, per role, person or device; never for guests), each person gets a **Your own** part in those three sections. What you add is yours alone: nobody else sees it, only your own Claude Code chats use it, and connector tokens and keys stay encrypted and are never shown again. Skills and remote connectors work for everyone allowed; local-command connectors and plugins run a program, so they need **Separate Linux users** and then run as you, in your own folder.
+
+## In 1.31.0
+
+- **Your company's own model, with your own key.** If your company runs a model on its own server behind an API endpoint, an admin can add it in **Settings → Company model**: the server address (up to `/v1`), the API style (**OpenAI-compatible** by default, or **Anthropic-compatible**), the model names and, for an internal certificate, its certificate authority. Everyone then pastes their own API key there and presses **Check the connection**, and chats switch to it from the model menu (Harness → Company model), in the app and in VS Code. Your key is kept encrypted, used only for your own chats and never shown again, to you or to an admin. These chats run through OpenCode (download it in **Settings → OpenCode**), with the company server as the only provider, so files, commands and edits work as in other chats.
+- **Off until an admin turns it on.** Admins can allow it per role, person or device in **Admin → Features** (guests are off). A chat shared with someone still runs on its owner's key, so only the owner can send in it.
+- **The VS Code extension installs and opens everywhere.** One `.vsix` (0.3.0) now installs on VS Code 1.82 or newer, VSCodium, Cursor and Windsurf, and installed once on your computer it works in Remote-SSH, WSL and container windows too. Install it with **Extensions → ⋯ → Install from VSIX…**.
+
+## In 1.30.0
+
+- **Malayalam voices.** Our own speech server's Indic Parler now reads Malayalam sentences too, with a Malayalam voice (Anjali or Harish), so replies mixing English, Tamil and Malayalam work. Pick the voice in **Settings → General → Voice chat** under our speech server. Update the speech server from `tools/speech-server` to get it.
+- **A voice for each language.** In the same place, English, Tamil and Malayalam can each be read by a different voice (this device, Photon's voice for English, Gemini or our own speech server), so each language uses the voice made for it. Each starts on "The same as above", so nothing changes until you pick, and admins can switch it off per role, person or device in **Admin → Features**.
+
+## In 1.29.0
+
+- **Natural English and Tamil voices from your own computer.** Admins can point Photon at a speech server on a PC with a graphics card: Kokoro reads English and Indic Parler reads Tamil, sentence by sentence, so mixed replies work. Set it up with `tools/speech-server/setup-windows.ps1` (see its README), then in **Settings → General → Voice chat** enter the **Speech server address** and press **Check the speech server**. People then pick **Our own speech server** under "Replies read by", with an English and a Tamil voice. The text goes to that computer only, and if it can't be reached, the device's own voice reads instead.
+- **Read aloud uses your voice.** The Read aloud button under a reply now reads with the voice you picked for voice chat's replies.
+- **Off until an admin turns it on.** Admins can allow it per role, person or device in **Admin → Features** (guests are off).
+
+## In 1.28.0
 
 - **Voice typing with a bigger Whisper on your own computer.** Admins can point Photon at a Whisper server on a PC with a graphics card (for example large-v3, which is much better with Tamil and English mixed). Set it up with `tools/whisper-server/setup-windows.ps1` (see its README), then in **Settings → General → Voice typing** enter the server's address and press **Check the server**. People then pick **Whisper on our own server**; the recording goes to that computer only, and if it can't be reached, Whisper on the device writes it out instead.
 - **Off until an admin turns it on.** Admins can allow it per role, person or device in **Admin → Features**.
@@ -82,7 +117,7 @@ LocalClaude is now **Photon**, with a new logo. Everything since 1.10.0 is in th
 | `localclaude_<version>_amd64.deb` | Debian and Ubuntu: `sudo apt install ./localclaude_<version>_amd64.deb` |
 | `Photon-<version>-win-x64-portable.zip` | Windows, no install: extract it and run `Photon.exe` |
 | `Photon-<version>-linux-x64-portable.tar.gz` | Linux, no install and no FUSE: extract it and run `./localclaude` |
-| `photon-vscode-<version>.vsix` | The VS Code extension: `code --install-extension photon-vscode-<version>.vsix` |
+| `photon-vscode-<version>.vsix` | The VS Code extension (1.82+, also VSCodium, Cursor, Windsurf): **Extensions → ⋯ → Install from VSIX…**, or `code --install-extension photon-vscode-<version>.vsix`. Don't double-click it on Windows (that opens Visual Studio's installer) |
 | Source code (zip / tar.gz) | Build it yourself: `npm install`, then `npm run dist:win` or `npm run dist:linux` |
 
 The installers aren't code-signed, so Windows SmartScreen may say "Windows protected your PC": choose **More info → Run anyway**.

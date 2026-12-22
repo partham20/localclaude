@@ -6,9 +6,10 @@ import { Icon } from './Icon'
 import { Avatar, pickAvatar } from './Avatar'
 import { BackupsPanel } from './Backups'
 import { SyncPanel } from './SyncPanel'
-import { ConnectorsPanel } from './ConnectorsPanel'
+import { ConnectorsPanel, ServerConnectors } from './ConnectorsPanel'
 import { PluginsPanel } from './PluginsPanel'
 import { SkillsPanel } from './SkillsPanel'
+import { OwnConnectors, OwnPlugins, OwnSkills, useOwnExtensions } from './OwnExtensions'
 import { MemoryList } from './Memory'
 import { ObsidianPanel } from './ObsidianPanel'
 import { billsConsoleKey } from '../../../shared/billing'
@@ -18,6 +19,8 @@ import { useFeatures } from '../web/useFeatures'
 import { DeepSeekPanel } from './DeepSeekSettings'
 import { OpenCodePanel } from './OpenCodeSettings'
 import { CliEnginePanel } from './CliEngineSettings'
+import { ClaudePanel } from './ClaudeSettings'
+import { CompanyPanel } from './CompanySettings'
 import { SafetyPanel } from './SafetyPanel'
 import { CodingAgentPanel } from './CodingAgentPanel'
 import { claudeModelMenu } from '../../../shared/models'
@@ -25,12 +28,13 @@ import { PHONE, useMedia } from '../useMedia'
 import { canManage, useWebUser } from '../web/useWebUser'
 import { DeviceSettings } from '../web/DeviceSettings'
 import { DeviceUsage } from '../web/DeviceUsage'
+import { AppUpdateSettings } from './AppUpdateSettings'
 
 /** Browser version, for members and guests: sections about the server's setup are the admin's. */
-const MEMBER_TABS = new Set(['general', 'appearance', 'keyboard', 'agent', 'memory', 'usage', 'account', 'about'])
-const GUEST_TABS = new Set(['general', 'appearance', 'keyboard', 'agent', 'account', 'about'])
+const MEMBER_TABS = new Set(['general', 'claude', 'appearance', 'keyboard', 'agent', 'skills', 'plugins', 'connectors', 'company', 'memory', 'usage', 'account', 'about'])
+const GUEST_TABS = new Set(['general', 'claude', 'appearance', 'keyboard', 'agent', 'account', 'about'])
 /** sections that hold (some of) each person's own settings in the browser version */
-const PERSONAL_TABS = new Set(['general', 'appearance', 'keyboard', 'agent', 'memory'])
+const PERSONAL_TABS = new Set(['general', 'claude', 'appearance', 'keyboard', 'agent', 'skills', 'plugins', 'connectors', 'company', 'memory'])
 
 const TABS: [string, string, string][] = [
   ['general', 'General', 'settings'],
@@ -48,10 +52,12 @@ const TABS: [string, string, string][] = [
   ['backups', 'Backups', 'upload'],
   ['sync', 'Sync', 'retry'],
   ['usage', 'Usage', 'sliders'],
+  ['claude', 'Claude', 'sparkle'],
   ['deepseek', 'DeepSeek', 'terminal'],
   ['opencode', 'OpenCode', 'terminal'],
   ['gemini', 'Gemini CLI', 'terminal'],
   ['codex', 'Codex', 'terminal'],
+  ['company', 'Company model', 'key'],
   ['account', 'Account & privacy', 'key'],
   ['about', 'About', 'question']
 ]
@@ -121,6 +127,7 @@ export function SettingsDialog(props: {
   const webUser = useWebUser()
   const admin = canManage(webUser)
   const can = useFeatures()
+  const own = useOwnExtensions()
   // Sync is the desktop app's: the browser version is the server it syncs with
   const tabs = (admin ? TABS : TABS.filter(([k]) => (webUser?.role === 'guest' ? GUEST_TABS : MEMBER_TABS).has(k))).filter(([k]) => k !== 'sync' || !api.isWeb)
   const tabLabel = TABS.find(([k]) => k === props.tab)?.[1] ?? 'Settings'
@@ -176,7 +183,8 @@ export function SettingsDialog(props: {
           {!admin && webUser && (
             <div className="notice web-role-note">
               You’re signed in as {webUser.role === 'guest' ? 'a guest' : 'a member'}. Your name, picture, default model, appearance, shortcuts
-              {webUser.role === 'guest' ? '' : ' and memory'} are your own. Everything else is shared by everyone on this Photon, so only an admin can change it.
+              {webUser.role === 'guest' ? '' : own ? ', memory, and the skills, plugins and connectors you add yourself' : ' and memory'} are your own. Everything else is shared by everyone on
+              this Photon, so only an admin can change it.
             </div>
           )}
 
@@ -279,7 +287,6 @@ export function SettingsDialog(props: {
                   {s.defaultModel && !models.some((m) => m.value === s.defaultModel) && <option value={s.defaultModel}>{s.defaultModel}</option>}
                 </select>
               </div>
-              <fieldset className="settings-fieldset" disabled={!admin}>
               <div className="field">
                 <label>Effort</label>
                 <select className="select" value={s.effort} onChange={(e) => void props.onChange({ effort: e.target.value as AppSettings['effort'] })}>
@@ -290,7 +297,15 @@ export function SettingsDialog(props: {
                   <option value="xhigh">Extra high</option>
                   <option value="max">Max</option>
                 </select>
+                <p className="muted small">
+                  Thinking, web search, a fallback model and Claude Code’s version are in{' '}
+                  <button type="button" className="link-btn" onClick={() => props.onTab('claude')}>
+                    Settings → Claude
+                  </button>
+                  .
+                </p>
               </div>
+              <fieldset className="settings-fieldset" disabled={!admin}>
               <div className="field">
                 <label>Look and feel</label>
                 <p className="muted small">Themes, colors, fonts, sizes and your own CSS are in Appearance; shortcuts in Keyboard; and Mods can change anything else.</p>
@@ -341,6 +356,8 @@ export function SettingsDialog(props: {
               </label>
               <ShortcutField settings={s} onChange={props.onChange} />
               </fieldset>
+              {/* the desktop app's own updates: each person's own choice on their computer */}
+              {can.appUpdates && <AppUpdateSettings />}
             </>
           )}
 
@@ -489,18 +506,35 @@ export function SettingsDialog(props: {
             </>
           )}
 
-          {props.tab === 'skills' && <SkillsPanel settings={s} onChange={props.onChange} />}
-          {props.tab === 'plugins' && <PluginsPanel settings={s} />}
-          {props.tab === 'connectors' && <ConnectorsPanel settings={s} onChange={props.onChange} />}
+          {props.tab === 'skills' && (
+            <>
+              <SkillsPanel settings={s} onChange={props.onChange} readOnly={!admin} />
+              {own && <OwnSkills />}
+            </>
+          )}
+          {props.tab === 'plugins' && (
+            <>
+              <PluginsPanel settings={admin ? s : undefined} readOnly={!admin} />
+              {own && <OwnPlugins />}
+            </>
+          )}
+          {props.tab === 'connectors' && (
+            <>
+              {admin ? <ConnectorsPanel settings={s} onChange={props.onChange} /> : <ServerConnectors settings={s} />}
+              {own && <OwnConnectors />}
+            </>
+          )}
           {props.tab === 'obsidian' && <ObsidianPanel settings={s} onChange={props.onChange} />}
           {props.tab === 'backups' && <BackupsPanel settings={s} onChange={props.onChange} onRestore={props.onImport} />}
           {props.tab === 'sync' && !api.isWeb && <SyncPanel />}
 
+          {props.tab === 'claude' && <ClaudePanel settings={s} onChange={props.onChange} />}
           {props.tab === 'deepseek' && <DeepSeekPanel settings={s} auth={props.auth} onChange={props.onChange} onAuthChanged={props.onAuthChanged} />}
           {props.tab === 'opencode' && <OpenCodePanel settings={s} onChange={props.onChange} onAuthChanged={props.onAuthChanged} />}
           {(props.tab === 'gemini' || props.tab === 'codex') && (
             <CliEnginePanel key={props.tab} engine={props.tab} settings={s} onChange={props.onChange} onAuthChanged={props.onAuthChanged} />
           )}
+          {props.tab === 'company' && <CompanyPanel settings={s} onChange={props.onChange} admin={admin} />}
           {props.tab === 'account' && (
             <>
               <h2>Account & privacy</h2>

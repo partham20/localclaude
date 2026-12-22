@@ -1,5 +1,7 @@
 // The renderer's API to the main process. Built over a transport so the same API works in the
 // Electron window (preload, IPC) and in a browser (the self-hosted server mode).
+import type { AppUpdateMode, AppUpdateStatus } from './appUpdate'
+import type { CompanyCheck, CompanyStatus } from './company'
 import type { Schedule, ScheduleInput } from './schedules'
 import type { SyncStatus } from './sync'
 import type { TerminalEvent, TerminalInfo } from './terminal'
@@ -50,6 +52,8 @@ import type { DeepSeekInstallEvent, DeepSeekStatus } from './deepseek'
 import type { FeatureAccess } from './features'
 import type { OpenCodeDownloadEvent, OpenCodeStatus } from './opencode'
 import type { CliEngineId, CliEngineInstallEvent, CliEngineStatus } from './cliEngines'
+import type { ClaudeCodeInstallEvent, ClaudeCodeStatus } from './claudeCode'
+import type { OwnSkillDraft, OwnState } from './ownExtensions'
 import type { AvailablePlugin, ClaudeCodeMcpServer, McpAuthInfo, PluginAction, PluginActionResult, PluginState, SkillDraft, SkillInfo } from './extensions'
 
 /** Memory after a change, plus the updated project when it was project memory. */
@@ -101,6 +105,15 @@ export function makeApi(t: ApiTransport) {
     opencodeModels: () => inv<{ value: string; displayName: string; description: string }[]>('opencode:models'),
     saveOpenCodeKey: (env: string, key: string) => inv<{ ok: boolean; error?: string }>('opencode:saveKey', env, key),
     removeOpenCodeKey: (env: string) => inv<{ ok: boolean }>('opencode:removeKey', env),
+    companyStatus: () => inv<CompanyStatus>('company:status'),
+    companyModels: () => inv<{ value: string; displayName: string; description: string }[]>('company:models'),
+    saveCompanyKey: (key: string) => inv<{ ok: boolean; error?: string }>('company:saveKey', key),
+    removeCompanyKey: () => inv<{ ok: boolean }>('company:removeKey'),
+    checkCompany: () => inv<CompanyCheck>('company:check'),
+    claudeCodeStatus: () => inv<ClaudeCodeStatus>('claudeCode:status'),
+    installClaudeCode: (version?: string) => inv<void>('claudeCode:install', version),
+    onClaudeCodeInstall: (cb: (e: ClaudeCodeInstallEvent) => void) => on<ClaudeCodeInstallEvent>('claudeCode:install', cb),
+    checkClaudeCode: () => inv<{ ok: boolean }>('claudeCode:checkNow'),
     engineStatus: (engine: CliEngineId) => inv<CliEngineStatus>('engines:status', engine),
     installEngine: (engine: CliEngineId, version?: string) => inv<void>('engines:install', engine, version),
     onEngineInstall: (cb: (e: CliEngineInstallEvent) => void) => on<CliEngineInstallEvent>('engines:install', cb),
@@ -110,6 +123,14 @@ export function makeApi(t: ApiTransport) {
     saveEngineKey: (engine: CliEngineId, env: string, key: string) => inv<{ ok: boolean; error?: string }>('engines:saveKey', engine, env, key),
     removeEngineKey: (engine: CliEngineId, env: string) => inv<{ ok: boolean }>('engines:removeKey', engine, env),
     signInEngine: (engine: CliEngineId) => inv<{ ok: boolean; error?: string }>('engines:signIn', engine),
+    /** the desktop app's own updates (Settings → General); the account app has these on window.photonDesktop */
+    updateStatus: () => inv<AppUpdateStatus>('update:status'),
+    checkForUpdates: () => inv<AppUpdateStatus>('update:check'),
+    downloadUpdate: () => inv<AppUpdateStatus>('update:download'),
+    restartToUpdate: () => inv<void>('update:restart'),
+    setUpdateMode: (mode: AppUpdateMode) => inv<AppUpdateStatus>('update:setMode', mode),
+    openReleasePage: () => inv<void>('update:openReleasePage'),
+    onUpdateStatus: (cb: (s: AppUpdateStatus) => void) => on<AppUpdateStatus>('update:status', cb),
     onLogin: (cb: (e: LoginEvent) => void) => on<LoginEvent>('login:event', cb),
 
     getSettings: () => inv<AppSettings>('settings:get'),
@@ -179,6 +200,16 @@ export function makeApi(t: ApiTransport) {
     pluginState: () => inv<PluginState>('plugins:state'),
     availablePlugins: () => inv<{ plugins: AvailablePlugin[]; error?: string }>('plugins:available'),
     pluginAction: (a: PluginAction) => inv<PluginActionResult>('plugins:action', a),
+    // browser version: your own skills, plugins and connectors (only you see them; only your chats use them)
+    ownState: () => inv<OwnState>('own:state'),
+    ownReadSkill: (name: string) => inv<OwnSkillDraft>('own:readSkill', name),
+    ownSaveSkill: (d: OwnSkillDraft) => inv<{ ok: true } | { ok: false; error: string }>('own:saveSkill', d),
+    ownDeleteSkill: (name: string) => inv<{ ok: boolean; error?: string }>('own:deleteSkill', name),
+    ownSaveConnector: (name: string, entry: McpServerEntry, original?: string) => inv<{ ok: true } | { ok: false; error: string }>('own:saveConnector', name, entry, original),
+    ownRemoveConnector: (name: string) => inv<{ ok: boolean }>('own:removeConnector', name),
+    ownToggleConnector: (name: string, enabled: boolean) => inv<{ ok: boolean }>('own:toggleConnector', name, enabled),
+    ownAvailablePlugins: () => inv<{ plugins: AvailablePlugin[]; error?: string }>('own:availablePlugins'),
+    ownPluginAction: (a: PluginAction) => inv<PluginActionResult>('own:pluginAction', a),
     createWorktree: (sessionId: string, name: string) => inv<SessionMeta>('git:worktree', sessionId, name),
     /** remove the worktree a try ran in (its branch stays) */
     removeAttemptWorktree: (sessionId: string) => inv<void>('git:removeAttempt', sessionId),
@@ -242,7 +273,10 @@ export function makeApi(t: ApiTransport) {
     checkVoiceServer: () => inv<{ ok: boolean; ms: number; error?: string }>('voice:checkServer'),
     onVoiceStatus: (cb: (s: VoiceStatus) => void) => on<VoiceStatus>('voice:status', cb),
     /** Voice chat: a reply read aloud by Photon's own voice or Gemini (or "use the device's voice", with why) */
-    speak: (text: string, provider: ReplyVoice, voice?: string, speed?: number) => inv<SpokenAudio>('voice:speak', text, provider, voice, speed),
+    speak: (text: string, provider: ReplyVoice, voice?: string, speed?: number, tamilVoice?: string, malayalamVoice?: string) =>
+      inv<SpokenAudio>('voice:speak', text, provider, voice, speed, tamilVoice, malayalamVoice),
+    /** admin: see that our own speech server answers (and whether it has Tamil) */
+    checkSpeechServer: () => inv<{ ok: boolean; ms: number; tamil?: boolean; malayalam?: boolean; error?: string }>('voice:checkSpeechServer'),
     ttsStatus: () => inv<TtsStatus>('voice:ttsStatus'),
     prepareTts: () => inv<TtsStatus>('voice:prepareTts'),
     onTtsStatus: (cb: (s: TtsStatus) => void) => on<TtsStatus>('voice:ttsStatus', cb),

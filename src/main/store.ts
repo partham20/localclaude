@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import { readMachineId } from './machineId'
 import { normalizeAppearance } from '../shared/customize'
 import type { McpAuthRecord } from './mcpAuth'
-import { AppSettings, Artifact, ChatMessage, DEFAULT_SETTINGS, LockStatus, MemoryItem, ModelOption, Project, SessionMeta } from '../shared/types'
+import { AppSettings, Artifact, ChatMessage, DEFAULT_SETTINGS, LockStatus, McpServerEntry, MemoryItem, ModelOption, Project, SessionMeta } from '../shared/types'
 import type { Schedule } from '../shared/schedules'
 import type { CheckpointTurn } from './checkpoints'
 import type { SyncPair, SyncResult } from '../shared/sync'
@@ -40,6 +40,10 @@ interface Vault {
   voiceKeys?: { gemini?: string; groq?: string; server?: string }
   /** provider keys for OpenCode chats, by the environment variable OpenCode reads (OPENAI_API_KEY…); same rules as the Console key */
   opencodeKeys?: Record<string, string>
+  /** the company model: each person's own API key, by account id ('' on the desktop app); never sent to any window, never in exports or backups */
+  companyKeys?: Record<string, string>
+  /** browser version: each person's own connectors (Settings → Connectors → Your own), by account id; tokens and keys in them never go back to any window, never in exports or backups */
+  ownConnectors?: Record<string, Record<string, McpServerEntry>>
   /** connectors you signed in to (OAuth), by server URL: never sent to the window, never in exports or backups */
   mcpAuth?: Record<string, McpAuthRecord>
   /** the model menu Claude Code last reported for this account, so new chats show it before their first message */
@@ -366,6 +370,32 @@ export class SecureStore {
     this.saveVault()
   }
 
+  // ---------- the company model: each person's own key ----------
+  getCompanyKey(owner: string): string | undefined {
+    return this.vault?.companyKeys?.[owner]
+  }
+  setCompanyKey(owner: string, key: string | undefined): void {
+    const keys = { ...(this.vault.companyKeys ?? {}) }
+    if (key) keys[owner] = key
+    else delete keys[owner]
+    if (Object.keys(keys).length) this.vault.companyKeys = keys
+    else delete this.vault.companyKeys
+    this.saveVault()
+  }
+
+  // ---------- each person's own connectors (browser version) ----------
+  getOwnConnectors(userId: string): Record<string, McpServerEntry> {
+    return { ...(this.vault?.ownConnectors?.[userId] ?? {}) }
+  }
+  setOwnConnectors(userId: string, servers: Record<string, McpServerEntry>): void {
+    const all = { ...(this.vault.ownConnectors ?? {}) }
+    if (Object.keys(servers).length) all[userId] = servers
+    else delete all[userId]
+    if (Object.keys(all).length) this.vault.ownConnectors = all
+    else delete this.vault.ownConnectors
+    this.saveVault()
+  }
+
   // ---------- connector sign-ins ----------
   getMcpAuth(url: string): McpAuthRecord | undefined {
     return this.vault?.mcpAuth?.[url]
@@ -451,6 +481,8 @@ export class SecureStore {
   forgetUser(userId: string): void {
     if (this.vault.userMemory) delete this.vault.userMemory[userId]
     if (this.vault.userSettings) delete this.vault.userSettings[userId]
+    if (this.vault.companyKeys) delete this.vault.companyKeys[userId]
+    if (this.vault.ownConnectors) delete this.vault.ownConnectors[userId]
     this.saveVault()
   }
 

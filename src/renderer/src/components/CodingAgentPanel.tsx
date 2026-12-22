@@ -2,7 +2,7 @@ import type { AppSettings } from '../../../shared/types'
 import { CODEX_FEATURES, codexOn } from '../../../shared/codex'
 import { useFeatures } from '../web/useFeatures'
 import { ENGINES } from '../../../shared/deepseek'
-import { engineAllowed } from '../engines'
+import { engineAllowed, engineSetUp } from '../engines'
 
 /** Settings → Coding agent: switch each of the Codex-style extras on or off for yourself. */
 export function CodingAgentPanel(props: { settings: AppSettings; onChange: (p: Partial<AppSettings>) => Promise<void> }) {
@@ -34,7 +34,7 @@ export function CodingAgentPanel(props: { settings: AppSettings; onChange: (p: P
       })}
       <h3>Harnesses in the menu</h3>
       <p className="muted small">The harnesses a chat can switch to from its model menu. Hiding one doesn’t change chats already on it.</p>
-      {ENGINES.filter((e) => e.value !== 'claude').map((e) => {
+      {ENGINES.filter((e) => e.value !== 'claude' && engineSetUp(e.value, s)).map((e) => {
         const blocked = !engineAllowed(e.value, can)
         const hidden = (s.hiddenEngines ?? []).includes(e.value)
         return (

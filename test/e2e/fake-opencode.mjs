@@ -140,7 +140,12 @@ async function prompt(id, { sessionId, prompt: blocks }) {
       `autoupdate=${process.env.OPENCODE_DISABLE_AUTOUPDATE ? 'off' : 'on'}`,
       `images=${images}`,
       `skills=${all.includes('<context>') ? 'context' : 'none'}`,
-      `context=${all.includes('<previous_conversation>') ? 'yes' : 'no'}`
+      `context=${all.includes('<previous_conversation>') ? 'yes' : 'no'}`,
+      `providers=${(config.enabled_providers ?? ['all']).join(',')}`,
+      `company=${config.provider?.company?.npm ?? 'none'}`,
+      `companyKey=${config.provider?.company?.options?.apiKey ?? 'none'}`,
+      `companyModel=${config.model ?? 'none'}`,
+      `ca=${process.env.NODE_EXTRA_CA_CERTS ? 'yes' : 'no'}`
     ]
     say(sessionId, `OpenCode facts: ${facts.join(' ')}`)
   } else {

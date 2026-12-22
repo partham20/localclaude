@@ -10,6 +10,8 @@ export type FeatureKey =
   | 'voiceServer'
   | 'voiceChat'
   | 'voiceChatGemini'
+  | 'voiceChatServer'
+  | 'voiceChatByLanguage'
   | 'queue'
   | 'scheduled'
   | 'retryVariants'
@@ -23,9 +25,12 @@ export type FeatureKey =
   | 'otherEngines'
   | 'geminiEngine'
   | 'codexEngine'
+  | 'companyEngine'
   | 'export'
   | 'sharing'
   | 'connectors'
+  | 'ownExtensions'
+  | 'webSearch'
   | 'chrome'
   | 'computerUse'
   | 'obsidian'
@@ -38,8 +43,9 @@ export type FeatureKey =
   | 'agentsMd'
   | 'followUps'
   | 'appPreview'
+  | 'appUpdates'
 
-export type FeatureGroup = 'chat' | 'content' | 'tools' | 'agent' | 'safety'
+export type FeatureGroup = 'chat' | 'content' | 'tools' | 'agent' | 'app' | 'safety'
 
 export interface FeatureInfo {
   key: FeatureKey
@@ -54,6 +60,7 @@ export const FEATURE_GROUPS: { id: FeatureGroup; label: string }[] = [
   { id: 'content', label: 'Projects, memory and what Claude makes' },
   { id: 'tools', label: 'Tools Claude can use' },
   { id: 'agent', label: 'Coding agent' },
+  { id: 'app', label: 'Desktop app' },
   { id: 'safety', label: 'Safety' }
 ]
 
@@ -65,6 +72,18 @@ export const FEATURES: FeatureInfo[] = [
   { key: 'voiceServer', label: 'Voice typing with our own Whisper server', hint: 'Picking the Whisper server the admin set up (like large-v3 on a GPU computer): the recording goes to that computer', group: 'chat' },
   { key: 'voiceChat', label: 'Voice chat', hint: 'Hands-free spoken conversation: talk, hear the reply, talk again (each person also switches it on in Settings)', group: 'chat' },
   { key: 'voiceChatGemini', label: 'Voice chat replies read by Gemini', hint: 'Picking Gemini to read replies aloud: the reply’s text goes to Google', group: 'chat' },
+  {
+    key: 'voiceChatServer',
+    label: 'Replies read by our own speech server',
+    hint: 'Picking the speech server the admin set up (natural English, Tamil and Malayalam voices on a GPU computer) for voice chat and read-aloud: the reply’s text goes to that computer',
+    group: 'chat'
+  },
+  {
+    key: 'voiceChatByLanguage',
+    label: 'A reply voice for each language',
+    hint: 'Picking a different voice for English, Tamil or Malayalam sentences (each person picks in Settings; only voices they may already use)',
+    group: 'chat'
+  },
   { key: 'queue', label: 'Type while Claude works', hint: 'Sending the next message before the reply finishes (it waits its turn)', group: 'chat' },
   { key: 'retryVariants', label: 'Keep earlier replies on retry', hint: 'Retry keeps the old reply, with a 1/2 switcher to go back to it', group: 'chat' },
   { key: 'temporaryChat', label: 'Temporary chats', hint: 'Chats that aren’t saved and don’t touch memory', group: 'chat' },
@@ -73,6 +92,12 @@ export const FEATURES: FeatureInfo[] = [
   { key: 'otherEngines', label: 'DeepSeek and OpenCode', hint: 'Switching a chat to DeepSeek Harness or OpenCode', group: 'chat' },
   { key: 'geminiEngine', label: 'Gemini CLI', hint: 'Switching a chat to Gemini CLI', group: 'chat' },
   { key: 'codexEngine', label: 'Codex', hint: 'Switching a chat to Codex', group: 'chat' },
+  {
+    key: 'companyEngine',
+    label: 'Company model',
+    hint: 'Switching a chat to the company’s own model server (each person with their own API key; the admin sets it up in Settings → Company model)',
+    group: 'chat'
+  },
   { key: 'projects', label: 'Projects', hint: 'Making, opening and changing projects', group: 'content' },
   { key: 'memory', label: 'Memory', hint: 'Claude remembering facts across chats, and the Memory page', group: 'content' },
   { key: 'artifacts', label: 'Artifacts', hint: 'Pages, apps, diagrams and documents in the side panel', group: 'content' },
@@ -81,6 +106,13 @@ export const FEATURES: FeatureInfo[] = [
   { key: 'export', label: 'Export', hint: 'Downloading chats, projects and memory', group: 'content' },
   { key: 'sharing', label: 'Sharing chats', hint: 'Sharing a chat with someone, or as a read-only link', group: 'content' },
   { key: 'connectors', label: 'Connectors (MCP)', hint: 'The MCP servers set up in Settings → Connectors', group: 'tools' },
+  {
+    key: 'ownExtensions',
+    label: 'Adding own skills, plugins and connectors',
+    hint: 'Each person adding skills, connectors and plugins that only they see and only their own chats use (local-command connectors and plugins need Separate Linux users). Off unless you turn it on',
+    group: 'tools'
+  },
+  { key: 'webSearch', label: 'Web search', hint: 'Claude searching the web and reading web pages (each person can also turn it off in Settings → Claude)', group: 'tools' },
   { key: 'chrome', label: 'Chrome control', hint: 'Claude driving Chrome through the Claude in Chrome extension', group: 'tools' },
   { key: 'computerUse', label: 'Computer use', hint: 'Screenshots, mouse and keyboard on the server’s screen', group: 'tools' },
   { key: 'obsidian', label: 'Obsidian vault', hint: 'Searching, writing and syncing the linked vault', group: 'tools' },
@@ -92,6 +124,12 @@ export const FEATURES: FeatureInfo[] = [
   { key: 'agentsMd', label: 'Read AGENTS.md', hint: 'Claude Code chats following the folder’s AGENTS.md', group: 'agent' },
   { key: 'followUps', label: 'Follow-ups and scheduled chats', hint: 'Claude scheduling its own follow-ups, and scheduled tasks carrying on in one chat', group: 'agent' },
   { key: 'appPreview', label: 'Comment on your running app', hint: 'The app preview beside the chat, with notes for Claude', group: 'agent' },
+  {
+    key: 'appUpdates',
+    label: 'Updating the desktop app',
+    hint: 'The Windows and Linux app downloading new versions from GitHub and offering to restart into them (each person can also turn it off in Settings)',
+    group: 'app'
+  },
   { key: 'fullAccess', label: 'Full access and Auto modes', hint: 'Letting Claude work without asking first', group: 'safety' }
 ]
 
@@ -133,5 +171,6 @@ export function featureLabel(key: FeatureKey): string {
 export function engineFeature(engine: unknown): FeatureKey | null {
   if (engine === 'gemini') return 'geminiEngine'
   if (engine === 'codex') return 'codexEngine'
+  if (engine === 'company') return 'companyEngine'
   return engine && engine !== 'claude' ? 'otherEngines' : null
 }

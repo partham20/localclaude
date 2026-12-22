@@ -36,7 +36,7 @@ const CLIENTS: Record<ConnectClient, { label: string; kind: 'sync' | 'app' }> = 
 }
 
 /** Editors that open their own links (vscode://…): VS Code, its Insiders build and its close relatives. */
-const APP_SCHEMES = new Set(['vscode:', 'vscode-insiders:', 'vscodium:', 'cursor:', 'windsurf:'])
+const APP_SCHEMES = new Set(['vscode:', 'vscode-insiders:', 'vscodium:', 'cursor:', 'windsurf:', 'code-oss:', 'positron:', 'trae:', 'kiro:'])
 /** VS Code in a browser hands back through these (vscode.env.asExternalUri). */
 const WEB_EDITOR_HOSTS = [/^vscode\.dev$/, /^insiders\.vscode\.dev$/, /^[a-z0-9-]+\.github\.dev$/]
 

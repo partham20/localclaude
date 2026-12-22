@@ -52,6 +52,7 @@ import {
   setApiKeyOnly,
   setFakeSignedIn,
   setSavedConsoleKey,
+  setClaudeBinaryOverride,
   setSavedOAuthToken,
   signInTravels,
   startLogin,
@@ -90,8 +91,11 @@ import {
 import { SecureStore } from './store'
 import { checkDeepSeekKey, cleanDeepSeekKey, deepseekKeySource, deepseekStatus, installDsh } from './deepseek'
 import { cleanOpenCodeKey, downloadOpenCode, findOpenCode, opencodeStatus } from './opencode'
+import { chooseClaudeCode, claudeCodeStatus, installClaudeCode, latestClaudeCode } from './claudeCode'
 import { cliStatus, installCli, latestVersion, signInCodex } from './cliEngines'
 import { CLI_ENGINES, CLI_ENGINE_IDS, isCliEngine } from '../shared/cliEngines'
+import { cleanCompany, cleanCompanyKey, companyModelMenu, companyReady, companySettings } from '../shared/company'
+import { checkCompany, companyStatus, setCompanyKeyOwner } from './company'
 import type { Engine } from '../shared/types'
 import { createZip } from './zip'
 import { availablePlugins, claudeCodeMcpServers, claudeDir, deleteSkill, importSkill, listSkills, pluginAction, pluginState, readSkillFile, saveSkill } from './extensions'
@@ -107,6 +111,8 @@ import { SyncController } from './syncController'
 import { cancelBrowserSignIn, signInWithBrowser } from './connectBrowser'
 import { transcriptExists as claudeTranscriptExists } from './transcripts'
 import { accountUrl, focusAccountWindow, openAccountWindow } from './accountWindow'
+import { AppUpdates, accountUpdates, updateEnv } from './appUpdate'
+import { cleanUpdateMode, type AppUpdateMode } from '../shared/appUpdate'
 
 // Artifact previews load from artifact://view/<chat>/<artifact>/<version> in a sandboxed frame;
 // chat images from lcimg://chat/<chat>/<image> (decrypted on request).
@@ -142,6 +148,8 @@ captureMainProcess()
 
 let win: BrowserWindow | null = null
 const store = new SecureStore()
+/** updating the app itself (Settings → General); never in server mode, development or tests */
+let appUpdates: AppUpdates | null = null
 let manager: SessionManager
 let web: WebServer | null = null
 /** chat sync with your server (desktop only) */
@@ -185,7 +193,9 @@ const tts = new Tts({
   cacheDir: join(app.getPath('userData'), 'models'),
   onStatus: (s) => send('voice:ttsStatus', s),
   geminiKey: () => store.getVoiceKey('gemini'),
-  geminiModel: () => store.getSettings().ttsGeminiModel
+  geminiModel: () => store.getSettings().ttsGeminiModel,
+  // our own speech server (Kokoro and Indic Parler on a GPU computer), if the admin set one
+  server: () => store.getSettings().ttsServerUrl
 })
 // the integrated terminal: shells in the chat's folder (on the server, in server mode)
 const terminals = new TerminalManager((e) => send('terminal:event', e))
@@ -384,6 +394,30 @@ function registerIpc(): void {
     manager.restartIdle()
     return { ok: true }
   })
+  // ---- the company model: the admin's setup is in Settings; each person's own key (encrypted vault, never sent back).
+  // In the browser version the server adds whose key it is as the last argument (see server/index.ts).
+  const keyOwner = (owner: unknown): string => (typeof owner === 'string' ? owner : '')
+  handle('company:status', (owner?: string) => companyStatus(store, store.getSettings(), keyOwner(owner)))
+  handle('company:models', () => {
+    const c = companySettings(store.getSettings())
+    return companyReady(c) ? companyModelMenu(c) : []
+  })
+  handle('company:saveKey', (raw: string, owner?: string) => {
+    const c = cleanCompanyKey(raw)
+    if ('error' in c) return { ok: false, error: c.error }
+    store.setCompanyKey(keyOwner(owner), c.key)
+    log('info', 'company model key saved')
+    // their idle chats on it start again with the new key
+    manager.restartIdle()
+    return { ok: true }
+  })
+  handle('company:removeKey', (owner?: string) => {
+    store.setCompanyKey(keyOwner(owner), undefined)
+    log('info', 'company model key removed')
+    manager.restartIdle()
+    return { ok: true }
+  })
+  handle('company:check', (owner?: string) => checkCompany(companySettings(store.getSettings()), store.getCompanyKey(keyOwner(owner))))
   // ---- Gemini CLI and Codex: installing them (at Photon's tested version, or a newer one you pick), their keys, Codex's ChatGPT sign-in
   const cliEngine = (e: unknown): 'gemini' | 'codex' => {
     if (!isCliEngine(e)) throw new Error('Unknown engine')
@@ -399,6 +433,22 @@ function registerIpc(): void {
     })
   })
   handle('engines:models', (e: unknown) => manager.cliModels[cliEngine(e)])
+  // ---- Claude Code: the bundled one, or a newer one Photon installed (one click each way)
+  handle('claudeCode:status', () => claudeCodeStatus(store.getSettings()))
+  handle('claudeCode:install', (version?: string) => {
+    installClaudeCode(typeof version === 'string' ? version : undefined, (ev) => {
+      send('claudeCode:install', ev)
+      if (ev.type === 'done' && ev.ok) {
+        store.setSettings({ claudeCodeSource: 'installed' })
+        // chats start the new one with their next message
+        manager.restartIdle()
+      }
+    })
+  })
+  handle('claudeCode:checkNow', async () => {
+    await latestClaudeCode(true)
+    return { ok: true }
+  })
   // the engines with a newer version out than the one Photon installed (for the one-click update prompt)
   handle('engines:updates', async () => {
     const s = store.getSettings()
@@ -555,12 +605,15 @@ function registerIpc(): void {
     // the one-time default changes are Photon's own bookkeeping
     delete patch.defaultsVersion
     if (patch.appearance) patch.appearance = normalizeAppearance(patch.appearance)
+    if ('companyEndpoint' in patch) patch.companyEndpoint = cleanCompany(patch.companyEndpoint)
     if ('userAvatar' in patch && patch.userAvatar !== '' && !isAvatarImage(patch.userAvatar)) delete patch.userAvatar
     if (typeof patch.userName === 'string') patch.userName = patch.userName.trim().slice(0, 60)
+    if ('appUpdates' in patch) patch.appUpdates = cleanUpdateMode(patch.appUpdates)
     const before = store.getSettings()
     const s = store.setSettings(patch)
     nativeTheme.themeSource = s.theme
     if (s.quickShortcut !== before.quickShortcut) applyQuickShortcut(s.quickShortcut)
+    if (s.appUpdates !== before.appUpdates) appUpdates?.setMode(s.appUpdates)
     // a newly linked (or switched on) vault starts indexing in the background, so the first search is quick
     if (activeVault(s) && (s.obsidianVault !== before.obsidianVault || !before.obsidianEnabled)) warmVault()
     if (s.obsidianSyncMemory && (!before.obsidianSyncMemory || !before.obsidianEnabled)) vaultSync.memoryChanged()
@@ -571,6 +624,18 @@ function registerIpc(): void {
     return s
   })
   handle('shortcut:status', () => shortcutStatus)
+
+  // ---- updating the app itself (Settings → General): the installer, AppImage and .deb; others only hear of it
+  const updates = (): AppUpdates => {
+    if (!appUpdates) throw new Error('Updating the app isn’t available here.')
+    return appUpdates
+  }
+  handle('update:status', () => updates().status(), true)
+  handle('update:check', () => updates().check())
+  handle('update:download', () => updates().download())
+  handle('update:restart', () => updates().restart())
+  handle('update:setMode', (m: AppUpdateMode) => updates().setMode(m))
+  handle('update:openReleasePage', () => updates().openReleasePage())
   handle('usage:get', () => manager.usage())
   handle('search:chats', (query: string) => manager.searchChats(query))
 
@@ -624,9 +689,17 @@ function registerIpc(): void {
   handle('artifacts:all', () => artifactRefs())
   handle('voice:status', () => voice.status())
   handle('voice:prepare', () => voice.prepare())
-  handle('voice:speak', (text: unknown, provider: unknown, voiceName: unknown, speed: unknown) =>
-    tts.speak(String(text ?? ''), (provider === 'local' || provider === 'gemini' ? provider : 'device') as ReplyVoice, typeof voiceName === 'string' ? voiceName : undefined, typeof speed === 'number' ? speed : 1)
+  handle('voice:speak', (text: unknown, provider: unknown, voiceName: unknown, speed: unknown, tamilVoice: unknown, malayalamVoice: unknown) =>
+    tts.speak(
+      String(text ?? ''),
+      (provider === 'local' || provider === 'gemini' || provider === 'server' ? provider : 'device') as ReplyVoice,
+      typeof voiceName === 'string' ? voiceName : undefined,
+      typeof speed === 'number' ? speed : 1,
+      typeof tamilVoice === 'string' ? tamilVoice : undefined,
+      typeof malayalamVoice === 'string' ? malayalamVoice : undefined
+    )
   )
+  handle('voice:checkSpeechServer', () => tts.checkServer())
   handle('voice:ttsStatus', () => tts.status())
   handle('voice:prepareTts', () => tts.prepare())
   handle('voice:transcribe', (pcm: string, language?: string, provider?: VoiceProvider) =>
@@ -1048,6 +1121,12 @@ function registerIpc(): void {
     if (r.ok) manager.restartIdle()
     return r
   })
+  // ---- each person's own skills, plugins and connectors: the browser version's server answers these for whoever
+  // is signed in (src/main/server/own.ts); the desktop app has no accounts, so its own are simply yours
+  for (const ch of ['own:state', 'own:readSkill', 'own:saveSkill', 'own:deleteSkill', 'own:saveConnector', 'own:removeConnector', 'own:toggleConnector', 'own:availablePlugins', 'own:pluginAction'])
+    handle(ch, () => {
+      throw new Error('Only in the browser version.')
+    })
   handle('mcp:toggle', (id: string, name: string, enabled: boolean) => manager.toggleMcp(id, name, enabled))
   handle('mcp:reconnect', (id: string, name: string) => manager.reconnectMcp(id, name))
   handle('mcp:refresh', (id: string) => manager.refreshMcp(id))
@@ -1233,6 +1312,7 @@ function syncToVault(e: AgentEvent): void {
 /** Settings that only change the UI; changing them doesn't restart idle chats. */
 const UI_ONLY_SETTINGS = new Set<keyof AppSettings>([
   'userAvatar',
+  'appUpdates',
   // DeepSeek Harness: new chats' engine and model, and effort, which is applied before each prompt
   'defaultEngine',
   'deepseekModel',
@@ -1308,7 +1388,14 @@ app.whenReady().then(() => {
   log('info', `Photon ${app.getVersion()} starting (Electron ${process.versions.electron}, ${process.platform} ${process.arch})`)
   if (ACCOUNT) {
     log('info', `account app: ${ACCOUNT}`)
-    openAccountWindow(ACCOUNT, { testMode: TEST_MODE, iconPath: join(__dirname, '../renderer/icon.png') })
+    const updates = accountUpdates({ test: TEST_MODE, userData: app.getPath('userData') })
+    openAccountWindow(ACCOUNT, {
+      testMode: TEST_MODE,
+      iconPath: join(__dirname, '../renderer/icon.png'),
+      preload: join(__dirname, '../preload/account.cjs'),
+      updates
+    })
+    updates.start()
     return
   }
   store.open()
@@ -1316,6 +1403,11 @@ app.whenReady().then(() => {
   else {
     setSavedConsoleKey(store.getConsoleKey())
     setSavedOAuthToken(store.getOAuthToken())
+    // Settings → Claude: a newer Claude Code Photon installed, when it's chosen (read each time a chat starts)
+    setClaudeBinaryOverride(() => {
+      const c = chooseClaudeCode(store.getSettings())
+      return c.using === 'installed' ? c.bin : undefined
+    })
     setApiKeyOnly(store.getSettings().signInMethod === 'apiKey')
     // once Claude can run here: new chats for everyone default to Claude, Sonnet, medium effort (once per install)
     if (upgradeDefaults(store.getSettings(), true))
@@ -1386,15 +1478,38 @@ app.whenReady().then(() => {
     })
     if (chatSync.status().configured && !TEST_MODE) chatSync.start()
   }
+  appUpdates = new AppUpdates({
+    env: updateEnv({ server: !!SERVER, test: TEST_MODE || !!process.env.LOCALCLAUDE_FAKE_AGENT }),
+    getMode: () => (store.lock.ok ? cleanUpdateMode(store.getSettings().appUpdates) : 'off'),
+    setMode: (m) => {
+      if (store.lock.ok && store.getSettings().appUpdates !== m) store.setSettings({ appUpdates: m })
+    },
+    onStatus: (st) => send('update:status', st),
+    focus: () => bringToFront()
+  })
   registerIpc()
   serveArtifacts()
   serveImages()
   serveProtocol('lcmod', (req) => serveModFile(req.url, (id) => store.lock.ok && !!store.getSettings().mods?.[id]))
   if (SERVER) {
-    web = new WebServer({ ...SERVER, handlers, protocols, personal: store, signInTravels, onLinuxUsersChange: () => manager.restartAllSoon(), rendererDir: join(__dirname, '../renderer'), version: app.getVersion(), sync: store.lock.ok ? { side: syncSide, settings: () => store.getSettings() } : undefined })
+    web = new WebServer({
+      ...SERVER,
+      handlers,
+      protocols,
+      personal: store,
+      signInTravels,
+      onLinuxUsersChange: () => manager.restartAllSoon(),
+      serverSettings: () => store.getSettings(),
+      ownPlugins: { state: (as) => pluginState(as), available: (as) => availablePlugins(as), action: (a, as) => pluginAction(a, as) },
+      rendererDir: join(__dirname, '../renderer'),
+      version: app.getVersion(),
+      sync: store.lock.ok ? { side: syncSide, settings: () => store.getSettings() } : undefined
+    })
     // each chat runs with its owner's memory, name and settings
     const server = web
     manager.setPersonal((id) => server.personalFor(id))
+    // company model chats run on their owner's own key
+    setCompanyKeyOwner((id) => server.chatOwner(id))
     installDesktopStandIns(web, SERVER.dataDir)
     web.start().catch((e) => {
       log('error', 'web: could not start the server:', e)
@@ -1407,6 +1522,7 @@ app.whenReady().then(() => {
   }
   if (!TEST_MODE) scheduleBackups()
   scheduler.start()
+  appUpdates.start()
 })
 
 app.on('second-instance', () => (ACCOUNT ? focusAccountWindow() : bringToFront()))
