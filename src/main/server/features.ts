@@ -181,7 +181,9 @@ const BY_PREFIX: [string, FeatureKey][] = [
   ['voice:', 'voice'],
   ['schedules:', 'scheduled'],
   ['terminal:', 'terminal'],
-  ['own:', 'ownExtensions']
+  ['own:', 'ownExtensions'],
+  // the desktop app's own updates (they never run in server mode; the account app asks its own window)
+  ['update:', 'appUpdates']
 ]
 
 /** Project calls that only read: answered with nothing when projects are off, instead of refused. */

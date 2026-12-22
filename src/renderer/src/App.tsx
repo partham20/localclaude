@@ -35,6 +35,7 @@ import type { ModInfo } from '../../shared/types'
 import { ChatView } from './components/ChatView'
 import { ArtifactsView, DesignsView, ExportDialog, ProjectView, ProjectsView, SchedulesView, SettingsDialog, SetupScreen, TerminalPanel } from './lazy'
 import { useFeatures } from './web/useFeatures'
+import { updateBridge, useAppUpdate } from './appUpdate'
 import { greeting } from './greeting'
 import { PHONE, useMedia } from './useMedia'
 import { canManage, useWebUser } from './web/useWebUser'
@@ -707,6 +708,31 @@ export default function App() {
     }, 8000)
     return () => clearTimeout(t)
   }, [settings, webUser])
+  // the desktop app itself: a new version downloaded and waiting for a restart (or out, where this copy can't
+  // update itself). Said once for each version; Settings → General → Updates keeps the buttons.
+  const appUpdate = useAppUpdate()
+  const toldUpdate = useRef('')
+  useEffect(() => {
+    const b = updateBridge()
+    if (!b || !appUpdate || !can.appUpdates || appUpdate.how === 'none') return
+    const key = `${appUpdate.state}:${appUpdate.latest}`
+    if (toldUpdate.current === key) return
+    if (appUpdate.state === 'ready') {
+      toldUpdate.current = key
+      setToast({ text: `Photon ${appUpdate.latest} is ready.`, action: { label: 'Restart to update', run: () => void b.restart() } })
+    } else if (appUpdate.state === 'available') {
+      toldUpdate.current = key
+      setToast(
+        appUpdate.how === 'self'
+          ? { text: `Photon ${appUpdate.latest} is out.`, action: { label: 'Download', run: () => void b.download() } }
+          : { text: `Photon ${appUpdate.latest} is out.`, action: { label: 'Open the download page', run: () => void b.openReleasePage() } }
+      )
+    }
+  }, [appUpdate, can.appUpdates])
+  // the installed app: what the admin allows this person and device (Admin → Features) reaches its updater
+  useEffect(() => {
+    if (api.isWeb) void updateBridge()?.setAllowed?.(can.appUpdates).catch(() => {})
+  }, [can.appUpdates])
   const [terminalOpen, setTerminalOpen] = useState(() => {
     try {
       return localStorage.getItem('photon.terminal.open') === '1'

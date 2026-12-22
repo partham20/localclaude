@@ -2,6 +2,9 @@ name: Release
 
 # Pushing a version tag (v1.2.3) builds the Windows installer and portable zip, the Linux AppImage, .deb and portable tar.gz, and the macOS .dmg and .zip (Apple silicon and Intel) on
 # GitHub, and puts them in a draft release for that tag. GitHub adds the source code to it.
+# latest.yml and latest-linux.yml (and the installer's .blockmap) go in too: the installed apps read them to
+# update themselves once the release is published (drafts aren't seen). The Mac app isn't signed, so it can't
+# update itself and its latest-mac.yml is left out (both Mac builds would write one with the same name).
 #
 # It can also be run by hand (Actions tab → Release → Run workflow): it then builds the chosen
 # commit and makes the release for the version in its package.json, creating the tag itself, so no
@@ -97,6 +100,9 @@ jobs:
             release/*.vsix
             release/*-portable.zip
             release/*-portable.tar.gz
+            release/latest.yml
+            release/latest-linux.yml
+            release/*.exe.blockmap
           if-no-files-found: error
 
   release:

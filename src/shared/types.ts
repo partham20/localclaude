@@ -136,6 +136,11 @@ export interface AppSettings {
   companyModel?: string
   /** Gemini CLI and Codex: look on npm for versions newer than the installed one, and offer them ('off' = stay on what's installed) */
   engineUpdates: 'notify' | 'off'
+  /**
+   * The desktop app itself (Windows installer, Linux AppImage and .deb): 'auto' downloads a new version in the
+   * background and asks before restarting into it, 'notify' only says one is out, 'off' never looks (see shared/appUpdate.ts)
+   */
+  appUpdates: import('./appUpdate').AppUpdateMode
   /** harnesses you don't want in the harness menu (your own choice; an admin can switch them off too) */
   hiddenEngines: Engine[]
   /** desktop notification when Claude finishes or needs you while Photon isn't focused */
@@ -568,6 +573,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   codexModel: '',
   codexCommand: '',
   engineUpdates: 'notify',
+  appUpdates: 'auto',
   hiddenEngines: [],
   appearance: DEFAULT_APPEARANCE,
   keybindings: {},

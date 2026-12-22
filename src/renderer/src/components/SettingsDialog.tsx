@@ -28,6 +28,7 @@ import { PHONE, useMedia } from '../useMedia'
 import { canManage, useWebUser } from '../web/useWebUser'
 import { DeviceSettings } from '../web/DeviceSettings'
 import { DeviceUsage } from '../web/DeviceUsage'
+import { AppUpdateSettings } from './AppUpdateSettings'
 
 /** Browser version, for members and guests: sections about the server's setup are the admin's. */
 const MEMBER_TABS = new Set(['general', 'claude', 'appearance', 'keyboard', 'agent', 'skills', 'plugins', 'connectors', 'company', 'memory', 'usage', 'account', 'about'])
@@ -355,6 +356,8 @@ export function SettingsDialog(props: {
               </label>
               <ShortcutField settings={s} onChange={props.onChange} />
               </fieldset>
+              {/* the desktop app's own updates: each person's own choice on their computer */}
+              {can.appUpdates && <AppUpdateSettings />}
             </>
           )}
 

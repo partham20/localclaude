@@ -50,6 +50,12 @@ const ADMIN_ONLY = new Set([
   'engines:checkNow',
   'claudeCode:install',
   'claudeCode:checkNow',
+  // the app's own updates (nothing to update in server mode, but never anyone's to start)
+  'update:check',
+  'update:download',
+  'update:restart',
+  'update:setMode',
+  'update:openReleasePage',
   // settings are shared by everyone (and some name programs the server runs)
   'settings:set',
   'mods:openFolder',

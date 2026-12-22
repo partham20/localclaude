@@ -65,6 +65,7 @@ import { WebAuth, checkPassword, hashPassword, passwordProblem, usernameProblem 
 import { checkCall, filterResult, guestArgs, maySee, type Scope } from '../src/main/server/roles'
 import { Workspaces } from '../src/main/server/workspaces'
 import { ServerBackups, UpdateCheck, isNewer, metricsText } from '../src/main/server/ops'
+import { cleanUpdateMode, installKind, updateLine, updatePlan, type AppUpdateStatus, type UpdateEnv } from '../src/shared/appUpdate'
 import { markdownHtml, planShare } from '../src/main/server/pages'
 import { PlanMeter, shares } from '../src/main/server/planShare'
 import { turnUsage } from '../src/main/turnUsage'
@@ -2710,6 +2711,30 @@ async function serverMode(): Promise<void> {
     const down = new UpdateCheck('1.16.0', 'x', fakeFetch({}, 503))
     await down.check()
     assert.ok(!down.available && /503/.test(down.state.error ?? ''))
+
+    // the desktop app updating itself: the installer, AppImage and .deb replace themselves; the rest only hear of it
+    const env = (o: Partial<UpdateEnv>): UpdateEnv => ({ platform: 'win32', packaged: true, server: false, test: false, execPath: 'C:\\Photon\\Photon.exe', ...o })
+    assert.equal(installKind(env({ hasUninstaller: true })), 'nsis')
+    assert.equal(installKind(env({})), 'portable', 'the unzipped Windows copy has no uninstaller')
+    assert.equal(installKind(env({ platform: 'linux', execPath: '/tmp/.mount_x/localclaude', appImage: '/home/a/Photon-1.0.0.AppImage' })), 'appimage')
+    assert.equal(installKind(env({ platform: 'linux', execPath: '/opt/Photon/localclaude', packageType: 'deb\n' })), 'deb')
+    assert.equal(installKind(env({ platform: 'linux', execPath: '/home/a/Photon-1.0.0/localclaude', packageType: 'deb' })), 'portable', 'the tar.gz can carry the .deb’s package-type file')
+    assert.equal(installKind(env({ platform: 'darwin', execPath: '/Applications/Photon.app/Contents/MacOS/Photon' })), 'mac')
+    assert.deepEqual(updatePlan(env({ hasUninstaller: true }), 'auto'), { how: 'self', autoDownload: true, kind: 'nsis' })
+    assert.deepEqual(updatePlan(env({ hasUninstaller: true }), 'notify'), { how: 'self', autoDownload: false, kind: 'nsis' }, 'notify: said, not downloaded')
+    assert.equal(updatePlan(env({ platform: 'linux', execPath: '/x/localclaude' }), 'auto').how, 'notify', 'the portable tar.gz only hears of it')
+    assert.equal(updatePlan(env({ platform: 'darwin' }), 'auto').how, 'notify', 'the Mac app isn’t signed, so it only hears of it')
+    assert.equal(updatePlan(env({ hasUninstaller: true }), 'off').how, 'none')
+    assert.equal(updatePlan(env({ hasUninstaller: true, server: true }), 'auto').how, 'none', 'never in server mode')
+    assert.equal(updatePlan(env({ hasUninstaller: true, packaged: false }), 'auto').how, 'none', 'never in development')
+    assert.equal(updatePlan(env({ hasUninstaller: true, test: true }), 'auto').how, 'none', 'never in tests')
+    assert.match(updatePlan(env({ hasUninstaller: true }), 'auto', false).why ?? '', /admin/, 'the admin turned it off')
+    assert.equal(cleanUpdateMode('notify'), 'notify')
+    assert.equal(cleanUpdateMode('nonsense'), 'auto')
+    const st = (o: Partial<AppUpdateStatus>): AppUpdateStatus => ({ mode: 'auto', allowed: true, supported: true, how: 'self', kind: 'nsis', state: 'idle', current: '1.0.0', releaseUrl: 'x', ...o })
+    assert.equal(updateLine(st({ state: 'ready', latest: '1.1.0' })), 'Photon 1.1.0 is ready. Restart to update.')
+    assert.match(updateLine(st({ how: 'notify', kind: 'portable', state: 'available', latest: '1.1.0' })), /release page/)
+    assert.equal(updateLine(st({ state: 'downloading', latest: '1.1.0', percent: 42.4 })), 'Downloading Photon 1.1.0… 42%')
 
     const text = metricsText([
       { name: 'lc_up', help: 'Up.', type: 'gauge', values: [{ value: 1 }] },

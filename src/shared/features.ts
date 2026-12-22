@@ -43,8 +43,9 @@ export type FeatureKey =
   | 'agentsMd'
   | 'followUps'
   | 'appPreview'
+  | 'appUpdates'
 
-export type FeatureGroup = 'chat' | 'content' | 'tools' | 'agent' | 'safety'
+export type FeatureGroup = 'chat' | 'content' | 'tools' | 'agent' | 'app' | 'safety'
 
 export interface FeatureInfo {
   key: FeatureKey
@@ -59,6 +60,7 @@ export const FEATURE_GROUPS: { id: FeatureGroup; label: string }[] = [
   { id: 'content', label: 'Projects, memory and what Claude makes' },
   { id: 'tools', label: 'Tools Claude can use' },
   { id: 'agent', label: 'Coding agent' },
+  { id: 'app', label: 'Desktop app' },
   { id: 'safety', label: 'Safety' }
 ]
 
@@ -122,6 +124,12 @@ export const FEATURES: FeatureInfo[] = [
   { key: 'agentsMd', label: 'Read AGENTS.md', hint: 'Claude Code chats following the folder’s AGENTS.md', group: 'agent' },
   { key: 'followUps', label: 'Follow-ups and scheduled chats', hint: 'Claude scheduling its own follow-ups, and scheduled tasks carrying on in one chat', group: 'agent' },
   { key: 'appPreview', label: 'Comment on your running app', hint: 'The app preview beside the chat, with notes for Claude', group: 'agent' },
+  {
+    key: 'appUpdates',
+    label: 'Updating the desktop app',
+    hint: 'The Windows and Linux app downloading new versions from GitHub and offering to restart into them (each person can also turn it off in Settings)',
+    group: 'app'
+  },
   { key: 'fullAccess', label: 'Full access and Auto modes', hint: 'Letting Claude work without asking first', group: 'safety' }
 ]
 
