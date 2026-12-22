@@ -52,6 +52,7 @@ import {
   setApiKeyOnly,
   setFakeSignedIn,
   setSavedConsoleKey,
+  setClaudeBinaryOverride,
   setSavedOAuthToken,
   signInTravels,
   startLogin,
@@ -90,6 +91,7 @@ import {
 import { SecureStore } from './store'
 import { checkDeepSeekKey, cleanDeepSeekKey, deepseekKeySource, deepseekStatus, installDsh } from './deepseek'
 import { cleanOpenCodeKey, downloadOpenCode, findOpenCode, opencodeStatus } from './opencode'
+import { chooseClaudeCode, claudeCodeStatus, installClaudeCode, latestClaudeCode } from './claudeCode'
 import { cliStatus, installCli, latestVersion, signInCodex } from './cliEngines'
 import { CLI_ENGINES, CLI_ENGINE_IDS, isCliEngine } from '../shared/cliEngines'
 import { cleanCompany, cleanCompanyKey, companyModelMenu, companyReady, companySettings } from '../shared/company'
@@ -109,6 +111,8 @@ import { SyncController } from './syncController'
 import { cancelBrowserSignIn, signInWithBrowser } from './connectBrowser'
 import { transcriptExists as claudeTranscriptExists } from './transcripts'
 import { accountUrl, focusAccountWindow, openAccountWindow } from './accountWindow'
+import { AppUpdates, accountUpdates, updateEnv } from './appUpdate'
+import { cleanUpdateMode, type AppUpdateMode } from '../shared/appUpdate'
 
 // Artifact previews load from artifact://view/<chat>/<artifact>/<version> in a sandboxed frame;
 // chat images from lcimg://chat/<chat>/<image> (decrypted on request).
@@ -144,6 +148,8 @@ captureMainProcess()
 
 let win: BrowserWindow | null = null
 const store = new SecureStore()
+/** updating the app itself (Settings → General); never in server mode, development or tests */
+let appUpdates: AppUpdates | null = null
 let manager: SessionManager
 let web: WebServer | null = null
 /** chat sync with your server (desktop only) */
@@ -427,6 +433,22 @@ function registerIpc(): void {
     })
   })
   handle('engines:models', (e: unknown) => manager.cliModels[cliEngine(e)])
+  // ---- Claude Code: the bundled one, or a newer one Photon installed (one click each way)
+  handle('claudeCode:status', () => claudeCodeStatus(store.getSettings()))
+  handle('claudeCode:install', (version?: string) => {
+    installClaudeCode(typeof version === 'string' ? version : undefined, (ev) => {
+      send('claudeCode:install', ev)
+      if (ev.type === 'done' && ev.ok) {
+        store.setSettings({ claudeCodeSource: 'installed' })
+        // chats start the new one with their next message
+        manager.restartIdle()
+      }
+    })
+  })
+  handle('claudeCode:checkNow', async () => {
+    await latestClaudeCode(true)
+    return { ok: true }
+  })
   // the engines with a newer version out than the one Photon installed (for the one-click update prompt)
   handle('engines:updates', async () => {
     const s = store.getSettings()
@@ -586,10 +608,12 @@ function registerIpc(): void {
     if ('companyEndpoint' in patch) patch.companyEndpoint = cleanCompany(patch.companyEndpoint)
     if ('userAvatar' in patch && patch.userAvatar !== '' && !isAvatarImage(patch.userAvatar)) delete patch.userAvatar
     if (typeof patch.userName === 'string') patch.userName = patch.userName.trim().slice(0, 60)
+    if ('appUpdates' in patch) patch.appUpdates = cleanUpdateMode(patch.appUpdates)
     const before = store.getSettings()
     const s = store.setSettings(patch)
     nativeTheme.themeSource = s.theme
     if (s.quickShortcut !== before.quickShortcut) applyQuickShortcut(s.quickShortcut)
+    if (s.appUpdates !== before.appUpdates) appUpdates?.setMode(s.appUpdates)
     // a newly linked (or switched on) vault starts indexing in the background, so the first search is quick
     if (activeVault(s) && (s.obsidianVault !== before.obsidianVault || !before.obsidianEnabled)) warmVault()
     if (s.obsidianSyncMemory && (!before.obsidianSyncMemory || !before.obsidianEnabled)) vaultSync.memoryChanged()
@@ -600,6 +624,18 @@ function registerIpc(): void {
     return s
   })
   handle('shortcut:status', () => shortcutStatus)
+
+  // ---- updating the app itself (Settings → General): the installer, AppImage and .deb; others only hear of it
+  const updates = (): AppUpdates => {
+    if (!appUpdates) throw new Error('Updating the app isn’t available here.')
+    return appUpdates
+  }
+  handle('update:status', () => updates().status(), true)
+  handle('update:check', () => updates().check())
+  handle('update:download', () => updates().download())
+  handle('update:restart', () => updates().restart())
+  handle('update:setMode', (m: AppUpdateMode) => updates().setMode(m))
+  handle('update:openReleasePage', () => updates().openReleasePage())
   handle('usage:get', () => manager.usage())
   handle('search:chats', (query: string) => manager.searchChats(query))
 
@@ -1276,6 +1312,7 @@ function syncToVault(e: AgentEvent): void {
 /** Settings that only change the UI; changing them doesn't restart idle chats. */
 const UI_ONLY_SETTINGS = new Set<keyof AppSettings>([
   'userAvatar',
+  'appUpdates',
   // DeepSeek Harness: new chats' engine and model, and effort, which is applied before each prompt
   'defaultEngine',
   'deepseekModel',
@@ -1351,7 +1388,14 @@ app.whenReady().then(() => {
   log('info', `Photon ${app.getVersion()} starting (Electron ${process.versions.electron}, ${process.platform} ${process.arch})`)
   if (ACCOUNT) {
     log('info', `account app: ${ACCOUNT}`)
-    openAccountWindow(ACCOUNT, { testMode: TEST_MODE, iconPath: join(__dirname, '../renderer/icon.png') })
+    const updates = accountUpdates({ test: TEST_MODE, userData: app.getPath('userData') })
+    openAccountWindow(ACCOUNT, {
+      testMode: TEST_MODE,
+      iconPath: join(__dirname, '../renderer/icon.png'),
+      preload: join(__dirname, '../preload/account.cjs'),
+      updates
+    })
+    updates.start()
     return
   }
   store.open()
@@ -1359,6 +1403,11 @@ app.whenReady().then(() => {
   else {
     setSavedConsoleKey(store.getConsoleKey())
     setSavedOAuthToken(store.getOAuthToken())
+    // Settings → Claude: a newer Claude Code Photon installed, when it's chosen (read each time a chat starts)
+    setClaudeBinaryOverride(() => {
+      const c = chooseClaudeCode(store.getSettings())
+      return c.using === 'installed' ? c.bin : undefined
+    })
     setApiKeyOnly(store.getSettings().signInMethod === 'apiKey')
     // once Claude can run here: new chats for everyone default to Claude, Sonnet, medium effort (once per install)
     if (upgradeDefaults(store.getSettings(), true))
@@ -1429,6 +1478,15 @@ app.whenReady().then(() => {
     })
     if (chatSync.status().configured && !TEST_MODE) chatSync.start()
   }
+  appUpdates = new AppUpdates({
+    env: updateEnv({ server: !!SERVER, test: TEST_MODE || !!process.env.LOCALCLAUDE_FAKE_AGENT }),
+    getMode: () => (store.lock.ok ? cleanUpdateMode(store.getSettings().appUpdates) : 'off'),
+    setMode: (m) => {
+      if (store.lock.ok && store.getSettings().appUpdates !== m) store.setSettings({ appUpdates: m })
+    },
+    onStatus: (st) => send('update:status', st),
+    focus: () => bringToFront()
+  })
   registerIpc()
   serveArtifacts()
   serveImages()
@@ -1464,6 +1522,7 @@ app.whenReady().then(() => {
   }
   if (!TEST_MODE) scheduleBackups()
   scheduler.start()
+  appUpdates.start()
 })
 
 app.on('second-instance', () => (ACCOUNT ? focusAccountWindow() : bringToFront()))

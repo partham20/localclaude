@@ -19,6 +19,7 @@ import { useFeatures } from '../web/useFeatures'
 import { DeepSeekPanel } from './DeepSeekSettings'
 import { OpenCodePanel } from './OpenCodeSettings'
 import { CliEnginePanel } from './CliEngineSettings'
+import { ClaudePanel } from './ClaudeSettings'
 import { CompanyPanel } from './CompanySettings'
 import { SafetyPanel } from './SafetyPanel'
 import { CodingAgentPanel } from './CodingAgentPanel'
@@ -27,12 +28,13 @@ import { PHONE, useMedia } from '../useMedia'
 import { canManage, useWebUser } from '../web/useWebUser'
 import { DeviceSettings } from '../web/DeviceSettings'
 import { DeviceUsage } from '../web/DeviceUsage'
+import { AppUpdateSettings } from './AppUpdateSettings'
 
 /** Browser version, for members and guests: sections about the server's setup are the admin's. */
-const MEMBER_TABS = new Set(['general', 'appearance', 'keyboard', 'agent', 'skills', 'plugins', 'connectors', 'company', 'memory', 'usage', 'account', 'about'])
-const GUEST_TABS = new Set(['general', 'appearance', 'keyboard', 'agent', 'account', 'about'])
+const MEMBER_TABS = new Set(['general', 'claude', 'appearance', 'keyboard', 'agent', 'skills', 'plugins', 'connectors', 'company', 'memory', 'usage', 'account', 'about'])
+const GUEST_TABS = new Set(['general', 'claude', 'appearance', 'keyboard', 'agent', 'account', 'about'])
 /** sections that hold (some of) each person's own settings in the browser version */
-const PERSONAL_TABS = new Set(['general', 'appearance', 'keyboard', 'agent', 'skills', 'plugins', 'connectors', 'company', 'memory'])
+const PERSONAL_TABS = new Set(['general', 'claude', 'appearance', 'keyboard', 'agent', 'skills', 'plugins', 'connectors', 'company', 'memory'])
 
 const TABS: [string, string, string][] = [
   ['general', 'General', 'settings'],
@@ -50,6 +52,7 @@ const TABS: [string, string, string][] = [
   ['backups', 'Backups', 'upload'],
   ['sync', 'Sync', 'retry'],
   ['usage', 'Usage', 'sliders'],
+  ['claude', 'Claude', 'sparkle'],
   ['deepseek', 'DeepSeek', 'terminal'],
   ['opencode', 'OpenCode', 'terminal'],
   ['gemini', 'Gemini CLI', 'terminal'],
@@ -284,7 +287,6 @@ export function SettingsDialog(props: {
                   {s.defaultModel && !models.some((m) => m.value === s.defaultModel) && <option value={s.defaultModel}>{s.defaultModel}</option>}
                 </select>
               </div>
-              <fieldset className="settings-fieldset" disabled={!admin}>
               <div className="field">
                 <label>Effort</label>
                 <select className="select" value={s.effort} onChange={(e) => void props.onChange({ effort: e.target.value as AppSettings['effort'] })}>
@@ -295,7 +297,15 @@ export function SettingsDialog(props: {
                   <option value="xhigh">Extra high</option>
                   <option value="max">Max</option>
                 </select>
+                <p className="muted small">
+                  Thinking, web search, a fallback model and Claude Code’s version are in{' '}
+                  <button type="button" className="link-btn" onClick={() => props.onTab('claude')}>
+                    Settings → Claude
+                  </button>
+                  .
+                </p>
               </div>
+              <fieldset className="settings-fieldset" disabled={!admin}>
               <div className="field">
                 <label>Look and feel</label>
                 <p className="muted small">Themes, colors, fonts, sizes and your own CSS are in Appearance; shortcuts in Keyboard; and Mods can change anything else.</p>
@@ -346,6 +356,8 @@ export function SettingsDialog(props: {
               </label>
               <ShortcutField settings={s} onChange={props.onChange} />
               </fieldset>
+              {/* the desktop app's own updates: each person's own choice on their computer */}
+              {can.appUpdates && <AppUpdateSettings />}
             </>
           )}
 
@@ -516,6 +528,7 @@ export function SettingsDialog(props: {
           {props.tab === 'backups' && <BackupsPanel settings={s} onChange={props.onChange} onRestore={props.onImport} />}
           {props.tab === 'sync' && !api.isWeb && <SyncPanel />}
 
+          {props.tab === 'claude' && <ClaudePanel settings={s} onChange={props.onChange} />}
           {props.tab === 'deepseek' && <DeepSeekPanel settings={s} auth={props.auth} onChange={props.onChange} onAuthChanged={props.onAuthChanged} />}
           {props.tab === 'opencode' && <OpenCodePanel settings={s} onChange={props.onChange} onAuthChanged={props.onAuthChanged} />}
           {(props.tab === 'gemini' || props.tab === 'codex') && (

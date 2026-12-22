@@ -807,7 +807,20 @@ export function ChatView(props: {
         ...models.map((m) => ({ key: 'm:' + m.value, label: m.displayName, hint: m.description, checked: meta.model === m.value, onSelect: () => void api.setModel(meta.id, m.value) })),
         'divider',
         { section: 'Effort' },
-        ...EFFORTS.map((e) => ({ key: 'e:' + e.value, label: e.label, checked: props.settings.effort === e.value, onSelect: () => void props.onSettings({ effort: e.value }) }))
+        ...EFFORTS.map((e) => ({ key: 'e:' + e.value, label: e.label, checked: props.settings.effort === e.value, onSelect: () => void props.onSettings({ effort: e.value }) })),
+        'divider',
+        ...(can.webSearch && !design
+          ? [
+              {
+                key: 'web-search',
+                label: 'Web search',
+                hint: props.settings.webSearch === false ? 'Off: no searching or reading web pages' : 'Claude can search and read the web',
+                checked: props.settings.webSearch !== false,
+                onSelect: () => void props.onSettings({ webSearch: props.settings.webSearch === false })
+              }
+            ]
+          : []),
+        { key: 'claude-settings', label: 'More Claude options…', hint: 'Thinking, fallback model, Claude Code version', onSelect: () => props.onOpenSettings('claude') }
       ]
 
   const attach = async (): Promise<void> => {
