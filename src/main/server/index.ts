@@ -195,6 +195,8 @@ const DEVICE_COOKIE_AGE = 400 * 86_400
 const PASSKEY_COOKIE = 'lc_pk'
 /** where to go after signing in (an app's approve page), for a few minutes */
 const NEXT_COOKIE = 'lc_next'
+/** how long an app's sign-in waits through signing in (and an admin approving a new device) */
+const NEXT_COOKIE_AGE = 30 * 60
 const MAX_UPLOAD = 512 * 1024 * 1024
 
 export class WebServer {
@@ -1343,7 +1345,7 @@ export class WebServer {
     if (!signed) {
       if (path.startsWith('/api/') || path.startsWith('/proto/')) return send(res, 401, 'application/json', '{"error":"signed out"}')
       // an app asking to sign in: back to its approve page after signing in
-      if (path === '/connect' && method === 'GET' && url.search.length < 3000) res.setHeader('Set-Cookie', this.cookie(NEXT_COOKIE, encodeURIComponent(path + url.search), 15 * 60))
+      if (path === '/connect' && method === 'GET' && url.search.length < 3000) res.setHeader('Set-Cookie', this.cookie(NEXT_COOKIE, encodeURIComponent(path + url.search), NEXT_COOKIE_AGE))
       return redirect(res, '/login')
     }
     const { session, user } = signed
@@ -1358,11 +1360,16 @@ export class WebServer {
 
     // ---- a new device waiting for an admin: only the waiting page
     if (signed.pending) {
-      if (path === '/pending') return html(res, 200, pendingPage({ device: signed.device ? this.auth.deviceName(signed.device) : 'This browser', username: user.username }))
+      if (path === '/pending') return html(res, 200, pendingPage({ device: signed.device ? this.auth.deviceName(signed.device) : 'This browser', username: user.username, app: this.waitingApp(cookies) }))
       if (path.startsWith('/api/') || path.startsWith('/proto/')) return send(res, 403, 'application/json', '{"error":"pending"}')
       return redirect(res, '/pending')
     }
-    if (path === '/pending') return redirect(res, '/')
+    // approved now: an app that asked to sign in (VS Code, the command line) carries on where it was
+    if (path === '/pending') {
+      const next = this.waitingConnect(cookies)
+      if (next) res.setHeader('Set-Cookie', this.cookie(NEXT_COOKIE, '', 0))
+      return redirect(res, next ?? '/')
+    }
 
     // ---- signed in
     if (path === '/connect') return this.connectRoute(req, res, method, url, user, deviceId)
@@ -2424,11 +2431,11 @@ export class WebServer {
       return { redirect: '/pending' }
     }
     // an app's approve page they were on before signing in
-    const next = safeDecode(parseCookies(req.headers.cookie)[NEXT_COOKIE] ?? '')
+    const next = this.waitingConnect(parseCookies(req.headers.cookie))
     if (next) {
       cookies.push(this.cookie(NEXT_COOKIE, '', 0))
       res.setHeader('Set-Cookie', cookies)
-      if (/^\/connect\?[^\\]*$/.test(next)) return { redirect: next }
+      return { redirect: next }
     }
     return { redirect: '/' }
   }
@@ -2795,7 +2802,7 @@ export class WebServer {
       const ask = parseAsk(url.searchParams, serverOrigin)
       if (typeof ask === 'string') return html(res, 400, connectErrorPage(ask))
       const refused = this.connectRefused(user, ask)
-      if (refused) return html(res, 403, connectErrorPage(refused))
+      if (refused) return html(res, 403, connectErrorPage(refused, handBack(ask, { error: 'access_denied', error_description: refused })))
       return html(res, 200, this.connectHtml(ask, user))
     }
     if (method !== 'POST') return send(res, 405, 'text/plain', 'Method not allowed')
@@ -2809,7 +2816,7 @@ export class WebServer {
       return html(res, 200, connectDonePage({ to: destination(ask.redirectUri), href: handBack(ask, { error: 'access_denied' }), allowed: false, app }))
     }
     const refused = this.connectRefused(user, ask)
-    if (refused) return html(res, 403, connectErrorPage(refused))
+    if (refused) return html(res, 403, connectErrorPage(refused, handBack(ask, { error: 'access_denied', error_description: refused })))
     const ip = this.ip(req)
     const wait = this.auth.lockedFor(ip)
     if (wait) return html(res, 429, this.connectHtml(ask, user, `Too many tries. Wait ${Math.ceil(wait / 60)} minutes.`))
@@ -2833,6 +2840,20 @@ export class WebServer {
     if (user.role === 'guest') return 'Guest accounts can’t sign in apps.'
     if (clientKind(ask.client) === 'sync' && !this.o.sync) return 'Chat sync is off on this server.'
     return null
+  }
+
+  /** The app sign-in this browser started before signing in (/connect?…), if one is waiting. */
+  private waitingConnect(cookies: Record<string, string>): string | null {
+    const next = safeDecode(cookies[NEXT_COOKIE] ?? '')
+    return /^\/connect\?[^\\]*$/.test(next) ? next : null
+  }
+
+  /** Which app is waiting for this sign-in, for the approval page. */
+  private waitingApp(cookies: Record<string, string>): string | undefined {
+    const next = this.waitingConnect(cookies)
+    if (!next) return undefined
+    const ask = parseAsk(new URL(next, 'http://x').searchParams)
+    return typeof ask === 'string' ? undefined : clientLabel(ask.client)
   }
 
   /** POST /connect/token {code, code_verifier}: the key, once. */

@@ -1,0 +1,16 @@
+# Changelog
+
+## 0.4.0
+- Signing in no longer waits forever when your Photon makes new devices wait for an admin's approval:
+  you carry on to Allow once they approve. An account that can't sign apps in (a guest) is told why.
+  **Cancel** while it waits.
+- Switch chats to Gemini CLI and Codex too, following what your account has on and what you hid.
+- Type **/** for the chat's slash commands and your skills (the server's, and your own).
+- Updates: looks for a newer version once a day (Photon: Check for updates), until it's installed from
+  the Marketplace or Open VSX, which update it by themselves.
+
+## 0.3.0
+- Installs and opens on VS Code 1.82 and newer, VSCodium, Cursor and Windsurf, and in remote windows.
+
+## 0.2.0
+- Editor tab, full screen, browser sign-in and a reworked chat.

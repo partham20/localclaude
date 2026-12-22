@@ -1,11 +1,10 @@
 {
   "name": "photon-vscode",
   "displayName": "Photon",
-  "description": "Photon in VS Code: your Photon's Claude Code, DeepSeek and OpenCode chats in the side bar, beside your code, or full screen.",
-  "version": "0.3.0",
+  "description": "Photon in VS Code: your self-hosted Photon's chats (Claude Code, DeepSeek, OpenCode, Gemini CLI, Codex and your company's model) in the side bar, beside your code, or full screen.",
+  "version": "0.4.0",
   "publisher": "photon-local",
-  "private": true,
-  "license": "UNLICENSED",
+  "license": "SEE LICENSE IN LICENSE.txt",
   "engines": {
     "vscode": "^1.82.0"
   },
@@ -109,6 +108,11 @@
         "command": "photon.addFile",
         "title": "Add this file to the message",
         "category": "Photon"
+      },
+      {
+        "command": "photon.checkForUpdates",
+        "title": "Check for updates",
+        "category": "Photon"
       }
     ],
     "keybindings": [
@@ -204,6 +208,11 @@
           "type": "boolean",
           "default": true,
           "markdownDescription": "Show the Photon button at the top right of the editor."
+        },
+        "photon.checkForUpdates": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Once a day, look for a newer Photon for VS Code in Photon's GitHub releases and offer to install it. Not needed once it's installed from the Marketplace or Open VSX, which update it by themselves."
         }
       }
     }
@@ -213,7 +222,7 @@
     "watch": "node build.mjs --watch",
     "typecheck": "tsc --noEmit -p .",
     "smoke": "node test/smoke.cjs",
-    "package": "node build.mjs --production && vsce package --no-dependencies --allow-missing-repository"
+    "package": "node build.mjs --production && vsce package --no-dependencies"
   },
   "devDependencies": {
     "@types/vscode": "1.82.0",
@@ -225,5 +234,23 @@
   "galleryBanner": {
     "color": "#1a1410",
     "theme": "dark"
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/partham20/localclaude.git",
+    "directory": "vscode-extension"
+  },
+  "homepage": "https://github.com/partham20/localclaude/tree/main/vscode-extension#readme",
+  "bugs": {
+    "url": "https://github.com/partham20/localclaude/issues"
+  },
+  "keywords": [
+    "photon",
+    "claude",
+    "claude code",
+    "ai",
+    "chat",
+    "self-hosted"
+  ],
+  "preview": true
 }

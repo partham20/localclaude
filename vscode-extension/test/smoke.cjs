@@ -38,7 +38,7 @@ Module._resolveFilename = function (req, ...rest) {
 require.cache.vscode = { id: 'vscode', filename: 'vscode', loaded: true, exports: vscode }
 
 const ext = require('../dist/extension.js')
-const ctx = { subscriptions: [], secrets: { get: async () => undefined, store: async () => {}, delete: async () => {} }, extensionUri: uri('/ext'), extension: { id: `${pkg.publisher}.${pkg.name}` } }
+const ctx = { subscriptions: [], secrets: { get: async () => undefined, store: async () => {}, delete: async () => {} }, extensionUri: uri('/ext'), extension: { id: `${pkg.publisher}.${pkg.name}`, packageJSON: pkg }, globalState: { get: () => undefined, update: async () => {} } }
 ext.activate(ctx)
 
 const declared = pkg.contributes.commands.map((c) => c.command)

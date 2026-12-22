@@ -1,6 +1,11 @@
 Photon for Windows, macOS and Linux: your Photon account in its own window, with the same sign-in as the website, the phone app and VS Code. See the [README](https://github.com/partham20/localclaude#readme) for everything it does.
 
-## What's new in 1.32.0
+## What's new in 1.33.0
+
+- **Signing in from VS Code no longer gets stuck.** If your Photon makes new devices wait for an admin's approval, the browser now carries on to **Allow** once they approve, instead of leaving VS Code on "Waiting for your browser". An account that can't sign apps in (a guest) is told why in VS Code. The same goes for the command line and the desktop app's sync.
+- **Photon for VS Code 0.4.0.** **Cancel** while it waits for the browser; switch chats to Gemini CLI and Codex too (following what your account has on and what you hid); type **/** for the chat's slash commands and your skills, including your own. Install it once from this release's `.vsix`: from then on it checks for a newer one once a day and updates with one click (**Photon: Check for updates**). It's also ready for the VS Code Marketplace and Open VSX, so once it's listed there VS Code updates it by itself.
+
+## In 1.32.0
 
 - **Members see the plugins, skills and connectors.** In the browser version, members now find Settings → Skills, Plugins and Connectors too, with everything the admin set up, and their chats use the ones that are on. Only an admin changes them, and members never see a connector's command line, tokens or keys.
 - **Your own skills, plugins and connectors.** When an admin allows it in **Admin → Features → Adding own skills, plugins and connectors** (off until then, per role, person or device; never for guests), each person gets a **Your own** part in those three sections. What you add is yours alone: nobody else sees it, only your own Claude Code chats use it, and connector tokens and keys stay encrypted and are never shown again. Skills and remote connectors work for everyone allowed; local-command connectors and plugins run a program, so they need **Separate Linux users** and then run as you, in your own folder.
