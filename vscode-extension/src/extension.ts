@@ -8,6 +8,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import * as os from 'node:os'
 import * as vscode from 'vscode'
+import { checkForUpdate, startUpdateChecks } from './update'
 import { connectPhoton, isAppKey, normalizeServer, type PhotonClient, type PhotonHello } from '../../src/shared/photonClient'
 
 const KEY_SECRET = 'photon.appKey'
@@ -628,6 +629,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('photon.toggleMaximize', () => photon.maximize()),
     vscode.commands.registerCommand('photon.signIn', () => photon.signIn()),
     vscode.commands.registerCommand('photon.signOut', () => photon.signOut()),
+    vscode.commands.registerCommand('photon.checkForUpdates', () => checkForUpdate(ctx, true)),
+    startUpdateChecks(ctx),
     vscode.commands.registerCommand('photon.newChat', () => photon.command('newChat')),
     vscode.commands.registerCommand('photon.history', () => photon.command('history')),
     vscode.commands.registerCommand('photon.askAboutSelection', () => photon.askAboutSelection()),

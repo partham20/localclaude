@@ -5,7 +5,8 @@ self-hosted Photon, without the desktop app.
 
 ## Set up
 
-1. Install: in VS Code open **Extensions → ⋯ → Install from VSIX…** and pick `photon-vscode-<version>.vsix`
+1. Install: search **Photon** in the Extensions view once it's on the Marketplace (Open VSX for VSCodium,
+   Cursor and Windsurf); VS Code then keeps it up to date. Until then, or offline: open **Extensions → ⋯ → Install from VSIX…** and pick `photon-vscode-<version>.vsix`
    (or drag it onto the Extensions view, or run `code --install-extension photon-vscode-<version>.vsix`).
    Not by double-clicking it on Windows: that opens Visual Studio's installer, which fails. Needs VS Code 1.82
    or newer; VSCodium, Cursor and Windsurf work too. One install on your computer covers Remote-SSH, WSL and
@@ -20,6 +21,10 @@ self-hosted Photon, without the desktop app.
    **Account → Apps**, make a key (it starts with `lca_`) and paste it.
 
 **Photon: Sign out** forgets the key here; revoke it on the Account page to stop it everywhere.
+
+**Updates.** A copy installed from a .vsix looks at Photon's latest GitHub release once a day and offers
+the newer one: **Update** downloads and installs it, then reload. **Photon: Check for updates** looks now;
+Settings → Photon → Check For Updates turns it off.
 
 ## Use
 
@@ -61,3 +66,11 @@ npm run smoke      # starts it against a stand-in VS Code (Node 18, a remote fol
 
 It shares its client with the app: `src/shared/photonClient.ts` (address checks, app-key calls, the event
 stream) and `src/shared/reducer.ts` (turning events into the chat).
+
+## Publishing
+
+Every Photon release builds `photon-vscode-<version>.vsix` and attaches it to the GitHub release. When the
+release is published, `.github/workflows/vscode-publish.yml` sends that same file to the Visual Studio
+Marketplace (secret `VSCE_PAT`) and Open VSX (secret `OVSX_PAT`), skipping a store without its secret and a
+version that's already there. Bump `version` here for the stores to see an update. The Marketplace
+publisher must be the one in `publisher` (`photon-local`).

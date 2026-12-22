@@ -1,0 +1,57 @@
+# Photon for VS Code on the Visual Studio Marketplace and Open VSX, so VS Code (and VSCodium, Cursor,
+# Windsurf) update it by themselves. Takes the .vsix from a published Photon release, as tested there.
+# Each store is skipped until its token is in the repository's secrets: VSCE_PAT (Marketplace) and
+# OVSX_PAT (Open VSX). A version that's already on a store is skipped, so every release can run it.
+name: Publish the VS Code extension
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'The release to publish from, e.g. v1.33.0'
+        required: true
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the .vsix from the release
+        id: vsix
+        run: |
+          tag="${INPUT_TAG:-$RELEASE_TAG}"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern 'photon-vscode-*.vsix' --dir out
+          file="$(ls out/photon-vscode-*.vsix | head -1)"
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+          echo "From $tag: $(basename "$file")" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+
+      - name: Visual Studio Marketplace
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+          FILE: ${{ steps.vsix.outputs.file }}
+        run: |
+          if [ -z "$VSCE_PAT" ]; then echo "No VSCE_PAT secret: skipped" >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          npx --yes @vscode/vsce@3 publish --packagePath "$FILE" --skip-duplicate
+          echo "Marketplace: done" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open VSX (VSCodium, Cursor, Windsurf)
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+          FILE: ${{ steps.vsix.outputs.file }}
+        run: |
+          if [ -z "$OVSX_PAT" ]; then echo "No OVSX_PAT secret: skipped" >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          npx --yes ovsx@0 publish "$FILE" --pat "$OVSX_PAT" --skip-duplicate
+          echo "Open VSX: done" >> "$GITHUB_STEP_SUMMARY"
