@@ -273,7 +273,7 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
     }
   }
 
-  /** the browser sent us back (vscode://quarks.photon-vscode/auth?code=…&state=…) */
+  /** the browser sent us back (vscode://quarks-stream.photon-vscode/auth?code=…&state=…) */
   handleUri(uri: vscode.Uri): void {
     if (uri.path !== '/auth') return
     const q = new URLSearchParams(uri.query)
@@ -608,7 +608,7 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
 }
 
 export function activate(ctx: vscode.ExtensionContext): void {
-  // the copy from before the Marketplace publisher became "quarks" (0.4.0 and older) registers the same
+  // the copy from before the Marketplace publisher became "quarks-stream" (0.4.0 and older) registers the same
   // commands, so this one waits until it's gone
   if (ctx.extension.id !== OLD_ID && vscode.extensions?.getExtension(OLD_ID)) {
     void replaceOldCopy()

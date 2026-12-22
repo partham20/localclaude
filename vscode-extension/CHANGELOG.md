@@ -1,7 +1,7 @@
 # Changelog
 
 ## 0.4.1
-- Published as **quarks.photon-vscode** (Marketplace publisher "quarks"). If 0.4.0 (photon-local) is
+- Published as **quarks-stream.photon-vscode** (Marketplace publisher "quarks-stream"). If 0.4.0 (photon-local) is
   installed, this version asks to remove it and reload; then sign in once more.
 
 ## 0.4.0
