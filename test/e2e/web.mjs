@@ -561,6 +561,11 @@ try {
     await page.click('table.pending tr[data-owner="kim"] button:has-text("Approve")')
     await page.waitForSelector('.ok:has-text("is approved")')
     await p3.waitForSelector('h1:has-text("Allow Photon for VS Code?")', { timeout: 20000 })
+    // named, so the later steps can tell kim's devices apart
+    await p3.goto(BASE + '/account')
+    await p3.fill('tr:has-text("(this one)") input[name=name]', 'Third browser')
+    await p3.click('tr:has-text("(this one)") button:has-text("Rename")')
+    await p3.waitForSelector('.ok:has-text("Device renamed")')
     await k3.close()
   })
 
@@ -581,7 +586,7 @@ try {
     await kim.p.goto(BASE + '/')
     await kim.p.waitForSelector('.side-new')
     await page.goto(BASE + '/admin/devices')
-    await page.click('tr[data-owner="kim"]:not(:has-text("Second browser")) button:has-text("Block")')
+    await page.click('tr[data-owner="kim"]:not(:has-text("Second browser")):not(:has-text("Third browser")) button:has-text("Block")')
     await page.waitForSelector('.ok:has-text("is blocked")')
     await kim.p.waitForURL(/\/login$/, { timeout: 10000 })
     await page.waitForSelector('tr[data-owner="kim"]:has-text("Blocked")')
