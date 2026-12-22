@@ -2,7 +2,7 @@
 // and sign-in / sign-out through Claude Code's own `auth` commands.
 import { shell } from 'electron'
 import { ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { AuthStatus, LoginEvent } from '../shared/types'
@@ -11,19 +11,55 @@ import { binaryPackages, launchProblem } from './nativeBinary'
 
 const require = createRequire(import.meta.url)
 
-/**
- * Resolve the native Claude Code binary that ships with the Agent SDK for this OS/arch: the build for this
- * computer's C library first (glibc or musl), and only one that can start here.
- */
+let binaryOverride: (() => string | undefined) | undefined
+/** Settings → Claude: a newer Claude Code that Photon installed, used instead of the bundled one when chosen. */
+export function setClaudeBinaryOverride(f: (() => string | undefined) | undefined): void {
+  binaryOverride = f
+}
+
+/** The Claude Code binary chats run: a newer one Photon installed (when chosen), else the bundled one. */
 export function resolveClaudeBinary(): string | undefined {
+  try {
+    const o = binaryOverride?.()
+    if (o) return o
+  } catch {
+    /* the bundled one */
+  }
+  return bundledClaudeBinary()
+}
+
+/** The Agent SDK's package.json that came with Photon: its version and the Claude Code it bundles. */
+export function bundledSdkPackage(): { version?: string; claudeCodeVersion?: string } | undefined {
+  return sdkPackageFrom(require)
+}
+
+/** The Agent SDK's package.json as `req` finds it (it doesn't export package.json, so it's read next to its entry file). */
+export function sdkPackageFrom(req: NodeJS.Require): { version?: string; claudeCodeVersion?: string } | undefined {
+  try {
+    return JSON.parse(readFileSync(join(dirname(req.resolve('@anthropic-ai/claude-agent-sdk')), 'package.json'), 'utf8')) as { version?: string; claudeCodeVersion?: string }
+  } catch {
+    return undefined
+  }
+}
+
+/** Resolve the native Claude Code binary that ships with the Agent SDK for this OS/arch. */
+export function bundledClaudeBinary(): string | undefined {
+  return claudeBinaryFrom(require, true)
+}
+
+/**
+ * The native Claude Code binary an Agent SDK install has for this OS/arch (resolved with `req`): the build for
+ * this computer's C library first (glibc or musl), and only one that can start here.
+ */
+export function claudeBinaryFrom(req: NodeJS.Require, unpack = false): string | undefined {
   const exe = process.platform === 'win32' ? 'claude.exe' : 'claude'
   let fallback: string | undefined
   const problems: string[] = []
   for (const pkg of binaryPackages('@anthropic-ai/claude-agent-sdk')) {
     try {
-      let p = join(dirname(require.resolve(`${pkg}/package.json`)), exe)
+      let p = join(dirname(req.resolve(`${pkg}/package.json`)), exe)
       // Inside a packaged app the binary lives in app.asar.unpacked (see electron-builder.yml)
-      p = p.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1')
+      if (unpack) p = p.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1')
       if (!existsSync(p)) continue
       const problem = launchProblem(p)
       if (!problem) return p

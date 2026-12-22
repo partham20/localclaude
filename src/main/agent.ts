@@ -82,6 +82,8 @@ const GUARD_ANSWER_MS = (GUARD_HOOK_TIMEOUT_S - 30) * 1000
 
 /** Titles a chat has until its first message names it. */
 const NEW_TITLES = new Set(['New chat', 'New design'])
+/** Settings → Claude → Web search off: the tools Claude Code reaches the web with */
+const WEB_TOOLS = ['WebSearch', 'WebFetch']
 
 /** Push-based async iterable used as the streaming prompt for query(). */
 class AsyncQueue<T> implements AsyncIterable<T> {
@@ -410,6 +412,11 @@ class AgentSession {
       // bubblewrap on Linux). Where it can't run, Claude Code carries on without it rather than failing.
       sandbox: codexOn(s, 'sandbox') && !design ? { enabled: true, failIfUnavailable: false } : undefined,
       effort: s.effort || undefined,
+      // Settings → Claude: thinking off, and a model to fall back on while the chosen one is overloaded
+      thinking: s.claudeThinking === 'off' ? { type: 'disabled' } : undefined,
+      fallbackModel: s.claudeFallbackModel?.trim() || undefined,
+      // web search off: Claude works only from the chat, its files and its tools
+      disallowedTools: s.webSearch === false ? WEB_TOOLS : undefined,
       resume: this.meta.sdkSessionId,
       resumeSessionAt: this.meta.sdkSessionId ? this.meta.resumeAt : undefined,
       // Back up files before Claude edits them so any user message can be rewound to.

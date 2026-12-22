@@ -181,7 +181,9 @@ const BY_PREFIX: [string, FeatureKey][] = [
   ['voice:', 'voice'],
   ['schedules:', 'scheduled'],
   ['terminal:', 'terminal'],
-  ['own:', 'ownExtensions']
+  ['own:', 'ownExtensions'],
+  // the desktop app's own updates (they never run in server mode; the account app asks its own window)
+  ['update:', 'appUpdates']
 ]
 
 /** Project calls that only read: answered with nothing when projects are off, instead of refused. */
@@ -279,6 +281,7 @@ export function settingsOverlay(access: FeatureAccess): Partial<AppSettings> {
   if (!f.artifacts) o.artifacts = false
   if (!f.memory) o.memory = false
   if (!f.chatSearch) o.chatSearch = false
+  if (!f.webSearch) o.webSearch = false
   if (!f.chrome) o.chromeIntegration = false
   if (!f.computerUse) o.computerUse = false
   if (!f.obsidian) o.obsidianEnabled = false

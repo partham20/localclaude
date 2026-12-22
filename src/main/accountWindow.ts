@@ -5,11 +5,13 @@
 //
 // The old self-contained desktop app (Claude Code on this computer) is still here for development and
 // tests: start with --local or LOCALCLAUDE_LOCAL=1.
-import { app, BrowserWindow, Menu, nativeImage, nativeTheme, Notification, screen, session, shell, Tray, type Session } from 'electron'
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, nativeTheme, Notification, screen, session, shell, Tray, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type Session } from 'electron'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { attachContextMenu } from './contextMenu'
 import { fitToScreens, loadWindowState, trackWindowState } from './windowState'
+import type { AppUpdates } from './appUpdate'
+import type { AppUpdateMode, AppUpdateStatus } from '../shared/appUpdate'
 
 export const DEFAULT_ACCOUNT_URL = 'https://chat.quarks.stream'
 
@@ -87,11 +89,47 @@ let tray: Tray | null = null
 /** Quit was chosen (tray menu, Ctrl+Q, the OS): the window really closes then. */
 let quitting = false
 
+/** The tray menu's update line: what you can do about an update right now (nothing where updating is off). */
+function updateMenuItem(updates: AppUpdates): MenuItemConstructorOptions | null {
+  const s = updates.status()
+  if (s.how === 'none') return null
+  if (s.state === 'ready') return { label: `Restart to update to ${s.latest}`, click: () => updates.restart() }
+  if (s.state === 'downloading') return { label: `Downloading Photon ${s.latest ?? 'update'}…`, enabled: false }
+  if (s.state === 'available' && s.how === 'self') return { label: `Download Photon ${s.latest}`, click: () => void updates.download() }
+  if (s.state === 'available') return { label: `Photon ${s.latest} is out: open the download page`, click: () => updates.openReleasePage() }
+  if (s.state === 'checking') return { label: 'Checking for updates…', enabled: false }
+  return { label: 'Check for updates', click: () => void updates.check() }
+}
+
+/**
+ * The page's way to the app's updates (Settings → General → Updates): the account window's preload calls these.
+ * Only your server's page in this window may call them.
+ */
+function serveUpdates(updates: AppUpdates, w: BrowserWindow, ours: (url: string) => boolean): void {
+  const check = (e: IpcMainInvokeEvent): void => {
+    if (w.isDestroyed() || e.sender !== w.webContents || e.senderFrame !== w.webContents.mainFrame || !ours(e.senderFrame?.url ?? '')) throw new Error('Not allowed')
+  }
+  const on = <A extends unknown[]>(ch: string, fn: (...args: A) => unknown): void => {
+    ipcMain.removeHandler(ch)
+    ipcMain.handle(ch, (e, ...args) => (check(e), fn(...(args as A))))
+  }
+  on('desktop:update:status', () => updates.status())
+  on('desktop:update:check', () => updates.check())
+  on('desktop:update:download', () => updates.download())
+  on('desktop:update:restart', () => updates.restart())
+  on('desktop:update:setMode', (m: AppUpdateMode) => updates.setMode(m))
+  on('desktop:update:setAllowed', (allowed: unknown) => updates.setAllowed(allowed !== false))
+  on('desktop:update:openReleasePage', () => updates.openReleasePage())
+  updates.subscribe((s: AppUpdateStatus) => {
+    if (!w.isDestroyed()) w.webContents.send('desktop:update:status', s)
+  })
+}
+
 /**
  * The tray (Windows, Linux) or menu bar (macOS) icon: Photon keeps running there when you close its window,
  * so notifications and live chats carry on. Click it to bring the window back; Quit is in its menu.
  */
-function makeTray(origin: string, iconPath: string | undefined): void {
+function makeTray(origin: string, iconPath: string | undefined, updates?: AppUpdates): void {
   if (tray) return
   try {
     const big = iconPath && existsSync(iconPath) ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty()
@@ -102,20 +140,31 @@ function makeTray(origin: string, iconPath: string | undefined): void {
     return
   }
   tray.setToolTip('Photon')
-  tray.setContextMenu(
-    Menu.buildFromTemplate([
-      { label: 'Open Photon', click: () => focusAccountWindow() },
-      {
-        label: 'New chat',
-        click: () => {
-          focusAccountWindow()
-          void win?.webContents.loadURL(origin + '/?new=1')
-        }
-      },
-      { type: 'separator' },
-      { label: 'Quit Photon', click: () => app.quit() }
-    ])
-  )
+  const menu = (): void => {
+    const u = updates ? updateMenuItem(updates) : null
+    tray?.setContextMenu(
+      Menu.buildFromTemplate([
+        { label: 'Open Photon', click: () => focusAccountWindow() },
+        {
+          label: 'New chat',
+          click: () => {
+            focusAccountWindow()
+            void win?.webContents.loadURL(origin + '/?new=1')
+          }
+        },
+        { type: 'separator' },
+        ...(u ? [u, { type: 'separator' } as const] : []),
+        { label: 'Quit Photon', click: () => app.quit() }
+      ])
+    )
+  }
+  menu()
+  // the menu follows the update (only when its line changes, not every percent of a download)
+  let shown = ''
+  updates?.subscribe((s) => {
+    const key = `${s.how}|${s.state}|${s.latest ?? ''}`
+    if (key !== shown) (shown = key, menu())
+  })
   // Windows and Linux: a click opens the window (macOS opens the menu, as menu bar icons do)
   if (process.platform !== 'darwin') tray.on('click', () => focusAccountWindow())
 }
@@ -140,7 +189,7 @@ export function focusAccountWindow(): void {
 }
 
 /** Opens the account window. Links to other sites open in your browser; the window never leaves your server. */
-export function openAccountWindow(origin: string, o: { testMode?: boolean; iconPath?: string } = {}): BrowserWindow {
+export function openAccountWindow(origin: string, o: { testMode?: boolean; iconPath?: string; preload?: string; updates?: AppUpdates } = {}): BrowserWindow {
   const ses = session.fromPartition('persist:photon-account')
   app.on('before-quit', () => (quitting = true))
   // macOS: clicking the Dock icon brings the window back
@@ -166,7 +215,8 @@ export function openAccountWindow(origin: string, o: { testMode?: boolean; iconP
     show: false,
     webPreferences: {
       session: ses,
-      // a web page from your server: no Node, no preload, sandboxed
+      // a web page from your server: no Node, sandboxed; the preload only offers the app's updates
+      ...(o.preload && o.updates ? { preload: o.preload } : {}),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -183,7 +233,7 @@ export function openAccountWindow(origin: string, o: { testMode?: boolean; iconP
   })
   trackWindowState(w, stateFile)
   attachContextMenu(w, false)
-  makeTray(origin, o.iconPath)
+  makeTray(origin, o.iconPath, o.updates)
   // Windows shutting down or signing out: let the window close
   w.on('session-end', () => (quitting = true))
   // Closing the window hides it to the tray; Photon keeps running until you choose Quit.
@@ -208,6 +258,7 @@ export function openAccountWindow(origin: string, o: { testMode?: boolean; iconP
   const outside = (url: string): void => {
     if (/^https?:\/\//.test(url) || url.startsWith('mailto:')) void shell.openExternal(url)
   }
+  if (o.updates && o.preload) serveUpdates(o.updates, w, ours)
   const wc = w.webContents
   wc.setWindowOpenHandler(({ url }) => {
     // the server's own pages (a shared chat, an artifact) open in another Photon window; anything else in your browser

@@ -11,3 +11,4 @@ export const nativeImage = { createFromBuffer: () => ({ isEmpty: () => true, get
 export const session = { fromPartition: () => ({}) }
 export class Tray {}
 export class Notification { static isSupported() { return false } show() {} }
+export const ipcMain = { handle() {}, removeHandler() {} }

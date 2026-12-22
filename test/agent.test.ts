@@ -65,6 +65,7 @@ import { WebAuth, checkPassword, hashPassword, passwordProblem, usernameProblem 
 import { checkCall, filterResult, guestArgs, maySee, type Scope } from '../src/main/server/roles'
 import { Workspaces } from '../src/main/server/workspaces'
 import { ServerBackups, UpdateCheck, isNewer, metricsText } from '../src/main/server/ops'
+import { cleanUpdateMode, installKind, updateLine, updatePlan, type AppUpdateStatus, type UpdateEnv } from '../src/shared/appUpdate'
 import { markdownHtml, planShare } from '../src/main/server/pages'
 import { PlanMeter, shares } from '../src/main/server/planShare'
 import { turnUsage } from '../src/main/turnUsage'
@@ -104,6 +105,8 @@ import { deepseekModelLabel } from '../src/shared/deepseek'
 import { acpTool, cleanVersion, codexModes, findCli, geminiModes } from '../src/main/cliEngines'
 import { CLI_ENGINES, compareVersions } from '../src/shared/cliEngines'
 import { binaryPackages, elfInterpreter, isMuslHost, launchProblem } from '../src/main/nativeBinary'
+import { claudeCodeVersionOf, cleanSdkVersion } from '../src/shared/claudeCode'
+import { bundledClaudeCode, chooseClaudeCode } from '../src/main/claudeCode'
 import { CompanySession, checkCompany, companyCaFile, companyOpenCodeConfig, setCompanyKeyOwner } from '../src/main/company'
 import { cleanCompany, cleanCompanyKey, companyBaseUrl, companyModelMenu, companyModels, companyReady } from '../src/shared/company'
 import { OpenCodeSession, cleanOpenCodeKey, opencodeConfig, opencodePackage, opencodePermissions, opencodeTool, tarEntryWriter } from '../src/main/opencode'
@@ -342,6 +345,36 @@ async function nativeBinaryChoice() {
   }
   assert.equal(elfInterpreter(join(process.cwd(), 'package.json')), undefined, 'not a binary')
   console.log('✓ Claude Code binary: the build for this computer’s C library, and only one whose loader is here')
+}
+
+async function claudeOptions() {
+  const st = store.getSettings
+  // defaults: thinking as the model decides, web search on, no fallback
+  let opts = (mgr as any).get(mgr.create(process.cwd()).id).buildOptions()
+  assert.equal(opts.thinking, undefined); assert.equal(opts.disallowedTools, undefined); assert.equal(opts.fallbackModel, undefined)
+  store.getSettings = () => ({ ...st(), claudeThinking: 'off', webSearch: false, claudeFallbackModel: ' sonnet ', effort: 'high' })
+  opts = (mgr as any).get(mgr.create(process.cwd()).id).buildOptions()
+  assert.deepEqual(opts.thinking, { type: 'disabled' })
+  assert.deepEqual(opts.disallowedTools, ['WebSearch', 'WebFetch'])
+  assert.equal(opts.fallbackModel, 'sonnet')
+  assert.equal(opts.effort, 'high')
+  store.getSettings = st
+  // Claude Code's version from the Agent SDK, and only real versions reach npm
+  assert.equal(claudeCodeVersionOf({ version: '0.3.354', claudeCodeVersion: '2.1.354' }), '2.1.354')
+  assert.equal(claudeCodeVersionOf({ version: '0.3.325' }), '2.1.325')
+  assert.equal(claudeCodeVersionOf({ version: '1.0.0' }), undefined)
+  assert.equal(claudeCodeVersionOf(undefined), undefined)
+  assert.equal(cleanSdkVersion(undefined), 'latest')
+  assert.equal(cleanSdkVersion('0.3.354'), '0.3.354')
+  assert.equal(cleanSdkVersion('0.3; rm -rf /'), null)
+  // the bundled Claude Code is the one this Photon was tested with, and it knows Opus 5.6
+  const bundled = bundledClaudeCode()
+  assert.ok(bundled.version && compareVersions(bundled.version, '2.1.354') >= 0, 'bundled Claude Code is 2.1.354 or newer')
+  assert.equal(chooseClaudeCode({ claudeCodeSource: 'bundled' }).using, 'bundled')
+  assert.equal(chooseClaudeCode({ claudeCodeSource: 'installed' }).using, 'bundled', 'nothing installed: the bundled one')
+  // an admin can switch web search off for a role, person or device
+  assert.equal(settingsOverlay({ features: { ...Object.fromEntries(FEATURE_KEYS.map((k) => [k, true])), webSearch: false } as any, guard: '' }).webSearch, false)
+  console.log('✓ Claude options: thinking, web search, fallback model, effort; Claude Code version and which one runs')
 }
 
 async function computerUseOption() {
@@ -2708,6 +2741,30 @@ async function serverMode(): Promise<void> {
     await down.check()
     assert.ok(!down.available && /503/.test(down.state.error ?? ''))
 
+    // the desktop app updating itself: the installer, AppImage and .deb replace themselves; the rest only hear of it
+    const env = (o: Partial<UpdateEnv>): UpdateEnv => ({ platform: 'win32', packaged: true, server: false, test: false, execPath: 'C:\\Photon\\Photon.exe', ...o })
+    assert.equal(installKind(env({ hasUninstaller: true })), 'nsis')
+    assert.equal(installKind(env({})), 'portable', 'the unzipped Windows copy has no uninstaller')
+    assert.equal(installKind(env({ platform: 'linux', execPath: '/tmp/.mount_x/localclaude', appImage: '/home/a/Photon-1.0.0.AppImage' })), 'appimage')
+    assert.equal(installKind(env({ platform: 'linux', execPath: '/opt/Photon/localclaude', packageType: 'deb\n' })), 'deb')
+    assert.equal(installKind(env({ platform: 'linux', execPath: '/home/a/Photon-1.0.0/localclaude', packageType: 'deb' })), 'portable', 'the tar.gz can carry the .deb’s package-type file')
+    assert.equal(installKind(env({ platform: 'darwin', execPath: '/Applications/Photon.app/Contents/MacOS/Photon' })), 'mac')
+    assert.deepEqual(updatePlan(env({ hasUninstaller: true }), 'auto'), { how: 'self', autoDownload: true, kind: 'nsis' })
+    assert.deepEqual(updatePlan(env({ hasUninstaller: true }), 'notify'), { how: 'self', autoDownload: false, kind: 'nsis' }, 'notify: said, not downloaded')
+    assert.equal(updatePlan(env({ platform: 'linux', execPath: '/x/localclaude' }), 'auto').how, 'notify', 'the portable tar.gz only hears of it')
+    assert.equal(updatePlan(env({ platform: 'darwin' }), 'auto').how, 'notify', 'the Mac app isn’t signed, so it only hears of it')
+    assert.equal(updatePlan(env({ hasUninstaller: true }), 'off').how, 'none')
+    assert.equal(updatePlan(env({ hasUninstaller: true, server: true }), 'auto').how, 'none', 'never in server mode')
+    assert.equal(updatePlan(env({ hasUninstaller: true, packaged: false }), 'auto').how, 'none', 'never in development')
+    assert.equal(updatePlan(env({ hasUninstaller: true, test: true }), 'auto').how, 'none', 'never in tests')
+    assert.match(updatePlan(env({ hasUninstaller: true }), 'auto', false).why ?? '', /admin/, 'the admin turned it off')
+    assert.equal(cleanUpdateMode('notify'), 'notify')
+    assert.equal(cleanUpdateMode('nonsense'), 'auto')
+    const st = (o: Partial<AppUpdateStatus>): AppUpdateStatus => ({ mode: 'auto', allowed: true, supported: true, how: 'self', kind: 'nsis', state: 'idle', current: '1.0.0', releaseUrl: 'x', ...o })
+    assert.equal(updateLine(st({ state: 'ready', latest: '1.1.0' })), 'Photon 1.1.0 is ready. Restart to update.')
+    assert.match(updateLine(st({ how: 'notify', kind: 'portable', state: 'available', latest: '1.1.0' })), /release page/)
+    assert.equal(updateLine(st({ state: 'downloading', latest: '1.1.0', percent: 42.4 })), 'Downloading Photon 1.1.0… 42%')
+
     const text = metricsText([
       { name: 'lc_up', help: 'Up.', type: 'gauge', values: [{ value: 1 }] },
       { name: 'lc_users', help: 'Users.', type: 'gauge', values: [{ labels: { role: 'a"b\\c' }, value: 2 }, { labels: { role: 'x' }, value: Number.NaN }] }
@@ -3578,6 +3635,7 @@ await cliEnginesTest()
 await slashCommandOutput()
 await computerUseOption()
 await nativeBinaryChoice()
+await claudeOptions()
 await codingAgentOptions()
 diffHelpers()
 await artifactTool()

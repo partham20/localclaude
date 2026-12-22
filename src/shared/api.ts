@@ -1,5 +1,6 @@
 // The renderer's API to the main process. Built over a transport so the same API works in the
 // Electron window (preload, IPC) and in a browser (the self-hosted server mode).
+import type { AppUpdateMode, AppUpdateStatus } from './appUpdate'
 import type { CompanyCheck, CompanyStatus } from './company'
 import type { Schedule, ScheduleInput } from './schedules'
 import type { SyncStatus } from './sync'
@@ -51,6 +52,7 @@ import type { DeepSeekInstallEvent, DeepSeekStatus } from './deepseek'
 import type { FeatureAccess } from './features'
 import type { OpenCodeDownloadEvent, OpenCodeStatus } from './opencode'
 import type { CliEngineId, CliEngineInstallEvent, CliEngineStatus } from './cliEngines'
+import type { ClaudeCodeInstallEvent, ClaudeCodeStatus } from './claudeCode'
 import type { OwnSkillDraft, OwnState } from './ownExtensions'
 import type { AvailablePlugin, ClaudeCodeMcpServer, McpAuthInfo, PluginAction, PluginActionResult, PluginState, SkillDraft, SkillInfo } from './extensions'
 
@@ -108,6 +110,10 @@ export function makeApi(t: ApiTransport) {
     saveCompanyKey: (key: string) => inv<{ ok: boolean; error?: string }>('company:saveKey', key),
     removeCompanyKey: () => inv<{ ok: boolean }>('company:removeKey'),
     checkCompany: () => inv<CompanyCheck>('company:check'),
+    claudeCodeStatus: () => inv<ClaudeCodeStatus>('claudeCode:status'),
+    installClaudeCode: (version?: string) => inv<void>('claudeCode:install', version),
+    onClaudeCodeInstall: (cb: (e: ClaudeCodeInstallEvent) => void) => on<ClaudeCodeInstallEvent>('claudeCode:install', cb),
+    checkClaudeCode: () => inv<{ ok: boolean }>('claudeCode:checkNow'),
     engineStatus: (engine: CliEngineId) => inv<CliEngineStatus>('engines:status', engine),
     installEngine: (engine: CliEngineId, version?: string) => inv<void>('engines:install', engine, version),
     onEngineInstall: (cb: (e: CliEngineInstallEvent) => void) => on<CliEngineInstallEvent>('engines:install', cb),
@@ -117,6 +123,14 @@ export function makeApi(t: ApiTransport) {
     saveEngineKey: (engine: CliEngineId, env: string, key: string) => inv<{ ok: boolean; error?: string }>('engines:saveKey', engine, env, key),
     removeEngineKey: (engine: CliEngineId, env: string) => inv<{ ok: boolean }>('engines:removeKey', engine, env),
     signInEngine: (engine: CliEngineId) => inv<{ ok: boolean; error?: string }>('engines:signIn', engine),
+    /** the desktop app's own updates (Settings → General); the account app has these on window.photonDesktop */
+    updateStatus: () => inv<AppUpdateStatus>('update:status'),
+    checkForUpdates: () => inv<AppUpdateStatus>('update:check'),
+    downloadUpdate: () => inv<AppUpdateStatus>('update:download'),
+    restartToUpdate: () => inv<void>('update:restart'),
+    setUpdateMode: (mode: AppUpdateMode) => inv<AppUpdateStatus>('update:setMode', mode),
+    openReleasePage: () => inv<void>('update:openReleasePage'),
+    onUpdateStatus: (cb: (s: AppUpdateStatus) => void) => on<AppUpdateStatus>('update:status', cb),
     onLogin: (cb: (e: LoginEvent) => void) => on<LoginEvent>('login:event', cb),
 
     getSettings: () => inv<AppSettings>('settings:get'),

@@ -71,4 +71,10 @@ mac:
   artifactName: ${productName}-${version}-mac-${arch}.${ext}
 dmg:
   artifactName: ${productName}-${version}-${arch}.${ext}
-publish: null
+# In-app updates (Settings → General → Updates) read this repo's GitHub Releases. With it, electron-builder
+# writes latest.yml (Windows installer) and latest-linux.yml (AppImage and .deb) next to the installers, and
+# .blockmap files for small downloads. Builds still run with --publish never: release.yml uploads them.
+publish:
+  provider: github
+  owner: partham20
+  repo: localclaude
