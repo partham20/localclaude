@@ -546,7 +546,7 @@ try {
     const p3 = await k3.newPage()
     p3.setDefaultTimeout(15000)
     const ch = createHash('sha256').update(randomBytes(40).toString('base64url')).digest('base64url')
-    await p3.goto(`${BASE}/connect?` + new URLSearchParams({ client: 'vscode', redirect_uri: 'vscode://photon-local.photon-vscode/auth', state: 'state-pending', code_challenge: ch, code_challenge_method: 'S256', name: 'Kim laptop' }))
+    await p3.goto(`${BASE}/connect?` + new URLSearchParams({ client: 'vscode', redirect_uri: 'vscode://quarks-stream.photon-vscode/auth', state: 'state-pending', code_challenge: ch, code_challenge_method: 'S256', name: 'Kim laptop' }))
     await p3.waitForURL(/\/login$/)
     // the next 30-second step, so the code is a fresh one
     const kStep = Math.floor(Date.now() / 30000)
