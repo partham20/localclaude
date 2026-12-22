@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { AppSettings, AuthStatus, LockStatus, MemoryItem, ModInfo } from '../../../shared/types'
 import { api } from '../api'
 import { AppearancePanel, KeyboardPanel, ModsPanel } from './Customize'
@@ -29,6 +29,8 @@ import { canManage, useWebUser } from '../web/useWebUser'
 import { DeviceSettings } from '../web/DeviceSettings'
 import { DeviceUsage } from '../web/DeviceUsage'
 import { AppUpdateSettings } from './AppUpdateSettings'
+import { SETTINGS_INDEX, SETTINGS_SECTIONS, fold, searchSettings, visibleSettings, type SettingEntry } from '../settingsIndex'
+import { SettingsResults, SettingsSearchBox, findSetting, showSetting } from './SettingsSearch'
 
 /** Browser version, for members and guests: sections about the server's setup are the admin's. */
 const MEMBER_TABS = new Set(['general', 'claude', 'appearance', 'keyboard', 'agent', 'skills', 'plugins', 'connectors', 'company', 'memory', 'usage', 'account', 'about'])
@@ -36,31 +38,7 @@ const GUEST_TABS = new Set(['general', 'claude', 'appearance', 'keyboard', 'agen
 /** sections that hold (some of) each person's own settings in the browser version */
 const PERSONAL_TABS = new Set(['general', 'claude', 'appearance', 'keyboard', 'agent', 'skills', 'plugins', 'connectors', 'company', 'memory'])
 
-const TABS: [string, string, string][] = [
-  ['general', 'General', 'settings'],
-  ['safety', 'Safety', 'shield'],
-  ['appearance', 'Appearance', 'palette'],
-  ['keyboard', 'Keyboard', 'keyboard'],
-  ['mods', 'Mods', 'puzzle'],
-  ['agent', 'Coding agent', 'terminal'],
-  ['tools', 'Tools & computer', 'monitor'],
-  ['skills', 'Skills', 'sparkle'],
-  ['plugins', 'Plugins', 'grid'],
-  ['connectors', 'Connectors', 'plug'],
-  ['memory', 'Memory & data', 'memory'],
-  ['obsidian', 'Obsidian', 'file'],
-  ['backups', 'Backups', 'upload'],
-  ['sync', 'Sync', 'retry'],
-  ['usage', 'Usage', 'sliders'],
-  ['claude', 'Claude', 'sparkle'],
-  ['deepseek', 'DeepSeek', 'terminal'],
-  ['opencode', 'OpenCode', 'terminal'],
-  ['gemini', 'Gemini CLI', 'terminal'],
-  ['codex', 'Codex', 'terminal'],
-  ['company', 'Company model', 'key'],
-  ['account', 'Account & privacy', 'key'],
-  ['about', 'About', 'question']
-]
+const TABS = SETTINGS_SECTIONS
 
 export function SettingsDialog(props: {
   tab: string
@@ -124,6 +102,27 @@ export function SettingsDialog(props: {
     return () => window.removeEventListener('keydown', onKey)
   }, [props])
 
+  // search: every section's settings by name and what they do; Ctrl/⌘+F goes to the box while Settings is open
+  const [query, setQuery] = useState('')
+  const searchRef = useRef<HTMLInputElement>(null)
+  const bodyRef = useRef<HTMLElement>(null)
+  const [found, setFound] = useState<{ tab: string; title: string; n: number } | null>(null)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        if (phone) setListView(true)
+        requestAnimationFrame(() => {
+          searchRef.current?.focus()
+          searchRef.current?.select()
+        })
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [phone])
+
   const webUser = useWebUser()
   const admin = canManage(webUser)
   const can = useFeatures()
@@ -131,6 +130,53 @@ export function SettingsDialog(props: {
   // Sync is the desktop app's: the browser version is the server it syncs with
   const tabs = (admin ? TABS : TABS.filter(([k]) => (webUser?.role === 'guest' ? GUEST_TABS : MEMBER_TABS).has(k))).filter(([k]) => k !== 'sync' || !api.isWeb)
   const tabLabel = TABS.find(([k]) => k === props.tab)?.[1] ?? 'Settings'
+  const searching = query.trim() !== ''
+  const results = useMemo(
+    () =>
+      searchSettings(
+        query,
+        visibleSettings(SETTINGS_INDEX, { tabs: tabs.map(([k]) => k), features: can, web: api.isWeb, admin }),
+        tabs.map(([k, l]) => [k, l])
+      ),
+    // the sections change only with the account, so compare them by name
+    [query, tabs.map(([k]) => k).join(), can, admin]
+  )
+  const icons = useMemo(() => new Map(TABS.map(([k, , i]) => [k, i])), [])
+  const openResult = (tab: string, entry?: SettingEntry): void => {
+    props.onTab(tab)
+    setQuery('')
+    setListView(false)
+    setFound(entry ? { tab, title: entry.title, n: Date.now() } : null)
+    if (!entry) requestAnimationFrame(() => bodyRef.current?.scrollTo({ top: 0 }))
+  }
+  const pickFirst = (): void => {
+    const g = results[0]
+    if (!g) return
+    // the section itself when that's what was typed (or nothing in it matches), else its best setting
+    const wholeSection = g.sectionMatch && fold(g.label) === fold(query.trim())
+    openResult(g.tab, wholeSection ? undefined : g.hits[0]?.entry)
+  }
+  const focusResults = (): void => {
+    const root = phone ? document.querySelector('.settings-modal .modal-nav') : bodyRef.current
+    root?.querySelector<HTMLButtonElement>('.settings-hit')?.focus()
+  }
+  // once the chosen section is open, find the setting on it (some sections fill in a moment later)
+  useEffect(() => {
+    if (!found || found.tab !== props.tab) return
+    let tries = 0
+    let timer = 0
+    const look = (): void => {
+      const el = bodyRef.current && findSetting(bodyRef.current, found.title)
+      if (el) {
+        showSetting(el)
+        setFound(null)
+      } else if (++tries < 20) timer = window.setTimeout(look, 100)
+      else setFound(null)
+    }
+    timer = window.setTimeout(look, 30)
+    return () => clearTimeout(timer)
+  }, [found, props.tab])
+  const searchResults = <SettingsResults query={query} groups={results} icons={icons} onOpen={openResult} />
   // a section this account can't see (e.g. opened from a link): show the first one it can
   const { onTab } = props
   useEffect(() => {
@@ -148,13 +194,16 @@ export function SettingsDialog(props: {
               </button>
             )}
           </div>
-          {tabs.map(([k, label, icon]) => (
+          <SettingsSearchBox ref={searchRef} value={query} onChange={setQuery} onPickFirst={pickFirst} onDown={focusResults} />
+          {searching && phone && searchResults}
+          {(searching ? (phone ? [] : tabs.filter(([k]) => results.some((g) => g.tab === k))) : tabs).map(([k, label, icon]) => (
             <button
               key={k}
-              className={'nav-item' + (props.tab === k && !phone ? ' active' : '')}
+              className={'nav-item' + (props.tab === k && !phone && !searching ? ' active' : '')}
               onClick={() => {
                 props.onTab(k)
                 setListView(false)
+                setQuery('')
               }}
               data-tab={k}
             >
@@ -164,7 +213,7 @@ export function SettingsDialog(props: {
             </button>
           ))}
         </nav>
-        <section className="modal-body">
+        <section className="modal-body" ref={bodyRef}>
           {phone && (
             <div className="sheet-bar">
               <button className="sheet-back" onClick={() => setListView(true)} aria-label="Back to Settings">
@@ -180,7 +229,8 @@ export function SettingsDialog(props: {
           <button className="icon-btn close" onClick={props.onClose} aria-label="Close">
             ✕
           </button>
-          {!admin && webUser && (
+          {searching && !phone && searchResults}
+          {!searching && !admin && webUser && (
             <div className="notice web-role-note">
               You’re signed in as {webUser.role === 'guest' ? 'a guest' : 'a member'}. Your name, picture, default model, appearance, shortcuts
               {webUser.role === 'guest' ? '' : own ? ', memory, and the skills, plugins and connectors you add yourself' : ' and memory'} are your own. Everything else is shared by everyone on
@@ -189,7 +239,7 @@ export function SettingsDialog(props: {
           )}
 
           {/* members and guests change only their own settings; the rest is read-only (the server refuses changes anyway) */}
-          <fieldset className="settings-fieldset" disabled={!admin && !PERSONAL_TABS.has(props.tab)}>
+          <fieldset className="settings-fieldset" disabled={!admin && !PERSONAL_TABS.has(props.tab)} hidden={searching && !phone}>
           {props.tab === 'general' && (
             <>
               <h2>General</h2>

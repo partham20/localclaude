@@ -156,6 +156,8 @@ import { createExampleMod, listMods, modFile, serveModFile } from '../src/main/m
 import { score } from '../src/renderer/src/components/CommandPalette'
 import { CONSOLE_KEY_NOTE, accountLabel, billsConsoleKey, sessionBilling } from '../src/shared/billing'
 import { AccountPlan, ConsoleKeySettings, SessionBillingTag, SignOut, UsageIntro } from '../src/renderer/src/components/Billing'
+import { SETTINGS_INDEX, SETTINGS_SECTIONS, fold, searchSettings, visibleSettings } from '../src/renderer/src/settingsIndex'
+import { SettingsResults, markWords } from '../src/renderer/src/components/SettingsSearch'
 import type { AuthStatus } from '../src/shared/types'
 
 const sessions: SessionMeta[] = []
@@ -178,6 +180,83 @@ const events: AgentEvent[] = []
 let rendererView: ChatMessage[] = []
 // these tests use made-up Claude Code session ids, so pretend their transcripts exist
 const mgr = new SessionManager(store, (e) => { events.push(e); if ('sessionId' in e) rendererView = applyEvent(rendererView, e) }, { transcriptExists: () => true })
+
+function settingsSearch() {
+  const sections = SETTINGS_SECTIONS.map(([k, l]): [string, string] => [k, l])
+  const keys = new Set(sections.map(([k]) => k))
+  // every setting is in a real section, once, and its name is the one that section shows
+  const dir = join(process.cwd(), 'src/renderer/src')
+  const files = [
+    ...readdirSync(join(dir, 'components')).filter((f) => f.endsWith('.tsx')).map((f) => join(dir, 'components', f)),
+    ...readdirSync(join(dir, 'web')).filter((f) => f.endsWith('.tsx')).map((f) => join(dir, 'web', f))
+  ]
+  const source = files.map((f) => readFileSync(f, 'utf8')).join('\n').replace(/\s+/g, ' ').replace(/> /g, '>')
+  const seen = new Set<string>()
+  for (const s of SETTINGS_INDEX) {
+    assert.ok(keys.has(s.tab), `${s.title}: no section ${s.tab}`)
+    const id = s.tab + '/' + s.title
+    assert.ok(!seen.has(id), 'listed twice: ' + id)
+    seen.add(id)
+    assert.ok(s.title.trim() && s.title === s.title.trim(), 'a name with spaces around it: ' + id)
+  }
+  const fromLists = new Set(SETTINGS_INDEX.filter((s) => s.hint === 'Shortcut' || s.keywords === 'codex coding').map((s) => s.title))
+  for (const s of SETTINGS_INDEX) {
+    if (fromLists.has(s.title)) continue
+    // Gemini CLI and Codex share one page, which shows the harness's name
+    const shown = s.tab === 'gemini' || s.tab === 'codex' ? s.title.replace(s.tab === 'gemini' ? 'Gemini CLI' : 'Codex', '{info.label}') : s.title
+    assert.ok(source.includes('>' + shown) || source.includes('<h2>' + s.title) || source.includes(`label="${s.title}"`), `“${s.title}” (${s.tab}) isn’t shown anywhere in Settings: rename it in settingsIndex.ts`)
+  }
+
+  // what this person sees
+  const all = { tabs: [...keys], web: false, admin: true }
+  const desktop = visibleSettings(SETTINGS_INDEX, all)
+  assert.ok(desktop.some((s) => s.title === 'Notify me when Claude finishes or needs me'))
+  assert.ok(!desktop.some((s) => s.title === 'Install Photon'), 'browser-only settings stay out of the desktop app')
+  const web = visibleSettings(SETTINGS_INDEX, { ...all, web: true })
+  assert.ok(web.some((s) => s.title === 'Install Photon') && !web.some((s) => s.tab === 'sync'))
+  assert.ok(!visibleSettings(SETTINGS_INDEX, { ...all, features: { voiceChat: false } }).some((s) => s.title === 'Talk with Claude'), 'switched off by the admin')
+  assert.ok(!visibleSettings(SETTINGS_INDEX, { ...all, features: { attempts: false } }).some((s) => s.title === 'Several tries at once'))
+  const member = visibleSettings(SETTINGS_INDEX, { tabs: ['general', 'company', 'appearance'], web: true, admin: false })
+  assert.ok(member.every((s) => ['general', 'company', 'appearance'].includes(s.tab)))
+  assert.ok(member.some((s) => s.title === 'Your API key') && !member.some((s) => s.title === 'Server address'), 'admin-only fields stay out for members')
+
+  // finding things
+  const titles = (q: string): string[] => searchSettings(q, desktop, sections).flatMap((g) => g.hits.map((h) => h.entry.title))
+  assert.deepEqual(searchSettings('', desktop, sections), [])
+  assert.deepEqual(searchSettings('   ', desktop, sections), [])
+  assert.equal(titles('dark mode')[0], 'Mode', 'other words for a setting')
+  assert.equal(titles('font size')[0], 'Sizes')
+  assert.equal(titles('personal')[0], 'Personal instructions', 'the name first')
+  assert.ok(titles('api key').includes('Console API key') && titles('api key').includes('DeepSeek API key'), 'every word, across sections')
+  assert.ok(titles('notify').includes('Notify me when Claude finishes or needs me'))
+  assert.ok(titles('remember').includes('Let Claude remember things across chats'))
+  assert.ok(titles('pull request').includes('Pull requests from a chat'), 'Coding agent switches come from their list')
+  assert.ok(titles('find in chat').includes('Find in chat'), 'and keyboard shortcuts from theirs')
+  assert.ok(titles('shortcut').includes('New chat') && !titles('key').includes('New chat'), 'shortcuts don’t crowd out everything with “key” in it')
+  assert.ok(titles('codex model').includes('Model for new Codex chats'))
+  assert.ok(titles("photon's folder").includes('Photon’s folder in the vault'), 'a straight apostrophe finds a curly one')
+  assert.equal(fold('Don’t Café'), "don't cafe")
+  assert.deepEqual(titles('xyzzy-nothing'), [])
+  // a section's name finds the section, not every setting in it
+  const appearance = searchSettings('appearance', desktop, sections)
+  assert.equal(appearance[0].tab, 'appearance')
+  assert.ok(appearance[0].sectionMatch)
+  assert.ok(!appearance[0].hits.some((h) => h.entry.title === 'Mode'), 'not every setting of the section')
+  // a section's name narrows: “appearance font” is Fonts in Appearance
+  const narrowed = searchSettings('appearance font', desktop, sections)
+  assert.equal(narrowed[0].tab, 'appearance')
+  assert.equal(narrowed[0].hits[0].entry.title, 'Fonts')
+  // sections in the results are only the ones this person has
+  assert.ok(searchSettings('model', desktop, [['general', 'General']]).every((g) => g.tab === 'general'))
+  // results, with the words marked
+  assert.equal(renderToStaticMarkup(createElement('p', null, markWords('Default model', 'mod'))), '<p>Default <mark>mod</mark>el</p>')
+  assert.equal(renderToStaticMarkup(createElement('p', null, markWords('Don’t stop', 'don'))), '<p><mark>Don</mark>’t stop</p>')
+  const html = renderToStaticMarkup(createElement(SettingsResults, { query: 'dark', groups: searchSettings('dark', desktop, sections), icons: new Map(), onOpen: () => {} }))
+  assert.match(html, /data-tab="appearance"/)
+  assert.match(html, /settings-hit-title">Mode</)
+  assert.match(renderToStaticMarkup(createElement(SettingsResults, { query: 'zzz ', groups: [], icons: new Map(), onOpen: () => {} })), /No settings match “zzz”/)
+  console.log('✓ settings search: every setting by its shown name, across sections, for what this person can see')
+}
 
 async function synthetic() {
   const meta = mgr.create(process.cwd())
@@ -3844,6 +3923,7 @@ await extensionsAndConnectors()
 designMode()
 streamingJson()
 featureAccess()
+settingsSearch()
 await ownExtensions()
 separateLinuxUsers()
 await chatExtras()

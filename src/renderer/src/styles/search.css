@@ -66,3 +66,123 @@
   color: inherit;
   border-radius: 2px;
 }
+
+/* ---------- search in Settings ---------- */
+.settings-search {
+  margin: 0 0 10px;
+  min-width: 0;
+}
+.settings-search input::-webkit-search-cancel-button {
+  display: none;
+}
+.settings-search .icon-btn {
+  padding: 2px;
+}
+.settings-results {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.settings-result-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.settings-hit {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  border: 0;
+  background: none;
+  color: var(--text);
+  text-align: left;
+  font: inherit;
+  padding: 7px 10px;
+  border-radius: var(--r-sm, 8px);
+  cursor: pointer;
+}
+.settings-hit:hover,
+.settings-hit:focus-visible {
+  background: var(--hover);
+  outline: none;
+}
+.settings-hit-section {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: none;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+.settings-hit-section .icon {
+  color: var(--muted);
+}
+.settings-hit-chev {
+  margin-left: auto;
+  opacity: 0;
+}
+.settings-hit-section:hover .settings-hit-chev,
+.settings-hit-section:focus-visible .settings-hit-chev {
+  opacity: 0.7;
+}
+.settings-hit-title {
+  font-size: 14px;
+}
+.settings-hit-hint {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.settings-hit mark {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: inherit;
+  border-radius: 3px;
+}
+.settings-none {
+  margin: 8px 0;
+}
+/* the setting a search opened: a short wash of the accent color around it */
+.settings-found {
+  border-radius: 10px;
+  animation: settings-found 2.2s var(--ease, ease) both;
+}
+@keyframes settings-found {
+  0%,
+  45% {
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 14%, transparent);
+  }
+  100% {
+    background: transparent;
+    box-shadow: 0 0 0 6px transparent;
+  }
+}
+:root[data-motion='off'] .settings-found {
+  animation: none;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 12%, transparent);
+}
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  .settings-modal .settings-search {
+    margin: 0 2px 10px;
+    padding: 9px 12px;
+  }
+  .settings-modal .settings-search input {
+    font-size: 16px; /* 16px keeps iOS from zooming in on the box */
+  }
+  .settings-modal .modal-nav .settings-hit {
+    min-height: 50px;
+    justify-content: center;
+    padding: 8px 10px;
+  }
+  .settings-modal .modal-nav .settings-hit-section {
+    min-height: 34px;
+  }
+  .settings-modal .modal-nav .settings-hit-title {
+    font-size: 16px;
+  }
+}
