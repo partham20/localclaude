@@ -71,6 +71,10 @@ stream) and `src/shared/reducer.ts` (turning events into the chat).
 
 Every Photon release builds `photon-vscode-<version>.vsix` and attaches it to the GitHub release. When the
 release is published, `.github/workflows/vscode-publish.yml` sends that same file to the Visual Studio
-Marketplace (secret `VSCE_PAT`) and Open VSX (secret `OVSX_PAT`), skipping a store without its secret and a
-version that's already there. Bump `version` here for the stores to see an update. The Marketplace
+Marketplace and Open VSX, skipping a version that's already there. The Marketplace needs no stored token: it
+uses Trusted Publishing (`vsce publish --oidc`). Set it up once at marketplace.visualstudio.com/manage →
+publisher `quarks-stream` → Trusted Publishing, with two policies (Repository owner `partham20`, Repository
+`localclaude`, no Environment): Workflow `release.yml` (normal releases call the publish workflow from there)
+and Workflow `vscode-publish.yml` (manual runs). Open VSX still uses the secret `OVSX_PAT` and is skipped
+without it. Bump `version` here for the stores to see an update. The Marketplace
 publisher must be the one in `publisher` (`quarks-stream`).

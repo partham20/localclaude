@@ -1,7 +1,8 @@
 # Photon for VS Code on the Visual Studio Marketplace and Open VSX, so VS Code (and VSCodium, Cursor,
 # Windsurf) update it by themselves. Takes the .vsix from a published Photon release, as tested there.
-# Each store is skipped until its token is in the repository's secrets: VSCE_PAT (Marketplace) and
-# OVSX_PAT (Open VSX). A version that's already on a store is skipped, so every release can run it.
+# Marketplace: no stored token. It uses Trusted Publishing (GitHub's OIDC token, exchanged by vsce --oidc
+# for a 15-minute Marketplace credential), set up once on the publisher's Trusted Publishing tab.
+# Open VSX: skipped until the OVSX_PAT secret is set. A version already on a store is skipped.
 name: Publish the VS Code extension
 
 on:
@@ -20,6 +21,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write # for Marketplace Trusted Publishing
 
 jobs:
   publish:
@@ -38,14 +40,25 @@ jobs:
           INPUT_TAG: ${{ inputs.tag }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
 
-      - name: Visual Studio Marketplace
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22 # vsce 4 needs Node 22
+
+      # Fails (without stopping Open VSX) until the publisher has a Trusted Publishing policy for this repo
+      - name: Visual Studio Marketplace (Trusted Publishing)
+        id: marketplace
+        continue-on-error: true
         env:
-          VSCE_PAT: ${{ secrets.VSCE_PAT }}
           FILE: ${{ steps.vsix.outputs.file }}
         run: |
-          if [ -z "$VSCE_PAT" ]; then echo "No VSCE_PAT secret: skipped" >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
-          npx --yes @vscode/vsce@3 publish --packagePath "$FILE" --skip-duplicate
+          npx --yes @vscode/vsce@4 publish --oidc --packagePath "$FILE" --skip-duplicate
           echo "Marketplace: done" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Marketplace failed
+        if: steps.marketplace.outcome == 'failure'
+        run: |
+          echo "Marketplace: failed. Is the Trusted Publishing policy for this repository and workflow set on the publisher page?" >> "$GITHUB_STEP_SUMMARY"
+          echo "::warning::Marketplace publish failed; see the step log"
 
       - name: Open VSX (VSCodium, Cursor, Windsurf)
         env:
