@@ -664,9 +664,29 @@ export default function App() {
     if (offeredUpdates.current || !settings || settings.engineUpdates === 'off' || !canManage(webUser)) return
     offeredUpdates.current = true
     const t = setTimeout(() => {
-      void api.engineUpdates().then((list) => {
+      void api.engineUpdates().then(async (list) => {
         const u = list[0]
-        if (!u) return
+        if (!u) {
+          // Claude Code itself: a newer one knows newer Claude models
+          const cc = await api.claudeCodeStatus().catch(() => null)
+          if (!cc?.updateAvailable || !cc.latest || !cc.canInstall) return
+          setToast({
+            text: `Claude Code ${cc.latest} is out (chats use ${cc.version ?? 'an older one'}). New Claude models show up once Claude Code knows them.`,
+            action: {
+              label: 'Update',
+              run: () => {
+                const off = api.onClaudeCodeInstall((e) => {
+                  if (e.type !== 'done') return
+                  off()
+                  setToast(e.ok ? { text: `Claude Code ${e.version} installed. Settings → Claude can go back to the one Photon came with.` } : { text: e.error ?? 'Claude Code couldn’t be updated.', error: true })
+                })
+                setToast({ text: 'Updating Claude Code…' })
+                void api.installClaudeCode(cc.latestSdk)
+              }
+            }
+          })
+          return
+        }
         const label = CLI_ENGINES[u.engine].label
         setToast({
           text: `${label} ${u.latest} is out (you have ${u.version}).${list.length > 1 ? ` ${CLI_ENGINES[list[1].engine].label} has an update too, in Settings.` : ''}`,
@@ -836,6 +856,7 @@ export default function App() {
       ['account', 'Account & sign-in', 'key'],
       ['usage', 'Usage', 'sliders']
     ]
+    tabs.push(['claude', 'Claude: model, effort, thinking, Claude Code version', 'sparkle'])
     tabs.push(['deepseek', 'DeepSeek Harness', 'terminal'])
     tabs.push(['opencode', 'OpenCode', 'terminal'])
     tabs.push(['gemini', 'Gemini CLI', 'terminal'])

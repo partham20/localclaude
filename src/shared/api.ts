@@ -51,6 +51,7 @@ import type { DeepSeekInstallEvent, DeepSeekStatus } from './deepseek'
 import type { FeatureAccess } from './features'
 import type { OpenCodeDownloadEvent, OpenCodeStatus } from './opencode'
 import type { CliEngineId, CliEngineInstallEvent, CliEngineStatus } from './cliEngines'
+import type { ClaudeCodeInstallEvent, ClaudeCodeStatus } from './claudeCode'
 import type { OwnSkillDraft, OwnState } from './ownExtensions'
 import type { AvailablePlugin, ClaudeCodeMcpServer, McpAuthInfo, PluginAction, PluginActionResult, PluginState, SkillDraft, SkillInfo } from './extensions'
 
@@ -108,6 +109,10 @@ export function makeApi(t: ApiTransport) {
     saveCompanyKey: (key: string) => inv<{ ok: boolean; error?: string }>('company:saveKey', key),
     removeCompanyKey: () => inv<{ ok: boolean }>('company:removeKey'),
     checkCompany: () => inv<CompanyCheck>('company:check'),
+    claudeCodeStatus: () => inv<ClaudeCodeStatus>('claudeCode:status'),
+    installClaudeCode: (version?: string) => inv<void>('claudeCode:install', version),
+    onClaudeCodeInstall: (cb: (e: ClaudeCodeInstallEvent) => void) => on<ClaudeCodeInstallEvent>('claudeCode:install', cb),
+    checkClaudeCode: () => inv<{ ok: boolean }>('claudeCode:checkNow'),
     engineStatus: (engine: CliEngineId) => inv<CliEngineStatus>('engines:status', engine),
     installEngine: (engine: CliEngineId, version?: string) => inv<void>('engines:install', engine, version),
     onEngineInstall: (cb: (e: CliEngineInstallEvent) => void) => on<CliEngineInstallEvent>('engines:install', cb),

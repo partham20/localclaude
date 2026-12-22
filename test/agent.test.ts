@@ -103,6 +103,8 @@ import { DeepSeekSession, cleanDeepSeekKey, displayTool, dshPermissionMode, tool
 import { deepseekModelLabel } from '../src/shared/deepseek'
 import { acpTool, cleanVersion, codexModes, findCli, geminiModes } from '../src/main/cliEngines'
 import { CLI_ENGINES, compareVersions } from '../src/shared/cliEngines'
+import { claudeCodeVersionOf, cleanSdkVersion } from '../src/shared/claudeCode'
+import { bundledClaudeCode, chooseClaudeCode } from '../src/main/claudeCode'
 import { CompanySession, checkCompany, companyCaFile, companyOpenCodeConfig, setCompanyKeyOwner } from '../src/main/company'
 import { cleanCompany, cleanCompanyKey, companyBaseUrl, companyModelMenu, companyModels, companyReady } from '../src/shared/company'
 import { OpenCodeSession, cleanOpenCodeKey, opencodeConfig, opencodePackage, opencodePermissions, opencodeTool, tarEntryWriter } from '../src/main/opencode'
@@ -313,6 +315,36 @@ async function slashCommandOutput() {
   h({ type: 'result', subtype: 'success', is_error: false, result: 'Hi', total_cost_usd: 0, usage: {}, duration_ms: 1, num_turns: 1 })
   assert.equal(s.history.length, n + 1)
   console.log('✓ slash commands: local command output and result-only replies are shown')
+}
+
+async function claudeOptions() {
+  const st = store.getSettings
+  // defaults: thinking as the model decides, web search on, no fallback
+  let opts = (mgr as any).get(mgr.create(process.cwd()).id).buildOptions()
+  assert.equal(opts.thinking, undefined); assert.equal(opts.disallowedTools, undefined); assert.equal(opts.fallbackModel, undefined)
+  store.getSettings = () => ({ ...st(), claudeThinking: 'off', webSearch: false, claudeFallbackModel: ' sonnet ', effort: 'high' })
+  opts = (mgr as any).get(mgr.create(process.cwd()).id).buildOptions()
+  assert.deepEqual(opts.thinking, { type: 'disabled' })
+  assert.deepEqual(opts.disallowedTools, ['WebSearch', 'WebFetch'])
+  assert.equal(opts.fallbackModel, 'sonnet')
+  assert.equal(opts.effort, 'high')
+  store.getSettings = st
+  // Claude Code's version from the Agent SDK, and only real versions reach npm
+  assert.equal(claudeCodeVersionOf({ version: '0.3.354', claudeCodeVersion: '2.1.354' }), '2.1.354')
+  assert.equal(claudeCodeVersionOf({ version: '0.3.325' }), '2.1.325')
+  assert.equal(claudeCodeVersionOf({ version: '1.0.0' }), undefined)
+  assert.equal(claudeCodeVersionOf(undefined), undefined)
+  assert.equal(cleanSdkVersion(undefined), 'latest')
+  assert.equal(cleanSdkVersion('0.3.354'), '0.3.354')
+  assert.equal(cleanSdkVersion('0.3; rm -rf /'), null)
+  // the bundled Claude Code is the one this Photon was tested with, and it knows Opus 5.6
+  const bundled = bundledClaudeCode()
+  assert.ok(bundled.version && compareVersions(bundled.version, '2.1.354') >= 0, 'bundled Claude Code is 2.1.354 or newer')
+  assert.equal(chooseClaudeCode({ claudeCodeSource: 'bundled' }).using, 'bundled')
+  assert.equal(chooseClaudeCode({ claudeCodeSource: 'installed' }).using, 'bundled', 'nothing installed: the bundled one')
+  // an admin can switch web search off for a role, person or device
+  assert.equal(settingsOverlay({ features: { ...Object.fromEntries(FEATURE_KEYS.map((k) => [k, true])), webSearch: false } as any, guard: '' }).webSearch, false)
+  console.log('✓ Claude options: thinking, web search, fallback model, effort; Claude Code version and which one runs')
 }
 
 async function computerUseOption() {
@@ -3548,6 +3580,7 @@ await checkpointsAndRewind()
 await cliEnginesTest()
 await slashCommandOutput()
 await computerUseOption()
+await claudeOptions()
 await codingAgentOptions()
 diffHelpers()
 await artifactTool()

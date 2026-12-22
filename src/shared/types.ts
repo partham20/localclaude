@@ -49,6 +49,14 @@ export interface AppSettings {
   defaultPermissionMode: PermissionModeUI
   /** Claude's effort ('' = the model's default). Photon's default is medium. */
   effort: '' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+  /** Claude's extended thinking: 'adaptive' = Claude decides when and how much to think (the default), 'off' = no thinking */
+  claudeThinking?: 'adaptive' | 'off'
+  /** Claude: model(s) to switch to while the chosen one is overloaded ('' = none), e.g. "sonnet" */
+  claudeFallbackModel?: string
+  /** Claude: which Claude Code runs chats ('bundled' = the one that came with Photon; 'installed' = a newer one Photon installed, see main/claudeCode.ts) */
+  claudeCodeSource?: 'bundled' | 'installed'
+  /** Claude may search and read the web (WebSearch and WebFetch); off = it works only from the chat and your files */
+  webSearch?: boolean
   /**
    * Which of Photon's one-time default changes this install has had (see upgradeDefaults in shared/defaults.ts).
    * Left out of DEFAULT_SETTINGS on purpose, so a saved settings file without it reads as "none yet".

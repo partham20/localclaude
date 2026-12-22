@@ -65,7 +65,7 @@ export interface PersonalStore {
 }
 
 /** Settings each person keeps for themselves; the rest are the server's and only an admin changes them. */
-export const PERSONAL_SETTINGS = new Set<keyof AppSettings>(['theme', 'replyFont', 'uiFont', 'appearance', 'keybindings', 'userName', 'userAvatar', 'defaultModel', 'defaultPermissionMode', 'showAllChats', 'voiceLanguage', 'voiceProvider', 'voiceChat', 'codex', 'hiddenEngines'])
+export const PERSONAL_SETTINGS = new Set<keyof AppSettings>(['theme', 'replyFont', 'uiFont', 'appearance', 'keybindings', 'userName', 'userAvatar', 'defaultModel', 'defaultPermissionMode', 'showAllChats', 'voiceLanguage', 'voiceProvider', 'voiceChat', 'codex', 'hiddenEngines', 'effort', 'claudeThinking', 'webSearch'])
 
 /** Settings with others on top, the coding-agent switches merged one by one (an admin's off wins). */
 function cleanCodex(v: unknown): AppSettings['codex'] {
@@ -601,7 +601,8 @@ export class WebServer {
     return {
       memory: this.memoryOf(userId),
       settings: withCodex({ userName: user.name, ...own }, settingsOverlay(access)),
-      accessKey: accessKey(access) + (mine ? `|own${this.own.version(userId)}` : ''),
+      // their own effort, thinking and web search change how Claude Code starts, so an idle chat restarts for them
+      accessKey: accessKey(access) + `|${own.effort ?? ''},${own.claudeThinking ?? ''},${own.webSearch ?? ''}` + (mine ? `|own${this.own.version(userId)}` : ''),
       own: mine ? this.own.forChat(mine, access.features.connectors) : undefined,
       strictMcp: !access.features.connectors,
       canSee: (id) => {
@@ -769,6 +770,10 @@ export class WebServer {
       // only the known switches, as true or false
       if ('codex' in mine) mine.codex = cleanCodex(mine.codex)
       if ('voiceChat' in mine) mine.voiceChat = cleanVoiceChat(mine.voiceChat)
+      // Claude's effort, thinking and web search: only the values Photon knows
+      if ('effort' in mine && !['', 'low', 'medium', 'high', 'xhigh', 'max'].includes(String(mine.effort))) delete mine.effort
+      if ('claudeThinking' in mine && mine.claudeThinking !== 'adaptive' && mine.claudeThinking !== 'off') delete mine.claudeThinking
+      if ('webSearch' in mine && typeof mine.webSearch !== 'boolean') delete mine.webSearch
       if (typeof mine.userName === 'string') {
         mine.userName = mine.userName.trim().slice(0, 60)
         if (mine.userName) this.auth.setName(user.id, mine.userName)
@@ -3197,7 +3202,7 @@ export class WebServer {
     if (ch === 'projects:create' && value && typeof value === 'object' && typeof (value as { id?: unknown }).id === 'string') this.workspaces.setProjectOwner((value as { id: string }).id, user.id)
     if (ch === 'projects:delete' && typeof args[0] === 'string') this.workspaces.forgetProject(args[0])
     // a harness Photon just installed is for everyone to run, when people have their own Linux users
-    if (this.linux.on && (ch === 'engines:install' || ch === 'opencode:download' || ch === 'deepseek:install')) this.linux.openHarnesses()
+    if (this.linux.on && (ch === 'engines:install' || ch === 'claudeCode:install' || ch === 'opencode:download' || ch === 'deepseek:install')) this.linux.openHarnesses()
     return value
   }
 

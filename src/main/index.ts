@@ -52,6 +52,7 @@ import {
   setApiKeyOnly,
   setFakeSignedIn,
   setSavedConsoleKey,
+  setClaudeBinaryOverride,
   setSavedOAuthToken,
   signInTravels,
   startLogin,
@@ -90,6 +91,7 @@ import {
 import { SecureStore } from './store'
 import { checkDeepSeekKey, cleanDeepSeekKey, deepseekKeySource, deepseekStatus, installDsh } from './deepseek'
 import { cleanOpenCodeKey, downloadOpenCode, findOpenCode, opencodeStatus } from './opencode'
+import { chooseClaudeCode, claudeCodeStatus, installClaudeCode, latestClaudeCode } from './claudeCode'
 import { cliStatus, installCli, latestVersion, signInCodex } from './cliEngines'
 import { CLI_ENGINES, CLI_ENGINE_IDS, isCliEngine } from '../shared/cliEngines'
 import { cleanCompany, cleanCompanyKey, companyModelMenu, companyReady, companySettings } from '../shared/company'
@@ -427,6 +429,22 @@ function registerIpc(): void {
     })
   })
   handle('engines:models', (e: unknown) => manager.cliModels[cliEngine(e)])
+  // ---- Claude Code: the bundled one, or a newer one Photon installed (one click each way)
+  handle('claudeCode:status', () => claudeCodeStatus(store.getSettings()))
+  handle('claudeCode:install', (version?: string) => {
+    installClaudeCode(typeof version === 'string' ? version : undefined, (ev) => {
+      send('claudeCode:install', ev)
+      if (ev.type === 'done' && ev.ok) {
+        store.setSettings({ claudeCodeSource: 'installed' })
+        // chats start the new one with their next message
+        manager.restartIdle()
+      }
+    })
+  })
+  handle('claudeCode:checkNow', async () => {
+    await latestClaudeCode(true)
+    return { ok: true }
+  })
   // the engines with a newer version out than the one Photon installed (for the one-click update prompt)
   handle('engines:updates', async () => {
     const s = store.getSettings()
@@ -1359,6 +1377,11 @@ app.whenReady().then(() => {
   else {
     setSavedConsoleKey(store.getConsoleKey())
     setSavedOAuthToken(store.getOAuthToken())
+    // Settings → Claude: a newer Claude Code Photon installed, when it's chosen (read each time a chat starts)
+    setClaudeBinaryOverride(() => {
+      const c = chooseClaudeCode(store.getSettings())
+      return c.using === 'installed' ? c.bin : undefined
+    })
     setApiKeyOnly(store.getSettings().signInMethod === 'apiKey')
     // once Claude can run here: new chats for everyone default to Claude, Sonnet, medium effort (once per install)
     if (upgradeDefaults(store.getSettings(), true))

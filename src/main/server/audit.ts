@@ -112,6 +112,7 @@ const CHANNEL_LABEL: Record<string, string> = {
   'opencode:saveKey': 'Saved an OpenCode key',
   'opencode:removeKey': 'Removed an OpenCode key',
   'engines:install': 'Installed or updated an engine',
+  'claudeCode:install': 'Installed or updated Claude Code',
   'engines:saveKey': 'Saved an engine key',
   'engines:removeKey': 'Removed an engine key',
   'engines:signIn': 'Signed Codex in with ChatGPT',

@@ -30,6 +30,7 @@ export type FeatureKey =
   | 'sharing'
   | 'connectors'
   | 'ownExtensions'
+  | 'webSearch'
   | 'chrome'
   | 'computerUse'
   | 'obsidian'
@@ -109,6 +110,7 @@ export const FEATURES: FeatureInfo[] = [
     hint: 'Each person adding skills, connectors and plugins that only they see and only their own chats use (local-command connectors and plugins need Separate Linux users). Off unless you turn it on',
     group: 'tools'
   },
+  { key: 'webSearch', label: 'Web search', hint: 'Claude searching the web and reading web pages (each person can also turn it off in Settings → Claude)', group: 'tools' },
   { key: 'chrome', label: 'Chrome control', hint: 'Claude driving Chrome through the Claude in Chrome extension', group: 'tools' },
   { key: 'computerUse', label: 'Computer use', hint: 'Screenshots, mouse and keyboard on the server’s screen', group: 'tools' },
   { key: 'obsidian', label: 'Obsidian vault', hint: 'Searching, writing and syncing the linked vault', group: 'tools' },
