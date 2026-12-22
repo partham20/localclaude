@@ -6,29 +6,40 @@ import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { AuthStatus, LoginEvent } from '../shared/types'
+import { log } from './log'
+import { binaryPackages, launchProblem } from './nativeBinary'
 
 const require = createRequire(import.meta.url)
 
-/** Resolve the native Claude Code binary that ships with the Agent SDK for this OS/arch. */
+/**
+ * Resolve the native Claude Code binary that ships with the Agent SDK for this OS/arch: the build for this
+ * computer's C library first (glibc or musl), and only one that can start here.
+ */
 export function resolveClaudeBinary(): string | undefined {
   const exe = process.platform === 'win32' ? 'claude.exe' : 'claude'
-  const base = '@anthropic-ai/claude-agent-sdk'
-  const candidates =
-    process.platform === 'linux'
-      ? [`${base}-linux-${process.arch}`, `${base}-linux-${process.arch}-musl`]
-      : [`${base}-${process.platform}-${process.arch}`]
-  for (const pkg of candidates) {
+  let fallback: string | undefined
+  const problems: string[] = []
+  for (const pkg of binaryPackages('@anthropic-ai/claude-agent-sdk')) {
     try {
       let p = join(dirname(require.resolve(`${pkg}/package.json`)), exe)
       // Inside a packaged app the binary lives in app.asar.unpacked (see electron-builder.yml)
       p = p.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1')
-      if (existsSync(p)) return p
+      if (!existsSync(p)) continue
+      const problem = launchProblem(p)
+      if (!problem) return p
+      problems.push(problem)
+      fallback ??= p
     } catch {
       /* try next */
     }
   }
-  return undefined
+  if (problems.length && !warnedBinary) {
+    warnedBinary = true
+    log('warn', `No Claude Code binary here can start: ${problems.join('; ')}`)
+  }
+  return fallback
 }
+let warnedBinary = false
 
 const STRIP = [
   'ANTHROPIC_API_KEY',

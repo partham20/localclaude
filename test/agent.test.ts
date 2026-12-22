@@ -103,6 +103,7 @@ import { DeepSeekSession, cleanDeepSeekKey, displayTool, dshPermissionMode, tool
 import { deepseekModelLabel } from '../src/shared/deepseek'
 import { acpTool, cleanVersion, codexModes, findCli, geminiModes } from '../src/main/cliEngines'
 import { CLI_ENGINES, compareVersions } from '../src/shared/cliEngines'
+import { binaryPackages, elfInterpreter, isMuslHost, launchProblem } from '../src/main/nativeBinary'
 import { CompanySession, checkCompany, companyCaFile, companyOpenCodeConfig, setCompanyKeyOwner } from '../src/main/company'
 import { cleanCompany, cleanCompanyKey, companyBaseUrl, companyModelMenu, companyModels, companyReady } from '../src/shared/company'
 import { OpenCodeSession, cleanOpenCodeKey, opencodeConfig, opencodePackage, opencodePermissions, opencodeTool, tarEntryWriter } from '../src/main/opencode'
@@ -132,7 +133,7 @@ import { homePathFor, insideDir, personEnv, wrapCommand, type RunAs } from '../s
 import { folderName, nextUid, outsideProblem, ownFolderArgs, pathsIn, readHelperConf, realPath } from '../src/main/server/linuxUsers'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { agentEnv, authStatus, checkConsoleKey, cleanConsoleKey, cleanOAuthToken, setApiKeyOnly, setSavedConsoleKey, setSavedOAuthToken, subscriptionEnv } from '../src/main/claude'
+import { agentEnv, authStatus, checkConsoleKey, cleanConsoleKey, cleanOAuthToken, resolveClaudeBinary, setApiKeyOnly, setSavedConsoleKey, setSavedOAuthToken, subscriptionEnv } from '../src/main/claude'
 import {
   BUILTIN_THEMES,
   DEFAULT_APPEARANCE,
@@ -313,6 +314,34 @@ async function slashCommandOutput() {
   h({ type: 'result', subtype: 'success', is_error: false, result: 'Hi', total_cost_usd: 0, usage: {}, duration_ms: 1, num_turns: 1 })
   assert.equal(s.history.length, n + 1)
   console.log('✓ slash commands: local command output and result-only replies are shown')
+}
+
+async function nativeBinaryChoice() {
+  const base = '@anthropic-ai/claude-agent-sdk'
+  // the build for this computer's C library comes first
+  assert.deepEqual(binaryPackages(base, 'linux', 'x64', false), [`${base}-linux-x64`, `${base}-linux-x64-musl`])
+  assert.deepEqual(binaryPackages(base, 'linux', 'arm64', true), [`${base}-linux-arm64-musl`, `${base}-linux-arm64`])
+  assert.deepEqual(binaryPackages(base, 'win32', 'x64', false), [`${base}-win32-x64`])
+  if (process.platform === 'linux') {
+    assert.equal(isMuslHost(), !process.report.getReport().header.glibcVersionRuntime)
+    // the loader each Linux build asks for, read from the binary itself
+    const dir = (pkg: string): string => join(process.cwd(), 'node_modules', '@anthropic-ai', pkg, 'claude')
+    const glibc = dir(`claude-agent-sdk-linux-${process.arch}`)
+    const musl = dir(`claude-agent-sdk-linux-${process.arch}-musl`)
+    if (existsSync(glibc)) assert.match(elfInterpreter(glibc) ?? '', /ld-linux/)
+    if (existsSync(musl)) {
+      assert.match(elfInterpreter(musl) ?? '', /ld-musl/)
+      // on a glibc computer the musl build can't start, and the reason names its loader
+      assert.match(launchProblem(musl, (p) => !/ld-musl/.test(p)) ?? '', /needs \/lib\/ld-musl-.*musl build/)
+      assert.equal(launchProblem(musl, () => true), null)
+    }
+    // whatever Photon picks here can start
+    const picked = resolveClaudeBinary()
+    if (picked) assert.equal(launchProblem(picked), null)
+    if (picked && !isMuslHost()) assert.ok(!picked.includes('-musl'), 'a glibc computer never gets the musl build')
+  }
+  assert.equal(elfInterpreter(join(process.cwd(), 'package.json')), undefined, 'not a binary')
+  console.log('✓ Claude Code binary: the build for this computer’s C library, and only one whose loader is here')
 }
 
 async function computerUseOption() {
@@ -3548,6 +3577,7 @@ await checkpointsAndRewind()
 await cliEnginesTest()
 await slashCommandOutput()
 await computerUseOption()
+await nativeBinaryChoice()
 await codingAgentOptions()
 diffHelpers()
 await artifactTool()

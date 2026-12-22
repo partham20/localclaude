@@ -209,6 +209,16 @@
           "default": true,
           "markdownDescription": "Show the Photon button at the top right of the editor."
         },
+        "photon.replyTextColor": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Colour of Claude's replies, as a CSS colour like `#e8e8e8` or `white`. Empty: your theme's editor text colour."
+        },
+        "photon.accentColor": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Colour of Photon's buttons, links to new chats and highlights. Empty: Photon's terracotta. `theme`: your theme's button colour. Or a CSS colour like `#3794ff`."
+        },
         "photon.checkForUpdates": {
           "type": "boolean",
           "default": true,

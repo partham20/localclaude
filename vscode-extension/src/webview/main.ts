@@ -18,11 +18,38 @@ import { codeBlock, esc, highlight, markdown } from './markdown'
 declare function acquireVsCodeApi(): { postMessage(m: unknown): void; getState(): unknown; setState(s: unknown): void }
 declare global {
   interface Window {
-    PHOTON_BOOT?: { host: 'sidebar' | 'tab'; chatId: string | null }
+    PHOTON_BOOT?: { host: 'sidebar' | 'tab'; chatId: string | null; colors?: Colors }
   }
 }
 const vscode = acquireVsCodeApi()
 const boot = window.PHOTON_BOOT ?? { host: 'sidebar', chatId: null }
+
+interface Colors {
+  reply: string
+  accent: string
+}
+
+/** Settings → Photon: the reply text colour ('' = the theme's) and the accent ('' = Photon's, 'theme' = the theme's button colour). */
+export function colorVars(c: Colors | undefined, valid: (v: string) => boolean): Record<string, string | null> {
+  const ok = (v: string | undefined): string | null => (v && valid(v) ? v : null)
+  const accent = c?.accent === 'theme' ? 'var(--vscode-button-background)' : ok(c?.accent)
+  return {
+    '--reply-fg': ok(c?.reply),
+    '--accent': accent,
+    '--accent-hover': accent ? `color-mix(in srgb, ${accent} 85%, var(--fg))` : null,
+    '--accent-soft': accent ? `color-mix(in srgb, ${accent} 14%, transparent)` : null,
+    '--accent-text': c?.accent === 'theme' ? 'var(--vscode-button-foreground)' : accent ? 'var(--vscode-button-foreground, #fff)' : null
+  }
+}
+
+function applyColors(c: Colors | undefined): void {
+  const valid = (v: string): boolean => typeof CSS !== 'undefined' && CSS.supports('color', v)
+  for (const [k, v] of Object.entries(colorVars(c, valid))) {
+    if (v) document.body.style.setProperty(k, v)
+    else document.body.style.removeProperty(k)
+  }
+}
+applyColors(boot.colors)
 const isTab = boot.host === 'tab'
 
 interface State {
@@ -1313,6 +1340,9 @@ window.addEventListener('message', (ev: MessageEvent) => {
       else w?.fail(new Error(String(m.error)))
       return
     }
+    case 'colors':
+      applyColors(m.colors as Colors)
+      return
     case 'state': {
       const was = state.signedIn
       state = m as unknown as State
