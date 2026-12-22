@@ -73,4 +73,4 @@ Every Photon release builds `photon-vscode-<version>.vsix` and attaches it to th
 release is published, `.github/workflows/vscode-publish.yml` sends that same file to the Visual Studio
 Marketplace (secret `VSCE_PAT`) and Open VSX (secret `OVSX_PAT`), skipping a store without its secret and a
 version that's already there. Bump `version` here for the stores to see an update. The Marketplace
-publisher must be the one in `publisher` (`photon-local`).
+publisher must be the one in `publisher` (`quarks`).

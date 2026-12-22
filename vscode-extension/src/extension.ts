@@ -273,7 +273,7 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
     }
   }
 
-  /** the browser sent us back (vscode://photon-local.photon-vscode/auth?code=…&state=…) */
+  /** the browser sent us back (vscode://quarks.photon-vscode/auth?code=…&state=…) */
   handleUri(uri: vscode.Uri): void {
     if (uri.path !== '/auth') return
     const q = new URLSearchParams(uri.query)
@@ -608,6 +608,12 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
 }
 
 export function activate(ctx: vscode.ExtensionContext): void {
+  // the copy from before the Marketplace publisher became "quarks" (0.4.0 and older) registers the same
+  // commands, so this one waits until it's gone
+  if (ctx.extension.id !== OLD_ID && vscode.extensions?.getExtension(OLD_ID)) {
+    void replaceOldCopy()
+    return
+  }
   const diffs = new DiffDocs()
   const photon = new Photon(ctx, diffs)
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100)
@@ -646,6 +652,22 @@ export function activate(ctx: vscode.ExtensionContext): void {
     { dispose: () => photon.dispose() }
   )
   void photon.connect()
+}
+
+const OLD_ID = 'photon-local.photon-vscode'
+
+async function replaceOldCopy(): Promise<void> {
+  const pick = await vscode.window.showInformationMessage(
+    'Photon for VS Code was updated, and the older copy is still installed. Remove it and reload to finish (you sign in again once).',
+    'Remove and reload'
+  )
+  if (pick !== 'Remove and reload') return
+  try {
+    await vscode.commands.executeCommand('workbench.extensions.uninstallExtension', OLD_ID)
+    await vscode.commands.executeCommand('workbench.action.reloadWindow')
+  } catch (e) {
+    void vscode.window.showErrorMessage(`Photon: couldn’t remove the older copy. Uninstall “Photon” by photon-local in the Extensions view. ${(e as Error).message}`)
+  }
 }
 
 export function deactivate(): void {}

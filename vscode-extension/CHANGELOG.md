@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1
+- Published as **quarks.photon-vscode** (Marketplace publisher "quarks"). If 0.4.0 (photon-local) is
+  installed, this version asks to remove it and reload; then sign in once more.
+
 ## 0.4.0
 - Signing in no longer waits forever when your Photon makes new devices wait for an admin's approval:
   you carry on to Allow once they approve. An account that can't sign apps in (a guest) is told why.
