@@ -156,6 +156,9 @@ jobs:
     needs: release
     if: needs.release.outputs.tag != ''
     uses: ./.github/workflows/vscode-publish.yml
+    permissions:
+      contents: read
+      id-token: write # Marketplace Trusted Publishing
     with:
       tag: ${{ needs.release.outputs.tag }}
     secrets: inherit
