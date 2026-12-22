@@ -8,6 +8,8 @@ body {
   --accent-text: #faf9f5;
   --bg: var(--vscode-sideBar-background);
   --fg: var(--vscode-foreground);
+  /* Claude's replies: the theme's editor text colour (Settings → Photon → Reply text color can change it) */
+  --reply-fg: var(--vscode-editor-foreground, var(--vscode-foreground));
   --muted: var(--vscode-descriptionForeground);
   --border: var(--vscode-panel-border, var(--vscode-widget-border, rgba(128, 128, 128, 0.25)));
   --soft-border: color-mix(in srgb, var(--fg) 10%, transparent);
@@ -272,6 +274,8 @@ svg.mark.animate .pair { animation: orbit 1.6s cubic-bezier(0.45, 0.05, 0.55, 0.
 .b.ai.tool:not(.first)::after { height: 15px; }
 @keyframes pulse { 50% { opacity: 0.35; } }
 
+/* replies read in the theme's own text colour, whatever else is tinted */
+.b.ai.text > .md { color: var(--reply-fg); }
 .md > :first-child { margin-top: 0; }
 .md > :last-child { margin-bottom: 0; }
 .md p { margin: 6px 0; }

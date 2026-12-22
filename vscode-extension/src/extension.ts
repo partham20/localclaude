@@ -313,7 +313,7 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
     const nonce = randomBytes(16).toString('hex')
     const css = webview.asWebviewUri(vscode.Uri.joinPath(media, 'webview.css'))
     const js = webview.asWebviewUri(vscode.Uri.joinPath(dist, 'webview.js'))
-    const boot = JSON.stringify({ host: kind, chatId }).replace(/</g, '\\u003c')
+    const boot = JSON.stringify({ host: kind, chatId, colors: colors() }).replace(/</g, '\\u003c')
     return `<!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src 'nonce-${nonce}'; img-src ${webview.cspSource} data: blob:;">
 <meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="${css}"></head>
@@ -412,6 +412,11 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
 
   private post(host: Host, msg: unknown): void {
     void host.webview.postMessage(msg)
+  }
+
+  /** Settings → Photon → reply text and accent colours changed: every open page takes them at once. */
+  colorsChanged(): void {
+    this.broadcast({ type: 'colors', colors: colors() })
   }
 
   private broadcast(msg: unknown): void {
@@ -648,6 +653,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
     vscode.window.onDidChangeTextEditorSelection(() => photon.editorContext()),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('photon.server') || e.affectsConfiguration('photon.folder')) void photon.connect()
+      if (e.affectsConfiguration('photon.replyTextColor') || e.affectsConfiguration('photon.accentColor')) photon.colorsChanged()
     }),
     { dispose: () => photon.dispose() }
   )
@@ -671,3 +677,9 @@ async function replaceOldCopy(): Promise<void> {
 }
 
 export function deactivate(): void {}
+
+/** The colours set in Settings → Photon ('' = the theme's text colour, Photon's own accent). */
+export function colors(): { reply: string; accent: string } {
+  const c = vscode.workspace.getConfiguration('photon')
+  return { reply: (c.get<string>('replyTextColor') ?? '').trim().slice(0, 60), accent: (c.get<string>('accentColor') ?? '').trim().slice(0, 60) }
+}

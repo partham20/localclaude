@@ -1098,8 +1098,11 @@ try {
     const hits = []
     let onHit = () => {}
     const app = createServer((req, res) => {
-      hits.push(new URL(req.url, 'http://x'))
+      const u = new URL(req.url, 'http://x')
       res.end('ok')
+      // only the hand-back counts: the browser also asks this little server for /favicon.ico
+      if (u.pathname !== '/callback') return
+      hits.push(u)
       onHit()
     })
     await new Promise((ok) => app.listen(0, '127.0.0.1', ok))

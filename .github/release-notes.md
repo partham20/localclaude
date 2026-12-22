@@ -1,6 +1,14 @@
 Photon for Windows, macOS and Linux: your Photon account in its own window, with the same sign-in as the website, the phone app and VS Code. See the [README](https://github.com/partham20/localclaude#readme) for everything it does.
 
-## What's new in 1.33.0
+## What's new in 1.34.0
+
+- **Claude Opus 5.6.** Photon now comes with Claude Code 2.1.354, which knows Opus 5.6, so it shows in the model menu.
+- **Settings → Claude.** Claude gets its own page like Gemini CLI, Codex and DeepSeek: which Claude Code runs your chats, with one click to update to a newer one from npm (so new Claude models show up without waiting for a Photon release) and one click back to the one Photon came with; the model new chats start with; effort; thinking on or off; web search on or off; and a fallback model for when the chosen one is overloaded. On your server, each person sets their own effort, thinking and web search, and admins can switch web search off per role, person or device.
+- **The desktop app updates itself.** The Windows installer, the AppImage and the .deb now download a new version by themselves and ask you to restart (**Settings → General → Updates**: download then ask, just tell me, or off). Nothing installs until you click **Restart**. The portable zip and tar.gz and the Mac app tell you a new version is out. Install 1.34.0 by hand once; updates start from the next release.
+- **Photon for VS Code 0.4.2.** Claude's replies use your theme's text colour, with **Reply text color** and **Accent color** settings to change them. Published as `quarks-stream.photon-vscode`.
+- **Claude Code on Linux.** Photon picks the Claude Code build made for your computer's C library (glibc or musl) and skips one that can't run there.
+
+## In 1.33.0
 
 - **Signing in from VS Code no longer gets stuck.** If your Photon makes new devices wait for an admin's approval, the browser now carries on to **Allow** once they approve, instead of leaving VS Code on "Waiting for your browser". An account that can't sign apps in (a guest) is told why in VS Code. The same goes for the command line and the desktop app's sync.
 - **Photon for VS Code 0.4.0.** **Cancel** while it waits for the browser; switch chats to Gemini CLI and Codex too (following what your account has on and what you hid); type **/** for the chat's slash commands and your skills, including your own. Install it once from this release's `.vsix`: from then on it checks for a newer one once a day and updates with one click (**Photon: Check for updates**). It's also ready for the VS Code Marketplace and Open VSX, so once it's listed there VS Code updates it by itself.

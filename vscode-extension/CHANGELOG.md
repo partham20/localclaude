@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.2
+
+- Claude's replies use your theme's text colour, so they're easy to read in every theme.
+- Two new settings: **Reply text color** (`photon.replyTextColor`) and **Accent color** (`photon.accentColor`: Photon's terracotta, `theme` for your theme's button colour, or any CSS colour). Changes apply to open chats at once.
+
 ## 0.4.1
 - Published as **quarks-stream.photon-vscode** (Marketplace publisher "quarks-stream"). If 0.4.0 (photon-local) is
   installed, this version asks to remove it and reload; then sign in once more.
