@@ -52,7 +52,10 @@ const CALLS = new Set([
   'listModels',
   'deepseekModels',
   'opencodeModels',
-  'companyModels'
+  'companyModels',
+  'engineModels',
+  'listSkills',
+  'getSettings'
 ])
 
 type Where = 'sidebar' | 'tab' | 'beside' | 'full'
@@ -63,6 +66,7 @@ type FromView =
   | { type: 'call'; id: number; method: string; args: unknown[] }
   | { type: 'signIn' }
   | { type: 'signInKey' }
+  | { type: 'cancelSignIn' }
   | { type: 'signOut' }
   | { type: 'openFile'; path: string; line?: number; cwd?: string }
   | { type: 'openDiff'; path: string; before: string; after: string }
@@ -214,7 +218,8 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
     u.searchParams.set('name', `${vscode.env.appName} on ${os.hostname()}`.slice(0, 60))
     this.waitingAuth?.cancel()
     const got = new Promise<URLSearchParams | null>((ok) => {
-      const timer = setTimeout(() => ok(null), 10 * 60_000)
+      // long enough for an admin to approve a new device on the way
+      const timer = setTimeout(() => ok(null), 30 * 60_000)
       this.waitingAuth = {
         state,
         done: (q) => {
@@ -228,6 +233,7 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
       }
     })
     void vscode.env.openExternal(vscode.Uri.parse(u.toString(), true))
+    this.error = ''
     this.signingIn = true
     this.sendState()
     void vscode.window
@@ -245,7 +251,11 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
     this.sendState()
     if (!q) return
     if (q.get('error')) {
-      void vscode.window.showWarningMessage(q.get('error') === 'access_denied' ? 'Photon: sign-in was cancelled in the browser.' : `Photon: ${q.get('error_description') || q.get('error')}`)
+      // your Photon says why when it refused (a guest account, say); a plain Deny says nothing more
+      const why = q.get('error_description')
+      if (why) this.error = why
+      this.sendState()
+      void vscode.window.showWarningMessage(why ? `Photon: ${why}` : q.get('error') === 'access_denied' ? 'Photon: sign-in was cancelled in the browser.' : `Photon: ${q.get('error')}`)
       return
     }
     try {
@@ -423,6 +433,7 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
       error: this.error,
       folder: this.folder(),
       otherEngines: this.hello?.features?.features?.otherEngines !== false,
+      can: this.hello?.features?.features ?? {},
       maximized: this.maximized,
       signingIn: this.signingIn
     }
@@ -525,6 +536,9 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
         return this.signIn()
       case 'signInKey':
         return this.signInWithKey()
+      case 'cancelSignIn':
+        this.waitingAuth?.cancel()
+        return
       case 'signOut':
         return this.signOut()
       case 'openServer':

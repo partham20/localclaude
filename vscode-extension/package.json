@@ -2,7 +2,7 @@
   "name": "photon-vscode",
   "displayName": "Photon",
   "description": "Photon in VS Code: your Photon's Claude Code, DeepSeek and OpenCode chats in the side bar, beside your code, or full screen.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "publisher": "photon-local",
   "private": true,
   "license": "UNLICENSED",

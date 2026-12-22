@@ -8,7 +8,10 @@
 // disturb the rest of the chat: open tool rows, selected text and the scroll position stay put.
 import { applyEvent } from '../../../src/shared/reducer'
 import { resultPreview, toolSummary } from '../../../src/shared/clientText'
-import type { AgentEvent, Attachment, ChatMessage, ContentPart, DiffHunk, Engine, PermissionModeUI, PermissionRequest, SessionMeta } from '../../../src/shared/types'
+import type { AgentEvent, Attachment, ChatMessage, ContentPart, DiffHunk, Engine, PermissionModeUI, PermissionRequest, SessionMeta, SlashCommandInfo } from '../../../src/shared/types'
+import { ENGINES } from '../../../src/shared/deepseek'
+import { engineFeature, type FeatureMap } from '../../../src/shared/features'
+import type { SkillInfo } from '../../../src/shared/extensions'
 import { icons, mark } from './icons'
 import { codeBlock, esc, highlight, markdown } from './markdown'
 
@@ -30,6 +33,8 @@ interface State {
   error: string
   folder: string
   otherEngines: boolean
+  /** what's on for you on the server (Admin → Features) */
+  can?: Partial<FeatureMap>
   maximized: boolean
   signingIn?: boolean
 }
@@ -75,12 +80,12 @@ const MODES: { value: PermissionModeUI; label: string; short: string; hint: stri
 ]
 /** Shift+Tab cycles these; Full access is only in the menu */
 const CYCLE: PermissionModeUI[] = ['default', 'acceptEdits', 'plan', 'auto']
-const ENGINES: { value: Engine; label: string }[] = [
-  { value: 'claude', label: 'Claude Code' },
-  { value: 'deepseek', label: 'DeepSeek' },
-  { value: 'opencode', label: 'OpenCode' },
-  { value: 'company', label: 'Company model' }
-]
+/** harnesses you hid in Photon's Settings (the server keeps them) */
+let hiddenEngines: Engine[] = []
+/** slash commands each chat's Claude Code reported, and your skills (the server's, and your own) */
+const chatCommands: Record<string, SlashCommandInfo[]> = {}
+let skills: SkillInfo[] = []
+let skillsLoaded = false
 /** the company model's menu (empty until an admin switches it on, or when it's off for you) */
 let companyMenu: { value: string; displayName: string; description: string }[] = []
 const VERBS = ['Thinking', 'Entangling', 'Refracting', 'Tunnelling', 'Resonating', 'Interfering', 'Superposing', 'Measuring']
@@ -155,14 +160,82 @@ async function loadModels(): Promise<void> {
   const engine = engineOf(meta())
   try {
     companyMenu = await call<typeof companyMenu>('companyModels').catch(() => [])
+    hiddenEngines = (await call<{ hiddenEngines?: Engine[] }>('getSettings').catch(() => null))?.hiddenEngines ?? hiddenEngines
     models =
       engine === 'company'
         ? companyMenu
-        : await call(engine === 'deepseek' ? 'deepseekModels' : engine === 'opencode' ? 'opencodeModels' : 'listModels')
+        : engine === 'gemini' || engine === 'codex'
+          ? [{ value: '', displayName: 'Default', description: 'Its own default model' }, ...(await call<typeof models>('engineModels', engine).catch(() => []))]
+          : await call(engine === 'deepseek' ? 'deepseekModels' : engine === 'opencode' ? 'opencodeModels' : 'listModels')
   } catch {
     models = []
   }
 }
+
+/** a harness this chat may switch to: on for you (Admin → Features), set up, and not hidden by you */
+function canSwitchTo(e: Engine, current: Engine): boolean {
+  if (e === current) return false
+  if (e === 'claude') return true
+  const need = engineFeature(e)
+  if (need && state.can?.[need] === false) return false
+  if (need === 'otherEngines' && !state.otherEngines) return false
+  if (e === 'company' && !companyMenu.length) return false
+  return !hiddenEngines.includes(e)
+}
+
+/** what "/" offers: the chat's own commands once Claude Code has reported them, else your skills */
+function slashChoices(): SlashCommandInfo[] {
+  if (engineOf(meta()) !== 'claude') return []
+  const own = (chatId && chatCommands[chatId]) || []
+  const seen = new Set(own.map((c) => c.name))
+  const fromSkills = skills.filter((k) => k.enabled !== false && !seen.has(k.id)).map((k) => ({ name: k.id, description: k.description, argumentHint: '' }))
+  return [...own, ...fromSkills]
+}
+
+async function loadSkills(): Promise<void> {
+  if (skillsLoaded) return
+  skillsLoaded = true
+  skills = await call<SkillInfo[]>('listSkills').catch(() => [])
+}
+
+/** typing "/name" at the start of the reply box: a menu of matching commands and skills */
+function slashMenu(): void {
+  const input = document.getElementById('input') as HTMLTextAreaElement | null
+  const m = /^\/(\S*)$/.exec(draft)
+  if (!input || !m) {
+    if (slashOpen) closeMenu()
+    return
+  }
+  void loadSkills().then(() => {
+    if (!/^\/\S*$/.test(draft)) return
+    const q = (/^\/(\S*)$/.exec(draft)?.[1] ?? '').toLowerCase()
+    const all = slashChoices()
+    const starts = all.filter((c) => c.name.toLowerCase().startsWith(q))
+    const contains = q ? all.filter((c) => !c.name.toLowerCase().startsWith(q) && c.name.toLowerCase().includes(q)) : []
+    const hits = [...starts, ...contains].slice(0, 12)
+    if (!hits.length) {
+      if (slashOpen) closeMenu()
+      return
+    }
+    slashOpen = true
+    openMenu(
+      input,
+      hits.map((c) => ({
+        label: '/' + c.name,
+        hint: c.description || c.argumentHint || undefined,
+        section: 'Commands and skills',
+        run: () => {
+          draft = '/' + c.name + ' '
+          save()
+          renderComposer()
+          focusInput()
+        }
+      })),
+      true
+    )
+  })
+}
+let slashOpen = false
 
 async function newChat(): Promise<SessionMeta> {
   const m = await call<SessionMeta>('createSession', state.folder || undefined)
@@ -450,7 +523,8 @@ function renderWelcome(): void {
 <p>Your Photon’s chats, right beside your code.</p>
 ${
   state.signingIn
-    ? '<p class="waiting"><span class="spinner"></span>Waiting for your browser… Sign in there and allow VS Code.</p>'
+    ? `<p class="waiting"><span class="spinner"></span>Waiting for your browser… Sign in there and allow VS Code.</p>
+<p class="muted small">If your Photon says it’s waiting for an admin to approve this device, ask them: you come back here once they do. If the browser asks to open VS Code, allow it. <a data-act="cancelSignIn">Cancel</a></p>`
     : '<p class="muted small">Sign in on your Photon in the browser and allow VS Code. You’ll come straight back here.</p>'
 }
 ${state.error ? `<p class="error">${esc(state.error)}</p>` : ''}
@@ -731,7 +805,8 @@ interface MenuItem {
 let menuItems: MenuItem[] = []
 let menuIndex = 0
 
-function openMenu(anchor: HTMLElement, items: MenuItem[]): void {
+/** `typing`: a menu that follows what you type (the "/" one), so the reply box keeps the focus */
+function openMenu(anchor: HTMLElement, items: MenuItem[], typing = false): void {
   menuItems = items
   menuIndex = Math.max(0, items.findIndex((i) => i.checked))
   drawMenu()
@@ -739,9 +814,9 @@ function openMenu(anchor: HTMLElement, items: MenuItem[]): void {
   menu.hidden = false
   const a = anchor.getBoundingClientRect()
   const m = menu.getBoundingClientRect()
-  menu.style.left = Math.max(8, Math.min(a.right - m.width, window.innerWidth - m.width - 8)) + 'px'
+  menu.style.left = Math.max(8, Math.min(typing ? a.left : a.right - m.width, window.innerWidth - m.width - 8)) + 'px'
   menu.style.top = Math.max(8, a.top - m.height - 6) + 'px'
-  menu.focus()
+  if (!typing) menu.focus()
 }
 
 function drawMenu(): void {
@@ -761,6 +836,7 @@ function closeMenu(): void {
   const menu = document.getElementById('menu')
   if (menu) menu.hidden = true
   menuItems = []
+  slashOpen = false
 }
 
 async function setMode(mode: PermissionModeUI): Promise<void> {
@@ -802,9 +878,9 @@ function modelMenu(anchor: HTMLElement): void {
       }
     }
   }))
-  if (m && state.otherEngines)
+  if (m)
     for (const e of ENGINES)
-      if (e.value !== engineOf(m) && (e.value !== 'company' || companyMenu.length))
+      if (canSwitchTo(e.value, engineOf(m)))
         items.push({
           label: `Switch to ${e.label}`,
           section: 'Harness',
@@ -1003,6 +1079,7 @@ app.addEventListener('click', (ev) => {
   switch (act) {
     case 'signIn':
     case 'signInKey':
+    case 'cancelSignIn':
     case 'signOut':
     case 'openServer':
       vscode.postMessage({ type: act })
@@ -1085,6 +1162,7 @@ app.addEventListener('input', (ev) => {
     draft = t.value
     save()
     autosize(t as unknown as HTMLTextAreaElement)
+    if (draft.startsWith('/') || slashOpen) slashMenu()
     const busy = running()
     const send = $('#send')
     const stop = busy && !draft.trim() && !images.length
@@ -1314,6 +1392,8 @@ function onEvent(e: AgentEvent): void {
     if (e.sessionId === chatId && e.status === 'idle') startedAt = 0
   }
   if (e.type === 'synced' && e.removed) sessions = sessions.filter((s) => s.id !== e.sessionId)
+  if (e.type === 'commands') chatCommands[e.sessionId] = e.commands
+  else if (e.type === 'init' && !chatCommands[e.sessionId]?.length) chatCommands[e.sessionId] = e.info.slashCommands.map((name) => ({ name, description: '', argumentHint: '' }))
   if (e.sessionId !== chatId) return soon()
   if (e.type === 'history-reset') history = e.history
   else if (e.type === 'error') notice = e.text

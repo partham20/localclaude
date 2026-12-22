@@ -12,7 +12,10 @@ self-hosted Photon, without the desktop app.
    container windows: Photon runs on your computer and opens the remote folder's files there.
 2. Click the Photon mark in the activity bar, then **Sign in with your browser**. Your Photon opens in the
    browser: sign in there if you aren't already (password and authenticator, or a passkey), allow VS Code,
-   and you're sent straight back. VS Code keeps the app key it gets in its secret storage.
+   and you're sent straight back. VS Code keeps the app key it gets in its secret storage. If your Photon
+   lets new devices in only after an admin approves them, the browser waits on "Waiting for approval" and
+   carries on to the Allow page once they do (VS Code waits up to 30 minutes; **Cancel** stops it). If the
+   browser asks to open VS Code, allow it. Guest accounts can't sign apps in: VS Code says so.
 3. No browser handy, or an older Photon? **Photon: Sign in with an app key**: on your Photon open
    **Account → Apps**, make a key (it starts with `lca_`) and paste it.
 
@@ -29,7 +32,11 @@ self-hosted Photon, without the desktop app.
   folder open in VS Code (best with VS Code connected to the server over Remote-SSH) or in Settings →
   Photon → Folder.
 - **The reply box.** Enter sends, Shift+Enter is a new line, Esc stops Claude. The model and mode are under
-  it; **Shift+Tab** cycles Ask first, Auto-edit, Plan and Auto. **+** adds files, the file chip adds the open
+  it; **Shift+Tab** cycles Ask first, Auto-edit, Plan and Auto. The model menu also switches the chat's
+  harness: Claude Code, DeepSeek, OpenCode, Gemini CLI, Codex or your company's model, whichever your
+  account has on (Admin → Features) and you haven't hidden.
+- **/** at the start of the reply box lists the chat's slash commands and your skills: the server's, and
+  your own if you may add them. **+** adds files, the file chip adds the open
   file (or the selection), you can paste screenshots, and drag files in with Shift held.
 - **Replies** stream in with Markdown, highlighted code (with Copy), tool steps you can open, to-do lists
   and edits as diffs; **Diff** opens an edit in VS Code's diff editor, and file names open the file.
