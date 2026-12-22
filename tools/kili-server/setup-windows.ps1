@@ -1,12 +1,12 @@
 # Kili (Tamil and Tamil-English speech to text) for Photon's "Whisper on our own server", on Windows.
 # Installs: uv (Python tool from astral.sh, only if missing; it fetches its own Python), Kili's code from
 # github.com/shrirajh/parakeet-tamil-kili, its int8 ONNX model from Hugging Face (about 1 GB), and one
-# firewall rule for TCP 8179 from the local network only. Runs on the CPU, next to the Whisper server.
+# firewall rule for TCP 8180 from the local network only. Runs on the CPU, next to the Whisper server.
 #
-#   powershell -ExecutionPolicy Bypass -File .\setup-windows.ps1 [-Port 8179] [-NoFirewall] [-NoStart]
+#   powershell -ExecutionPolicy Bypass -File .\setup-windows.ps1 [-Port 8180] [-NoFirewall] [-NoStart]
 param(
   [string]$Dir = (Join-Path $env:LOCALAPPDATA 'PhotonKili'),
-  [int]$Port = 8179,
+  [int]$Port = 8180,
   [switch]$NoFirewall,
   [switch]$NoStart
 )
@@ -90,5 +90,5 @@ if (-not $NoStart) {
   }
   Get-Content $outLog | Select-Object -First 2 | ForEach-Object { Write-Host "   $_" }
   $ip = (Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.PrefixOrigin -ne 'WellKnown' -and $_.IPAddress -notlike '169.254*' } | Select-Object -First 1).IPAddress
-  Say "Running. In Photon, set the server address to http://$($ip):$Port (Whisper stays on 8178)"
+  Say "Running. In Photon, set the server address to http://$($ip):$Port (Whisper stays on 8178, the speech server on 8179)"
 }

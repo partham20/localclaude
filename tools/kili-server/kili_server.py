@@ -3,7 +3,7 @@ that answers like OpenAI's /v1/audio/transcriptions, so Photon's "Whisper on our
 
 Run it from the parakeet-tamil-kili folder (after `uv sync --extra onnx` and downloading onnx/ to kili/onnx):
 
-    uv run python kili_server.py --dir kili/onnx --port 8179
+    uv run python kili_server.py --dir kili/onnx --port 8180
 
 POST /v1/audio/transcriptions  multipart form with `file` (WAV or any soundfile format)  ->  {"text": "..."}
 GET  /                          ->  ok (for health checks)
@@ -38,7 +38,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dir", default="kili/onnx", help="folder with Kili's ONNX export")
     ap.add_argument("--host", default="0.0.0.0")
-    ap.add_argument("--port", type=int, default=8179)
+    ap.add_argument("--port", type=int, default=8180)
     ap.add_argument("--threads", type=int, default=None, help="CPU threads for the encoder (default: all)")
     ap.add_argument("--precision", choices=["int8", "fp32"], default="int8")
     args = ap.parse_args()
