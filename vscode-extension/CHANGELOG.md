@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.4
+
+- Listed on the Visual Studio Marketplace as **Photon by Quarks** (the name "Photon" was taken there). Nothing else changes: same extension ID `quarks-stream.photon-vscode`, same settings and commands.
+
 ## 0.4.3
 
 - With Photon on a server, a chat no longer starts in a folder only your computer has (like `d:\dev\app`), which made Claude Code fail to start. It starts in Photon's own folder for new chats instead, unless **Folder** (`photon.folder`) names one on the server.
