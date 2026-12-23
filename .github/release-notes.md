@@ -1,6 +1,11 @@
 Photon for Windows, macOS and Linux: your Photon account in its own window, with the same sign-in as the website, the phone app and VS Code. See the [README](https://github.com/partham20/localclaude#readme) for everything it does.
 
-## What's new in 1.34.1
+## What's new in 1.34.2
+
+- **Search in Settings.** The box at the top of Settings finds any setting by its name or what it does, in every section you can see (Ctrl/⌘+F jumps to it). Pick one, or press Enter for the best match, and its section opens with that setting scrolled into view and highlighted.
+- **Photon for VS Code 0.4.4 on the Marketplace.** It's listed as **Photon by Quarks**, since the name "Photon" was taken there. Search that name in VS Code's Extensions view and VS Code keeps it up to date by itself.
+
+## In 1.34.1
 
 - **Chats from VS Code start on a server again.** VS Code sent its own folder (like `d:\dev\app` on Windows) as the chat's folder, which a Photon server doesn't have, so Claude Code failed to start ("native binary failed to launch"). The server now starts such a chat in its own folder for new chats, an older chat with a missing folder moves there by itself, and the VS Code extension 0.4.3 only sends a folder Photon can reach. On the desktop, a chat whose folder is gone says which folder is missing.
 

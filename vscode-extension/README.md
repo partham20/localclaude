@@ -5,7 +5,7 @@ self-hosted Photon, without the desktop app.
 
 ## Set up
 
-1. Install: search **Photon** in the Extensions view once it's on the Marketplace (Open VSX for VSCodium,
+1. Install: search **Photon by Quarks** in the Extensions view once it's on the Marketplace (Open VSX for VSCodium,
    Cursor and Windsurf); VS Code then keeps it up to date. Until then, or offline: open **Extensions → ⋯ → Install from VSIX…** and pick `photon-vscode-<version>.vsix`
    (or drag it onto the Extensions view, or run `code --install-extension photon-vscode-<version>.vsix`).
    Not by double-clicking it on Windows: that opens Visual Studio's installer, which fails. Needs VS Code 1.82
