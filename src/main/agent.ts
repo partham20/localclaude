@@ -263,7 +263,13 @@ class AgentSession {
         return out
       },
       notes,
-      onNoteSaved: () => k.invalidate(vault)
+      onNoteSaved: () => k.invalidate(vault),
+      // search by meaning, when it's on here and for whoever is chatting (read at each search)
+      meaning: k.meaning ? (q) => (this.settings().knowledgeMeaning ? k.queryVector(q) : Promise.resolve(null)) : undefined,
+      meaningNote: () => {
+        const m = k.meaning?.status()
+        return m && m.state === 'indexing' && m.total ? `search by meaning has read ${Math.floor((m.done / m.total) * 100)}% of the passages so far` : undefined
+      }
     })
     return {
       server,

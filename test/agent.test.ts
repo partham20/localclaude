@@ -55,7 +55,8 @@ import { publicUrl } from '../src/main/server/config'
 import { CHAT_TOOLS, ChatIndex, chatText, createChatsServer, snippet, terms } from '../src/main/chatSearch'
 import { imageSize, referencedImages, resultImages, sniffImageType, storeImage } from '../src/main/images'
 import { docxText, extractBuffer, pptxText, xlsxText } from '../src/main/extract'
-import { KNOWLEDGE_TOOLS, KnowledgeIndex, KnowledgeService, NOTE_TOOL, createKnowledgeServer, passages, tokenize } from '../src/main/knowledge'
+import { KNOWLEDGE_TOOLS, KnowledgeIndex, KnowledgeService, NOTE_TOOL, createKnowledgeServer, passages, searchIndexes, tokenize } from '../src/main/knowledge'
+import { Meaning, quantize } from '../src/main/meaning'
 import { VaultSync, appFolder, detectVaults, obsidianUri } from '../src/main/obsidian'
 import { contextMenuTemplate } from '../src/main/contextMenu'
 import { notificationFor } from '../src/main/notify'
@@ -627,7 +628,7 @@ function projectPrompt() {
   assert.ok(out.startsWith('Be brief.'))
   assert.match(out, /<project name="Firmware">/); assert.match(out, /Answer in C\./); assert.match(out, /<file name="spec.md">\nSPEC\n<\/file>/)
   const huge = systemAppend('', project, { loadProjectFiles: () => ({ f1: 'SPEC', f2: 'x'.repeat(PROJECT_KNOWLEDGE_LIMIT + 50) }) })!
-  assert.match(huge, /<knowledge_files count="2">\n- spec\.md \(4 characters\)\n- big\.txt \(400,050 characters\)/); assert.ok(!huge.includes('xxxx'), 'too much: searched, not sent')
+  assert.match(huge, /<knowledge_files count="2">\n- spec\.md \(4 characters\)\n- big\.txt \(80,050 characters\)/); assert.ok(!huge.includes('xxxx'), 'too much: searched, not sent')
   assert.match(huge, /use search_knowledge/i)
   assert.equal(systemAppend('', undefined, { loadProjectFiles: () => ({}) }), undefined)
   // chats created in a project use its folder and get the artifacts tool without prompts
@@ -1154,6 +1155,95 @@ function makePdf(pages: string[]): Buffer {
   return Buffer.from(out, 'latin1')
 }
 
+async function knowledgeSearchExtras() {
+  // Tamil, Malayalam and Hindi words keep their vowel signs, and long ones also count by their first letters
+  assert.deepEqual(tokenize('தமிழ் மலையாளம் नमस्ते'), ['தமிழ்', 'மலையாளம்', 'மலையா', 'नमस्ते'])
+  const ta = new KnowledgeIndex([
+    { name: 'a.md', source: 'vault', text: 'நான் தமிழ் கற்றுக்கொண்டேன்.' },
+    { name: 'b.md', source: 'vault', text: 'Nothing in Tamil here.' }
+  ])
+  assert.equal(ta.search('தமிழ்')[0]?.doc.name, 'a.md')
+  assert.equal(ta.search('கற்றுக்கொள்')[0]?.doc.name, 'a.md', 'another ending of the same word')
+
+  // code blocks stay together: their blank lines and # comments don't split them or make headings
+  const code = '# Setup\n\nRun this:\n\n```sh\n# install\nnpm ci\n\nnpm test\n```\n\nDone.'
+  const cps = passages(code)
+  assert.equal(cps.length, 1); assert.equal(cps[0].heading, 'Setup'); assert.ok(code.slice(cps[0].start, cps[0].end).includes('npm test'))
+  // a long paragraph is cut at sentence ends, its pieces overlapping a little
+  const sentences = Array.from({ length: 60 }, (_, i) => `Sentence number ${i} talks about the kettle.`).join(' ')
+  const sps = passages(sentences)
+  assert.ok(sps.length >= 2 && sps.every((p) => p.end - p.start <= 1200))
+  for (let i = 0; i + 1 < sps.length; i++) {
+    assert.ok(sentences[sps[i].end - 1] === '.', 'ends at a sentence')
+    assert.ok(sps[i + 1].start < sps[i].end, 'overlaps the one before')
+  }
+
+  // several sources rank as one: word weights come from all of them together
+  const small = new KnowledgeIndex([{ name: 'p.md', source: 'project files', text: 'kettle kettle' }])
+  const big = new KnowledgeIndex(Array.from({ length: 30 }, (_, i) => ({ name: `n${i}.md`, source: 'vault', text: i === 0 ? 'the kettle and the giraffe' : 'giraffe notes ' + i })))
+  const union = new KnowledgeIndex([...small.docs, ...big.docs])
+  const both = searchIndexes([small, big], 'giraffe kettle')
+  assert.deepEqual(both.map((h) => [h.doc.name, h.score.toFixed(6)]), union.search('giraffe kettle').map((h) => [h.doc.name, h.score.toFixed(6)]), 'as if they were one index')
+  assert.deepEqual(searchIndexes([small, big], 'unicorn'), [])
+
+  // search by meaning: a fake model that knows "car" and "vehicle" mean the same
+  const dir = mkdtempSync(join(tmpdir(), 'lc-meaning-'))
+  const vec = (t: string): Float32Array => {
+    const v = new Float32Array(384)
+    if (/car|vehicle/i.test(t)) v[0] = 1
+    else if (/kettle/i.test(t)) v[1] = 1
+    else v[2] = 1
+    return v
+  }
+  let on = false
+  let loads = 0
+  let embedded = 0
+  const m = new Meaning({
+    cacheDir: dir,
+    enabled: () => on,
+    pauseMs: 0,
+    loader: async () => (loads++, { embed: async (texts) => ((embedded += texts.length), texts.map(vec)) })
+  })
+  const svc = new KnowledgeService({ cacheDir: dir, meaning: m })
+  const mi = svc.project('m', 1, [{ id: 'a', name: 'garage.md' }, { id: 'b', name: 'tea.md' }], () => ({ a: 'The vehicle needs new tyres.', b: 'The kettle is on.' }))
+  assert.equal(await svc.queryVector('car'), null, 'off: no model')
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(loads, 0, 'off: nothing is loaded'); assert.equal(m.status().state, 'off')
+  on = true
+  m.changed()
+  for (let i = 0; i < 50 && m.status().state !== 'ready'; i++) await new Promise((r) => setTimeout(r, 10))
+  assert.equal(m.status().state, 'ready'); assert.deepEqual([m.status().done, m.status().total], [2, 2]); assert.equal(loads, 1)
+  assert.equal(searchIndexes([mi], 'car').length, 0, 'by words: nothing')
+  const q = await svc.queryVector('car')
+  assert.equal(searchIndexes([mi], 'car', 8, q)[0]?.doc.name, 'garage.md', 'by meaning: the vehicle')
+  // meanings are kept on disk: a restart works out nothing again
+  const m2 = new Meaning({ cacheDir: dir, enabled: () => true, pauseMs: 0, loader: async () => ({ embed: async (t) => ((embedded += t.length), t.map(vec)) }) })
+  const before = embedded
+  m2.attach(new KnowledgeIndex([{ name: 'garage.md', source: 'project files', text: 'The vehicle needs new tyres.' }]))
+  for (let i = 0; i < 50 && m2.status().state !== 'ready'; i++) await new Promise((r) => setTimeout(r, 10))
+  assert.equal(m2.status().done, 1); assert.equal(embedded, before, 'read back from disk')
+  // off again: the model is let go and the meanings leave memory
+  on = false
+  m.changed()
+  assert.equal(mi.vectors.length, 0); assert.equal(await svc.queryVector('car'), null)
+  assert.ok(Math.abs(quantize(Float32Array.from([0.6, -0.8])).q[1] + 127) <= 1)
+
+  // the text of PDFs and Office files is kept between runs
+  const folder = join(dir, 'docs')
+  mkdirSync(folder)
+  writeFileSync(join(folder, 'r.docx'), createZip([{ name: 'word/document.xml', data: '<w:document><w:body><w:p><w:r><w:t>Okapi report</w:t></w:r></w:p></w:body></w:document>' }]))
+  const s1 = new KnowledgeService({ cacheDir: join(dir, 'kc') })
+  assert.equal((await s1.folder(folder, 'docs')).index.search('okapi').length, 1)
+  s1.saveText()
+  const cache = JSON.parse(readFileSync(join(dir, 'kc', 'knowledge-text.json'), 'utf8'))
+  const key = Object.keys(cache)[0]
+  cache[key].text = 'Cached zebra'
+  writeFileSync(join(dir, 'kc', 'knowledge-text.json'), JSON.stringify(cache))
+  const s2 = new KnowledgeService({ cacheDir: join(dir, 'kc') })
+  assert.equal((await s2.folder(folder, 'docs')).index.search('zebra').length, 1, 'read from the cache, not the file')
+  rmSync(dir, { recursive: true, force: true })
+}
+
 async function knowledgeAndObsidian() {
   // --- text out of documents
   const pdf = makePdf(['Quarterly revenue grew 12 percent', 'Page two mentions the giraffe budget'])
@@ -1199,6 +1289,7 @@ async function knowledgeAndObsidian() {
   assert.equal(idx.search('revenue')[0].passage.heading, '[Page 1]')
   assert.equal(idx.search('"red bicycle"')[0].doc.name, 'Daily/2026-10-01.md')
   assert.deepEqual(idx.search('the of and'), [], 'only common words')
+  await knowledgeSearchExtras()
 
   // --- the tools: search, read, list, and writing notes into the vault
   const dir = mkdtempSync(join(tmpdir(), 'lc-kb-'))
@@ -3171,7 +3262,7 @@ function featureAccess(): void {
   const p = new FeaturePolicy(file)
   // everything on by default, except people's own skills, plugins and connectors (off until an admin turns them on);
   // guests start without what they can't use anyway
-  assert.ok(FEATURE_KEYS.every((k) => k === 'ownExtensions' || p.resolve('member', 'u1').features[k]))
+  assert.ok(FEATURE_KEYS.every((k) => k === 'ownExtensions' || k === 'meaningSearch' || p.resolve('member', 'u1').features[k]))
   for (const role of ['admin', 'member', 'guest'] as const) assert.equal(p.resolve(role, 'u1').features.ownExtensions, false, `own extensions start off for ${role}`)
   assert.equal(featureOfCall('own:saveConnector', ['x', {}]), 'ownExtensions')
   assert.equal(p.resolve('guest', 'g1').features.projects, false)
@@ -3242,7 +3333,7 @@ function featureAccess(): void {
   assert.deepEqual(emptyWhenOff('memory:global', off), { value: [] })
   assert.equal(emptyWhenOff('sessions:list', off), undefined)
   const o = settingsOverlay({ ...off, guard: 'ask' })
-  assert.deepEqual(o, { memory: false, chromeIntegration: false, mcpServers: {}, commandGuard: 'ask' })
+  assert.deepEqual(o, { memory: false, knowledgeMeaning: false, chromeIntegration: false, mcpServers: {}, commandGuard: 'ask' })
   assert.deepEqual(settingsOverlay(p.resolve('admin', 'a')), {})
   assert.notEqual(accessKey(off), accessKey(p.resolve('admin', 'a')))
   rmSync(dir, { recursive: true, force: true })

@@ -1,7 +1,7 @@
 // Settings → Obsidian: link a vault so Claude can use your notes, write notes, and keep your
 // chats and memory as notes.
 import { useCallback, useEffect, useState } from 'react'
-import type { AppSettings, ObsidianVault, VaultStatus } from '../../../shared/types'
+import type { AppSettings, MeaningStatus, ObsidianVault, VaultStatus } from '../../../shared/types'
 import { api } from '../api'
 
 const name = (p: string): string => p.split(/[\\/]/).filter(Boolean).pop() ?? p
@@ -17,7 +17,14 @@ export function ObsidianPanel({ settings: s, onChange }: { settings: AppSettings
     setStatus(null)
     void api.obsidianStatus().then(setStatus)
   }, [])
-  useEffect(refresh, [s.obsidianVault, s.obsidianEnabled, refresh])
+  useEffect(refresh, [s.obsidianVault, s.obsidianEnabled, s.knowledgeMeaning, refresh])
+  // while search by meaning downloads or works through passages, keep its line up to date
+  const busy = status?.meaning?.state === 'loading' || status?.meaning?.state === 'indexing'
+  useEffect(() => {
+    if (!busy) return
+    const t = setInterval(() => void api.obsidianStatus().then(setStatus), 3000)
+    return () => clearInterval(t)
+  }, [busy])
   const appFolder = s.obsidianFolder || 'LocalClaude'
 
   return (
@@ -163,6 +170,39 @@ export function ObsidianPanel({ settings: s, onChange }: { settings: AppSettings
           </>
         )}
       </fieldset>
+
+      <h3>Search by meaning</h3>
+      <label className="toggle">
+        <input type="checkbox" checked={!!s.knowledgeMeaning} onChange={(e) => void onChange({ knowledgeMeaning: e.target.checked })} />
+        <span>
+          <b>Also search knowledge by meaning</b>
+          <span className="muted small">
+            Searches of project files, linked folders and the vault also find passages that mean the same in other words (and in Tamil, Malayalam,
+            Hindi and ~100 other languages). A small model (about 120 MB, downloaded once) works through the passages in the background on one
+            CPU core. Off: nothing is downloaded or loaded.
+          </span>
+        </span>
+      </label>
+      {s.knowledgeMeaning && status?.meaning && <p className="small muted vault-status">{meaningLine(status.meaning)}</p>}
     </>
   )
+}
+
+function meaningLine(m: MeaningStatus): string {
+  const n = (x: number): string => x.toLocaleString()
+  const cost = [m.modelMB ? `model ${n(m.modelMB)} MB on disk` : '', m.modelMemoryMB ? `${n(m.modelMemoryMB)} MB of memory` : '', m.storeMB ? `${n(m.storeMB)} MB of meanings` : '']
+    .filter(Boolean)
+    .join(', ')
+  switch (m.state) {
+    case 'off':
+      return 'Off.'
+    case 'error':
+      return `Couldn’t load the model: ${m.error ?? 'unknown error'}.`
+    case 'loading':
+      return m.progress !== undefined ? `Downloading the model… ${Math.round(m.progress * 100)}%` : 'Loading the model…'
+    case 'indexing':
+      return `Read ${n(m.done)} of ${n(m.total)} passages${m.perSecond ? ` (${m.perSecond}/s)` : ''}. Search uses words alone for the rest until then.${cost ? ' ' + cost + '.' : ''}`
+    default:
+      return `Ready: ${n(m.total)} passages.${cost ? ' ' + cost[0].toUpperCase() + cost.slice(1) + '.' : ''}`
+  }
 }

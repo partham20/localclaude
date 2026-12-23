@@ -34,6 +34,7 @@ export type FeatureKey =
   | 'chrome'
   | 'computerUse'
   | 'obsidian'
+  | 'meaningSearch'
   | 'terminal'
   | 'fullAccess'
   | 'attempts'
@@ -116,6 +117,12 @@ export const FEATURES: FeatureInfo[] = [
   { key: 'chrome', label: 'Chrome control', hint: 'Claude driving Chrome through the Claude in Chrome extension', group: 'tools' },
   { key: 'computerUse', label: 'Computer use', hint: 'Screenshots, mouse and keyboard on the server’s screen', group: 'tools' },
   { key: 'obsidian', label: 'Obsidian vault', hint: 'Searching, writing and syncing the linked vault', group: 'tools' },
+  {
+    key: 'meaningSearch',
+    label: 'Search knowledge by meaning',
+    hint: 'Searches of project files, linked folders and the vault also finding passages by meaning, not only by their words (the admin also switches it on in Settings → Obsidian). Off for members and guests unless you turn it on',
+    group: 'tools'
+  },
   { key: 'terminal', label: 'Terminal', hint: 'A shell on the server under the chat (admins only)', group: 'tools' },
   { key: 'attempts', label: 'Several tries at once', hint: 'Running one ask 2 to 4 times in separate worktrees', group: 'agent' },
   { key: 'pullRequests', label: 'Pull requests from a chat', hint: 'Committing, pushing and opening pull requests, and fixing their review comments', group: 'agent' },
