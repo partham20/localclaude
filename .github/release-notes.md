@@ -1,6 +1,10 @@
 Photon for Windows, macOS and Linux: your Photon account in its own window, with the same sign-in as the website, the phone app and VS Code. See the [README](https://github.com/partham20/localclaude#readme) for everything it does.
 
-## What's new in 1.34.3
+## What's new in 1.34.4
+
+- **Signing in from VS Code works again** (Photon for VS Code 0.4.6). After **Allow**, VS Code got the sign-in back but ignored it, because some VS Code builds put the window number in the link's path (`/auth%3FwindowId=1`). VS Code now reads the link in either shape, whether the browser opens it or you use **Paste the link**. This needs no server update.
+
+## In 1.34.3
 
 - **Signing in from VS Code finishes even if the browser doesn't open VS Code.** After you choose Allow, "Going back to VS Code" could sit there forever when the browser didn't hand the sign-in back (Chrome on Linux blocks that link unless it's clicked). VS Code now asks your Photon every few seconds whether you allowed it, so it signs in by itself. Update the server too. VS Code also offers **Paste the link** for the link behind "Open it now".
 - **Photon for VS Code 0.4.5** is a regular release on the Marketplace, without the **Preview** label.
