@@ -1123,14 +1123,9 @@ try {
     await p2.click('button[type=submit]')
     await p2.waitForSelector('h1:has-text("Allow Photon desktop app?")')
     if (!(await p2.textContent('main')).includes('E2E desk')) throw new Error('the device name is missing')
-    await p2.fill('#code', '000000')
-    await p2.click('button[value=allow]')
-    await p2.waitForSelector('text=/authenticator code isn’t right/')
-    // the next 30-second step, so the code is a fresh one
-    const step0 = Math.floor(Date.now() / 30000)
-    while (Math.floor(Date.now() / 30000) === step0) await new Promise((ok) => setTimeout(ok, 250))
+    // signed in on an approved device: Approve is enough, no second authenticator code
+    if (await p2.$('#code')) throw new Error('the approve page still asks for a code')
     const got = new Promise((ok) => (onHit = ok))
-    await p2.fill('#code', totp(cn.secret, 1))
     await p2.click('button[value=allow]')
     await got
     const back = hits.at(-1)
@@ -1164,6 +1159,27 @@ try {
     ctl.abort()
     // someone else's chats are never heard about
     if (text.includes(adminChat)) throw new Error('heard about someone else’s chat')
+    // VS Code (an editor link): Approve opens nothing; the editor asks for its code and gets it
+    const poll = (state, v = verifier) => fetch(BASE + '/connect/poll', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ state, code_verifier: v }) })
+    await p2.goto(link('vscode', 'vscode://quarks-stream.photon-vscode/auth'))
+    await p2.waitForSelector('h1:has-text("Allow Photon for VS Code?")')
+    if ((await poll('state-vscode')).status !== 202) throw new Error('a code before Approve')
+    await p2.click('button[value=allow]')
+    await p2.waitForSelector('h1:has-text("Approved")')
+    if (await p2.$('meta[http-equiv=refresh]')) throw new Error('the browser was sent to vscode://')
+    if ((await poll('state-vscode', 'w'.repeat(43))).status !== 202) throw new Error('a wrong verifier got the code')
+    const polled = await poll('state-vscode')
+    const pc = polled.status === 200 ? (await polled.json()).code : ''
+    if (!/^lcc_/.test(pc)) throw new Error('poll: ' + polled.status)
+    const vk = await trade(pc)
+    if (vk.status !== 200 || !/^lca_/.test((await vk.json()).key)) throw new Error('the polled code wasn’t traded for an app key')
+    // Deny, from an editor link: the editor hears it when it asks
+    await p2.goto(link('vscode', 'vscode://quarks-stream.photon-vscode/auth'))
+    await p2.waitForSelector('h1:has-text("Allow Photon for VS Code?")')
+    await p2.click('button[value=deny]')
+    await p2.waitForSelector('h1:has-text("Not allowed")')
+    const deniedPoll = await poll('state-vscode')
+    if (deniedPoll.status !== 200 || (await deniedPoll.json()).error !== 'access_denied') throw new Error('deny not heard by polling')
     // Deny: the app is told, and gets no code
     const denied = new Promise((ok) => (onHit = ok))
     await p2.goto(link('vscode'))

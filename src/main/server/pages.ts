@@ -1474,24 +1474,24 @@ export function connectPage(o: { app: string; device: string; to: string; userna
       : 'It will use your account like this browser does: your chats, sending messages and your settings.'
   return page(
     'Allow access',
-    `<div class="mark">Photon</div>
-<h1>Allow ${esc(o.app)}?</h1>
+    `<h1>Allow ${esc(o.app)}?</h1>
 <p>${o.device ? `<b>${esc(o.device)}</b> is asking` : 'An app is asking'} to sign in as <b>${esc(o.name)}</b> (${esc(o.username)}). ${what}</p>
 <p style="font-size:13px">Your sign-in goes back to <b>${esc(o.to)}</b>. Only allow this if you just asked for it. You can revoke it any time on your Account page.</p>
-<form method="post" action="/connect">${hidden}${codeField(true)}
-${err(o.error)}<button type="submit" name="decision" value="allow">Allow</button><button type="submit" name="decision" value="deny" class="secondary" formnovalidate>Deny</button></form>`
+<form method="post" action="/connect">${hidden}
+${err(o.error)}<button type="submit" name="decision" value="allow">Approve</button><button type="submit" name="decision" value="deny" class="secondary" formnovalidate>Deny</button></form>`
   )
 }
 
-/** After Allow or Deny: back to the app (a link too, in case the browser asks first or blocks it). */
-export function connectDonePage(o: { to: string; href: string; allowed: boolean; app: string }): string {
+/** After Approve or Deny. An app on this computer (127.0.0.1) or VS Code on the web hears it right away. An editor
+ *  (vscode://…) signs itself in by asking Photon, so the browser doesn't open it (no "Open VS Code?" prompt);
+ *  the link stays for an older extension that only takes the hand-back. */
+export function connectDonePage(o: { to: string; href: string; allowed: boolean; app: string; auto: boolean }): string {
   return page(
-    o.allowed ? 'Signed in' : 'Not allowed',
-    `<meta http-equiv="refresh" content="0;url=${esc(o.href)}">
-<div class="mark">Photon</div>
-<h1>${o.allowed ? `Going back to ${esc(o.to)}` : 'Not allowed'}</h1>
-<p>${o.allowed ? `${esc(o.app)} is signing in. If your browser asks, let it open ${esc(o.to)}. If it doesn’t open, go back to ${esc(o.to)}: it finishes signing in by itself in a few seconds. You can close this tab.` : `${esc(o.app)} wasn’t given access.`}</p>
-<p><a href="${esc(o.href)}">${o.allowed ? 'Open it now' : 'Back to the app'}</a></p>`
+    o.allowed ? 'Approved' : 'Not allowed',
+    `${o.auto ? `<meta http-equiv="refresh" content="0;url=${esc(o.href)}">` : ''}
+<h1>${o.allowed ? 'Approved' : 'Not allowed'}</h1>
+<p>${o.allowed ? `${esc(o.app)} signs in by itself in a few seconds. You can close this tab and go back to ${esc(o.to)}.` : `${esc(o.app)} wasn’t given access.`}</p>
+<p class="muted small"><a href="${esc(o.href)}">${o.allowed ? `Still waiting? Open ${esc(o.to)}` : 'Back to the app'}</a></p>`
   )
 }
 
@@ -1499,7 +1499,7 @@ export function connectDonePage(o: { to: string; href: string; allowed: boolean;
 export function connectErrorPage(text: string, href?: string): string {
   return page(
     'Can’t sign in',
-    `${href ? `<meta http-equiv="refresh" content="0;url=${esc(href)}">` : ''}<div class="mark">Photon</div><h1>Can’t sign in this app</h1>${err(text)}${
+    `${href ? `<meta http-equiv="refresh" content="0;url=${esc(href)}">` : ''}<h1>Can’t sign in this app</h1>${err(text)}${
       href ? `<p style="margin-top:16px"><a href="${esc(href)}">Back to the app</a></p>` : '<p style="margin-top:16px">Start again from the app.</p>'
     }`
   )

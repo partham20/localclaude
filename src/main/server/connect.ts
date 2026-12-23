@@ -90,6 +90,8 @@ export const s256 = (verifier: string): string => createHash('sha256').update(ve
 /** One-time codes waiting to be traded for a key. Kept in memory: a restart only means signing in again. */
 export class ConnectCodes {
   private pending = new Map<string, Pending>()
+  /** sign-ins someone denied, by their state, so an app that asks hears it (and stops waiting) */
+  private denied = new Map<string, { challenge: string; expires: number }>()
 
   constructor(private now: () => number = Date.now) {}
 
@@ -124,9 +126,25 @@ export class ConnectCodes {
     return null
   }
 
+  /** Someone pressed Deny: an app asking with this sign-in's state and verifier hears so. */
+  deny(ask: ConnectAsk): void {
+    this.prune()
+    if (this.denied.size >= MAX_PENDING) this.denied.delete(this.denied.keys().next().value!)
+    this.denied.set(ask.state, { challenge: ask.challenge, expires: this.now() + CONNECT_CODE_MS })
+  }
+
+  /** Whether this sign-in (its state, proven by the verifier) was denied. */
+  wasDenied(state: string, verifier: string): boolean {
+    const d = this.denied.get(state)
+    if (!d || d.expires < this.now() || !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier) || s256(verifier) !== d.challenge) return false
+    this.denied.delete(state)
+    return true
+  }
+
   private prune(): void {
     const t = this.now()
     for (const [k, v] of this.pending) if (v.expires < t) this.pending.delete(k)
+    for (const [k, v] of this.denied) if (v.expires < t) this.denied.delete(k)
   }
 }
 
@@ -134,6 +152,15 @@ export class ConnectCodes {
 export function keyName(ask: ConnectAsk): string {
   const app = ask.client === 'desktop' ? 'Desktop app' : ask.client === 'vscode' ? 'VS Code' : 'Command line'
   return (ask.name ? `${ask.name} (${app})` : app).slice(0, 60)
+}
+
+/** An editor's own link (vscode://…): the editor asks Photon for its code itself (POST /connect/poll). */
+export const isEditorLink = (uri: string): boolean => {
+  try {
+    return APP_SCHEMES.has(new URL(uri).protocol)
+  } catch {
+    return false
+  }
 }
 
 /** A plain-words description of where the code goes, for the approve page. */

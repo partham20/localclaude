@@ -550,8 +550,8 @@ function renderWelcome(): void {
 <p>Your Photon’s chats, right beside your code.</p>
 ${
   state.signingIn
-    ? `<p class="waiting"><span class="spinner"></span>Waiting for your browser… Sign in there and allow VS Code.</p>
-<p class="muted small">If your Photon says it’s waiting for an admin to approve this device, ask them: you come back here once they do. If the browser asks to open VS Code, allow it. <a data-act="cancelSignIn">Cancel</a></p>`
+    ? `<p class="waiting"><span class="spinner"></span>Waiting for you to press Approve in the browser…</p>
+<p class="muted small">Log in to your Photon there and press <b>Approve</b>: VS Code signs in by itself. If your Photon says it’s waiting for an admin to approve this device, ask them. <a data-act="cancelSignIn">Cancel</a></p>`
     : '<p class="muted small">Sign in on your Photon in the browser and allow VS Code. You’ll come straight back here.</p>'
 }
 ${state.error ? `<p class="error">${esc(state.error)}</p>` : ''}
