@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.5
+
+- A regular (stable) release on the Marketplace: it no longer shows the **Preview** label.
+
 ## 0.4.4
 
 - Listed on the Visual Studio Marketplace as **Photon by Quarks** (the name "Photon" was taken there). Nothing else changes: same extension ID `quarks-stream.photon-vscode`, same settings and commands.

@@ -2,7 +2,7 @@
   "name": "photon-vscode",
   "displayName": "Photon by Quarks",
   "description": "Photon in VS Code: your self-hosted Photon's chats (Claude Code, DeepSeek, OpenCode, Gemini CLI, Codex and your company's model) in the side bar, beside your code, or full screen.",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "publisher": "quarks-stream",
   "license": "SEE LICENSE IN LICENSE.txt",
   "engines": {
@@ -261,6 +261,5 @@
     "ai",
     "chat",
     "self-hosted"
-  ],
-  "preview": true
+  ]
 }

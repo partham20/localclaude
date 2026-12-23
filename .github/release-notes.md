@@ -1,6 +1,10 @@
 Photon for Windows, macOS and Linux: your Photon account in its own window, with the same sign-in as the website, the phone app and VS Code. See the [README](https://github.com/partham20/localclaude#readme) for everything it does.
 
-## What's new in 1.34.2
+## What's new in 1.34.3
+
+- **Photon for VS Code 0.4.5** is a regular release on the Marketplace, without the **Preview** label.
+
+## In 1.34.2
 
 - **Search in Settings.** The box at the top of Settings finds any setting by its name or what it does, in every section you can see (Ctrl/⌘+F jumps to it). Pick one, or press Enter for the best match, and its section opens with that setting scrolled into view and highlighted.
 - **Photon for VS Code 0.4.4 on the Marketplace.** It's listed as **Photon by Quarks**, since the name "Photon" was taken there. Search that name in VS Code's Extensions view and VS Code keeps it up to date by itself.
