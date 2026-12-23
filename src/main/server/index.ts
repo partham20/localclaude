@@ -36,7 +36,7 @@ import type { AgentEvent, AppSettings, McpServerEntry, MemoryItem, PlanUsage, Pr
 import { newTotpSecret, otpauthUrl, verifyTotp } from './totp'
 import { cleanVoiceChat } from '../../shared/voiceChat'
 import { SyncKeys, SyncTombstones } from './sync'
-import { clientKind, clientLabel, ConnectCodes, destination, handBack, keyName, parseAsk, type ConnectAsk } from './connect'
+import { clientKind, clientLabel, ConnectCodes, destination, handBack, isEditorLink, keyName, parseAsk, type ConnectAsk } from './connect'
 import { CODEX_FEATURES } from '../../shared/codex'
 import { validChatId, type ChatSyncSide } from '../chatSync'
 import type { SyncChat } from '../../shared/sync'
@@ -2821,21 +2821,15 @@ export class WebServer {
     const app = clientLabel(ask.client)
     if (f.decision !== 'allow') {
       log('info', `web: ${user.username} denied ${app}`)
-      return html(res, 200, connectDonePage({ to: destination(ask.redirectUri), href: handBack(ask, { error: 'access_denied' }), allowed: false, app }))
+      this.connectCodes.deny(ask)
+      return html(res, 200, connectDonePage({ to: destination(ask.redirectUri), href: handBack(ask, { error: 'access_denied' }), allowed: false, app, auto: !isEditorLink(ask.redirectUri) }))
     }
     const refused = this.connectRefused(user, ask)
     if (refused) return html(res, 403, connectErrorPage(refused, handBack(ask, { error: 'access_denied', error_description: refused })))
-    const ip = this.ip(req)
-    const wait = this.auth.lockedFor(ip)
-    if (wait) return html(res, 429, this.connectHtml(ask, user, `Too many tries. Wait ${Math.ceil(wait / 60)} minutes.`))
-    if (!this.auth.verifyCode(user.id, (f.code ?? '').replace(/\s/g, ''))) {
-      this.auth.recordFailure(ip)
-      this.record('password.wrong', { req, user, deviceId, detail: `signing in ${app}` })
-      return html(res, 400, this.connectHtml(ask, user, 'That authenticator code isn’t right. Try the current one.'))
-    }
+    // Signed in here (password and code, or a passkey) on an approved device: Approve is enough, no second code
     const code = this.connectCodes.issue(ask, user.id)
     log('info', `web: ${user.username} allowed ${app}${ask.name ? ` on ${ask.name}` : ''}`)
-    return html(res, 200, connectDonePage({ to: destination(ask.redirectUri), href: handBack(ask, { code }), allowed: true, app }))
+    return html(res, 200, connectDonePage({ to: destination(ask.redirectUri), href: handBack(ask, { code }), allowed: true, app, auto: !isEditorLink(ask.redirectUri) }))
   }
 
   private connectHtml(ask: ConnectAsk, user: WebUser, error?: string): string {
@@ -2865,8 +2859,8 @@ export class WebServer {
   }
 
   /**
-   * POST /connect/poll {state, code_verifier}: the app's one-time code once the person allows it (200), or
-   * 202 while they haven't. So an app signs in even when the browser can't open it again.
+   * POST /connect/poll {state, code_verifier}: the app's one-time code once the person approves it (200), an
+   * error once they deny it (200), or 202 while they haven't. So an editor signs itself in after Approve.
    */
   private async connectPoll(req: IncomingMessage, res: ServerResponse, method: string): Promise<void> {
     if (method !== 'POST') return json(res, 405, { error: 'Method not allowed' })
@@ -2876,8 +2870,12 @@ export class WebServer {
       return json(res, 429, { error: `Too many requests. Wait ${wait} seconds.` })
     }
     const body = await this.readJson(req)
-    const code = this.connectCodes.claim(String(body.state ?? ''), String(body.code_verifier ?? ''))
-    return code ? json(res, 200, { code }) : json(res, 202, { pending: true })
+    const state = String(body.state ?? '')
+    const verifier = String(body.code_verifier ?? '')
+    const code = this.connectCodes.claim(state, verifier)
+    if (code) return json(res, 200, { code })
+    if (this.connectCodes.wasDenied(state, verifier)) return json(res, 200, { error: 'access_denied' })
+    return json(res, 202, { pending: true })
   }
 
   /** POST /connect/token {code, code_verifier}: the key, once. */

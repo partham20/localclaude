@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.7
+
+- Signing in is now: log in to your Photon in the browser and press **Approve**. VS Code signs itself in a few seconds later. No link to paste, no "Open VS Code?" prompt, and no second authenticator code (needs Photon 1.34.5 on the server). **Photon: Paste the sign-in link from the browser** stays in the Command Palette for an older server.
+
 ## 0.4.6
 
 - Signing in with the browser works again. Some VS Code builds put the window number in the sign-in link's path (`/auth%3FwindowId=1?code=…`), and Photon ignored that link, so VS Code kept waiting. It's now read in either shape, from the browser and from **Paste the link**, and Photon no longer sends a link in that shape.

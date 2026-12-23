@@ -260,16 +260,9 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
     // The browser may not open VS Code again (Chrome on Linux blocks a vscode:// link it wasn't clicked to
     // open, and some systems have no handler for it), so ask Photon for the code too, every few seconds.
     void this.pollForCode(address, state, verifier)
-    void vscode.window
-      .showInformationMessage('Photon: finish signing in in your browser, then come back here.', 'Paste the link', 'Use an app key instead', 'Cancel')
-      .then((pick) => {
-        if (pick === 'Cancel') this.waitingAuth?.cancel()
-        else if (pick === 'Paste the link') void this.pasteSignInLink()
-        else if (pick === 'Use an app key instead') {
-          this.waitingAuth?.cancel()
-          void this.signInWithKey(address)
-        }
-      })
+    void vscode.window.showInformationMessage('Photon: log in to your Photon in the browser and press Approve. VS Code signs in by itself.', 'Cancel').then((pick) => {
+      if (pick === 'Cancel') this.waitingAuth?.cancel()
+    })
     const q = await got
     this.waitingAuth = undefined
     this.signingIn = false
@@ -312,8 +305,11 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
         })
         if (r.status === 404 || r.status === 405) return
         if (r.status !== 200) continue
-        const body = (await r.json().catch(() => ({}))) as { code?: string }
-        if (body.code && waiting()) this.waitingAuth!.done(new URLSearchParams({ code: body.code, state }))
+        const body = (await r.json().catch(() => ({}))) as { code?: string; error?: string }
+        if (!waiting()) return
+        if (body.code) this.waitingAuth!.done(new URLSearchParams({ code: body.code, state }))
+        else if (body.error) this.waitingAuth!.done(new URLSearchParams({ error: body.error, state }))
+        else continue
         return
       } catch {
         // offline for a moment: try again

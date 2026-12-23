@@ -1,6 +1,10 @@
 Photon for Windows, macOS and Linux: your Photon account in its own window, with the same sign-in as the website, the phone app and VS Code. See the [README](https://github.com/partham20/localclaude#readme) for everything it does.
 
-## What's new in 1.34.4
+## What's new in 1.34.5
+
+- **Signing in VS Code: log in and press Approve.** The approve page no longer asks for a second authenticator code (you already signed in with one), the button says **Approve**, and the browser no longer tries to open VS Code. VS Code (extension 0.4.7) asks your Photon every few seconds and signs itself in once you approve, or stops if you deny. Update the server too.
+
+## In 1.34.4
 
 - **Signing in from VS Code works again** (Photon for VS Code 0.4.6). After **Allow**, VS Code got the sign-in back but ignored it, because some VS Code builds put the window number in the link's path (`/auth%3FwindowId=1`). VS Code now reads the link in either shape, whether the browser opens it or you use **Paste the link**. This needs no server update.
 

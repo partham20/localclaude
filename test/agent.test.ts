@@ -5279,6 +5279,11 @@ async function liveSyncAndBrowserSignIn(): Promise<void> {
   assert.equal(codes.claim('abcdefgh12', verifier), c4, 'its own code')
   assert.equal(codes.redeem(c4, verifier)?.userId, 'u1', 'traded for a key as usual')
   assert.equal(codes.claim('abcdefgh12', verifier), null, 'and gone once used')
+  assert.equal(codes.wasDenied('abcdefgh12', verifier), false, 'not denied')
+  codes.deny(ask)
+  assert.equal(codes.wasDenied('abcdefgh12', 'w'.repeat(43)), false, 'a wrong verifier doesn’t hear the deny')
+  assert.equal(codes.wasDenied('abcdefgh12', verifier), true, 'its own app hears it')
+  assert.equal(codes.wasDenied('abcdefgh12', verifier), false, 'once')
   const c3 = codes.issue(ask, 'u1')
   now += CONNECT_CODE_MS + 1
   assert.equal(codes.claim('abcdefgh12', verifier), null, 'not once expired')
