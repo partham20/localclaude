@@ -2,6 +2,7 @@ Photon for Windows, macOS and Linux: your Photon account in its own window, with
 
 ## What's new in 1.34.3
 
+- **Signing in from VS Code finishes even if the browser doesn't open VS Code.** After you choose Allow, "Going back to VS Code" could sit there forever when the browser didn't hand the sign-in back (Chrome on Linux blocks that link unless it's clicked). VS Code now asks your Photon every few seconds whether you allowed it, so it signs in by itself. Update the server too. VS Code also offers **Paste the link** for the link behind "Open it now".
 - **Photon for VS Code 0.4.5** is a regular release on the Marketplace, without the **Preview** label.
 
 ## In 1.34.2

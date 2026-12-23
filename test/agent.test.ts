@@ -5257,8 +5257,17 @@ async function liveSyncAndBrowserSignIn(): Promise<void> {
   const c2 = codes.issue(ask, 'u1')
   assert.equal(codes.redeem(c2, verifier)?.userId, 'u1')
   assert.equal(codes.redeem(c2, verifier), null, 'only once')
+  // ---- an app that the browser couldn't open asks for its code: only with its own state and verifier
+  assert.equal(codes.claim('abcdefgh12', verifier), null, 'nothing allowed yet')
+  const c4 = codes.issue(ask, 'u1')
+  assert.equal(codes.claim('abcdefgh12', 'w'.repeat(43)), null, 'a wrong verifier gets nothing')
+  assert.equal(codes.claim('otherstate1', verifier), null, 'another sign-in’s state gets nothing')
+  assert.equal(codes.claim('abcdefgh12', verifier), c4, 'its own code')
+  assert.equal(codes.redeem(c4, verifier)?.userId, 'u1', 'traded for a key as usual')
+  assert.equal(codes.claim('abcdefgh12', verifier), null, 'and gone once used')
   const c3 = codes.issue(ask, 'u1')
   now += CONNECT_CODE_MS + 1
+  assert.equal(codes.claim('abcdefgh12', verifier), null, 'not once expired')
   assert.equal(codes.redeem(c3, verifier), null, 'expired')
 
   // ---- the server's stream of changed chats, as the desktop reads it

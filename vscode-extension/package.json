@@ -95,6 +95,11 @@
         "category": "Photon"
       },
       {
+        "command": "photon.pasteSignInLink",
+        "title": "Paste the sign-in link from the browser",
+        "category": "Photon"
+      },
+      {
         "command": "photon.signOut",
         "title": "Sign out",
         "category": "Photon"

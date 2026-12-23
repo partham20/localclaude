@@ -111,6 +111,19 @@ export class ConnectCodes {
     return { ask: p.ask, userId: p.userId }
   }
 
+  /**
+   * The code for a sign-in that this app started (its `state`) and only it can prove (its PKCE verifier),
+   * without the code being handed back: for when the browser can't open the app (a blocked vscode:// link).
+   * The code isn't used up here; the app trades it at /connect/token as usual. Null until it's allowed.
+   */
+  claim(state: string, verifier: string): string | null {
+    if (!/^[A-Za-z0-9._~-]{8,200}$/.test(state) || !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) return null
+    const challenge = s256(verifier)
+    const t = this.now()
+    for (const [code, p] of this.pending) if (p.ask.state === state && p.ask.challenge === challenge && p.expires >= t) return code
+    return null
+  }
+
   private prune(): void {
     const t = this.now()
     for (const [k, v] of this.pending) if (v.expires < t) this.pending.delete(k)

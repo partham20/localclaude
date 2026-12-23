@@ -1490,7 +1490,7 @@ export function connectDonePage(o: { to: string; href: string; allowed: boolean;
     `<meta http-equiv="refresh" content="0;url=${esc(o.href)}">
 <div class="mark">Photon</div>
 <h1>${o.allowed ? `Going back to ${esc(o.to)}` : 'Not allowed'}</h1>
-<p>${o.allowed ? `${esc(o.app)} is signing in. If your browser asks, let it open ${esc(o.to)}. You can close this tab afterwards.` : `${esc(o.app)} wasn’t given access.`}</p>
+<p>${o.allowed ? `${esc(o.app)} is signing in. If your browser asks, let it open ${esc(o.to)}. If it doesn’t open, go back to ${esc(o.to)}: it finishes signing in by itself in a few seconds. You can close this tab.` : `${esc(o.app)} wasn’t given access.`}</p>
 <p><a href="${esc(o.href)}">${o.allowed ? 'Open it now' : 'Back to the app'}</a></p>`
   )
 }
