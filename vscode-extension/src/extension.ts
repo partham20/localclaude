@@ -254,10 +254,14 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
     this.error = ''
     this.signingIn = true
     this.sendState()
+    // The browser may not open VS Code again (Chrome on Linux blocks a vscode:// link it wasn't clicked to
+    // open, and some systems have no handler for it), so ask Photon for the code too, every few seconds.
+    void this.pollForCode(address, state, verifier)
     void vscode.window
-      .showInformationMessage('Photon: finish signing in in your browser, then come back here.', 'Use an app key instead', 'Cancel')
+      .showInformationMessage('Photon: finish signing in in your browser, then come back here.', 'Paste the link', 'Use an app key instead', 'Cancel')
       .then((pick) => {
         if (pick === 'Cancel') this.waitingAuth?.cancel()
+        else if (pick === 'Paste the link') void this.pasteSignInLink()
         else if (pick === 'Use an app key instead') {
           this.waitingAuth?.cancel()
           void this.signInWithKey(address)
@@ -287,6 +291,46 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
       await this.keep(address, body.key)
     } catch (e) {
       void vscode.window.showErrorMessage(`Photon: couldn’t finish signing in. ${(e as Error).message}`)
+    }
+  }
+
+  /** While a browser sign-in waits: ask Photon whether it was allowed. Stops when the sign-in ends or Photon
+   *  is older than this (no /connect/poll), when the link the browser opens is the only way back. */
+  private async pollForCode(address: string, state: string, verifier: string): Promise<void> {
+    const waiting = () => this.waitingAuth?.state === state
+    while (waiting()) {
+      await new Promise((r) => setTimeout(r, 2500))
+      if (!waiting()) return
+      try {
+        const r = await fetch(address + '/connect/poll', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ state, code_verifier: verifier })
+        })
+        if (r.status === 404 || r.status === 405) return
+        if (r.status !== 200) continue
+        const body = (await r.json().catch(() => ({}))) as { code?: string }
+        if (body.code && waiting()) this.waitingAuth!.done(new URLSearchParams({ code: body.code, state }))
+        return
+      } catch {
+        // offline for a moment: try again
+      }
+    }
+  }
+
+  /** The browser couldn't open VS Code: paste the link from its "Open it now" (right-click → Copy link). */
+  async pasteSignInLink(): Promise<void> {
+    const text = await vscode.window.showInputBox({
+      title: 'Photon: Paste the sign-in link',
+      prompt: 'In the browser, right-click “Open it now” and copy the link, then paste it here',
+      placeHolder: `${vscode.env.uriScheme}://${this.ctx.extension.id}/auth?code=…`,
+      ignoreFocusOut: true
+    })
+    if (!text) return
+    try {
+      this.handleUri(vscode.Uri.parse(text.trim(), true))
+    } catch {
+      void vscode.window.showWarningMessage('Photon: that isn’t a sign-in link. Copy the link behind “Open it now”.')
     }
   }
 
@@ -656,6 +700,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('photon.openFullScreen', () => void photon.openTab('full')),
     vscode.commands.registerCommand('photon.toggleMaximize', () => photon.maximize()),
     vscode.commands.registerCommand('photon.signIn', () => photon.signIn()),
+    vscode.commands.registerCommand('photon.pasteSignInLink', () => photon.pasteSignInLink()),
     vscode.commands.registerCommand('photon.signOut', () => photon.signOut()),
     vscode.commands.registerCommand('photon.checkForUpdates', () => checkForUpdate(ctx, true)),
     startUpdateChecks(ctx),

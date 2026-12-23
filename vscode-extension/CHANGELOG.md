@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.5
+
+- A regular (stable) release on the Marketplace: it no longer shows the **Preview** label.
+- Signing in with the browser finishes even when the browser doesn't open VS Code again (Chrome on Linux can block the link): VS Code asks your Photon every few seconds whether you allowed it (needs Photon 1.34.3 on the server). There's also **Paste the link** (**Photon: Paste the sign-in link from the browser**) for the link behind "Open it now".
+
 ## 0.4.4
 
 - Listed on the Visual Studio Marketplace as **Photon by Quarks** (the name "Photon" was taken there). Nothing else changes: same extension ID `quarks-stream.photon-vscode`, same settings and commands.

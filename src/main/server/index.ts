@@ -240,6 +240,8 @@ export class WebServer {
     sync: new RateLimiter(LIMITS.api.max, LIMITS.api.windowMs),
     /** apps trading a sign-in code for a key, per address */
     connect: new RateLimiter(LIMITS.signIn.max, LIMITS.signIn.windowMs),
+    /** apps asking every few seconds whether their browser sign-in was allowed, per address */
+    connectPoll: new RateLimiter(180, 60_000),
     typing: new RateLimiter(LIMITS.typing.max, LIMITS.typing.windowMs)
   }
   /** who sent the last message in each chat, so its reply's tokens count for them */
@@ -1305,6 +1307,7 @@ export class WebServer {
     if (path.startsWith('/sync/')) return this.syncRoute(req, res, path, method, url)
     // ---- browser sign-in for apps: the app trades its one-time code for a key (no cookie: the code is the proof)
     if (path === '/connect/token') return this.connectToken(req, res, method)
+    if (path === '/connect/poll') return this.connectPoll(req, res, method)
     // ---- the VS Code extension and the command line (an app key, not a session cookie)
     if (path.startsWith('/client/v1/')) return this.clientRoute(req, res, path, method)
 
@@ -2859,6 +2862,22 @@ export class WebServer {
     if (!next) return undefined
     const ask = parseAsk(new URL(next, 'http://x').searchParams)
     return typeof ask === 'string' ? undefined : clientLabel(ask.client)
+  }
+
+  /**
+   * POST /connect/poll {state, code_verifier}: the app's one-time code once the person allows it (200), or
+   * 202 while they haven't. So an app signs in even when the browser can't open it again.
+   */
+  private async connectPoll(req: IncomingMessage, res: ServerResponse, method: string): Promise<void> {
+    if (method !== 'POST') return json(res, 405, { error: 'Method not allowed' })
+    const wait = this.limits.connectPoll.hit(this.ip(req))
+    if (wait) {
+      res.setHeader('Retry-After', String(wait))
+      return json(res, 429, { error: `Too many requests. Wait ${wait} seconds.` })
+    }
+    const body = await this.readJson(req)
+    const code = this.connectCodes.claim(String(body.state ?? ''), String(body.code_verifier ?? ''))
+    return code ? json(res, 200, { code }) : json(res, 202, { pending: true })
   }
 
   /** POST /connect/token {code, code_verifier}: the key, once. */
