@@ -98,6 +98,7 @@ import { createServer as createHttpServer } from 'node:http'
 import { allowedSyncUrl, httpRemote, listenForChanges, SyncController } from '../src/main/syncController'
 import { allowedRedirect, ConnectCodes, CONNECT_CODE_MS, handBack, keyName, parseAsk, s256 } from '../src/main/server/connect'
 import { signInWithBrowser } from '../src/main/connectBrowser'
+import { cleanHandBack, readHandBack } from '../vscode-extension/src/authLink'
 import { fitToScreens } from '../src/main/windowState'
 import { resolveStyle } from '../src/shared/styles'
 import { DeepSeekSession, cleanDeepSeekKey, displayTool, dshPermissionMode, toolOutput } from '../src/main/deepseek'
@@ -5257,6 +5258,19 @@ async function liveSyncAndBrowserSignIn(): Promise<void> {
   const c2 = codes.issue(ask, 'u1')
   assert.equal(codes.redeem(c2, verifier)?.userId, 'u1')
   assert.equal(codes.redeem(c2, verifier), null, 'only once')
+  // ---- VS Code's hand-back link, in each shape it comes back in
+  assert.deepEqual(cleanHandBack('/auth?windowId=1', ''), { path: '/auth', query: 'windowId=1' }, 'the window moves out of the path')
+  assert.deepEqual(cleanHandBack('/auth', 'windowId=1'), { path: '/auth', query: 'windowId=1' })
+  const hb = (t: string) => readHandBack(t)?.toString() ?? null
+  assert.equal(hb('vscode://quarks-stream.photon-vscode/auth?code=lcc_a&state=s1234567'), 'code=lcc_a&state=s1234567')
+  assert.equal(hb('vscode://quarks-stream.photon-vscode/auth%3FwindowId=1?code=lcc_a&state=s1234567'), 'code=lcc_a&state=s1234567', 'the window in the path (as pasted)')
+  assert.equal(hb('/auth?windowId=1?code=lcc_a&state=s1234567'), 'code=lcc_a&state=s1234567', 'the same, as VS Code delivers it')
+  assert.equal(hb('vscode://quarks-stream.photon-vscode/auth?windowId=1&code=lcc_a&state=s1234567'), 'code=lcc_a&state=s1234567')
+  assert.equal(hb('  vscode://x.y/auth?error=access_denied&state=s1234567 '), 'state=s1234567&error=access_denied')
+  assert.equal(hb('vscode://x.y/other?code=a&state=s1234567'), null, 'not the sign-in path')
+  assert.equal(hb('vscode://x.y/auth?code=a'), null, 'no state')
+  assert.equal(hb('lca_notalink'), null)
+
   // ---- an app that the browser couldn't open asks for its code: only with its own state and verifier
   assert.equal(codes.claim('abcdefgh12', verifier), null, 'nothing allowed yet')
   const c4 = codes.issue(ask, 'u1')

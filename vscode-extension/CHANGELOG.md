@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.6
+
+- Signing in with the browser works again. Some VS Code builds put the window number in the sign-in link's path (`/auth%3FwindowId=1?code=…`), and Photon ignored that link, so VS Code kept waiting. It's now read in either shape, from the browser and from **Paste the link**, and Photon no longer sends a link in that shape.
+
 ## 0.4.5
 
 - A regular (stable) release on the Marketplace: it no longer shows the **Preview** label.

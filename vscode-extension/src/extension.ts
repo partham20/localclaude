@@ -9,6 +9,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import * as os from 'node:os'
 import * as vscode from 'vscode'
 import { checkForUpdate, startUpdateChecks } from './update'
+import { cleanHandBack, readHandBack } from './authLink'
 import { connectPhoton, isAppKey, normalizeServer, type PhotonClient, type PhotonHello } from '../../src/shared/photonClient'
 
 const KEY_SECRET = 'photon.appKey'
@@ -221,7 +222,9 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
     const verifier = random(48)
     const challenge = createHash('sha256').update(verifier).digest('base64url')
     const state = random(24)
-    const back = await vscode.env.asExternalUri(vscode.Uri.parse(`${vscode.env.uriScheme}://${this.ctx.extension.id}/auth`))
+    const external = await vscode.env.asExternalUri(vscode.Uri.parse(`${vscode.env.uriScheme}://${this.ctx.extension.id}/auth`))
+    // some VS Code builds put the window (?windowId=1) in the path, which then came back as /auth%3FwindowId=1
+    const back = external.with(cleanHandBack(external.path, external.query))
     if (!canHandBack(back)) {
       // e.g. code-server or an editor Photon doesn't know: the browser can't send the sign-in back here
       void vscode.window.showInformationMessage(`Photon: ${vscode.env.appName} can’t take a browser sign-in, so use an app key (Account → Apps on your Photon).`)
@@ -327,17 +330,22 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
       ignoreFocusOut: true
     })
     if (!text) return
-    try {
-      this.handleUri(vscode.Uri.parse(text.trim(), true))
-    } catch {
+    const q = readHandBack(text)
+    if (!q) {
       void vscode.window.showWarningMessage('Photon: that isn’t a sign-in link. Copy the link behind “Open it now”.')
+      return
     }
+    this.finishBrowserSignIn(q)
   }
 
-  /** the browser sent us back (vscode://quarks-stream.photon-vscode/auth?code=…&state=…) */
+  /** the browser sent us back (vscode://quarks-stream.photon-vscode/auth?code=…&state=…, or with the window
+   *  in the path: /auth%3FwindowId=1?code=…) */
   handleUri(uri: vscode.Uri): void {
-    if (uri.path !== '/auth') return
-    const q = new URLSearchParams(uri.query)
+    const q = readHandBack(`${uri.path}?${uri.query}`)
+    if (q) this.finishBrowserSignIn(q)
+  }
+
+  private finishBrowserSignIn(q: URLSearchParams): void {
     if (!this.waitingAuth || q.get('state') !== this.waitingAuth.state) {
       void vscode.window.showWarningMessage('Photon: that sign-in link is old or wasn’t started here. Run Photon: Sign in again.')
       return
