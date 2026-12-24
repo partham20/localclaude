@@ -35,7 +35,12 @@ import type {
   SessionMeta,
   Engine,
   NewChatOptions,
-  QueuedMessage
+  QueuedMessage,
+  ChatActivity,
+  ChatState,
+  Effort,
+  FileMatch,
+  PermissionRequest
 } from '../shared/types'
 import { agentEnv, resolveClaudeBinary } from './claude'
 import { ARTIFACT_TOOLS, createArtifactServer } from './artifacts'
@@ -55,6 +60,9 @@ import { turnUsage, type UsageBase } from './turnUsage'
 import { resolveStyle } from '../shared/styles'
 import { researchPrompt } from '../shared/research'
 import { log } from './log'
+import { TaskList } from './tasks'
+import { searchFiles } from './fileSearch'
+import { isGroupId } from '../shared/vscode'
 import { MEMORY_TOOLS, createMemoryServer, memoryPrompt } from './memory'
 import type { SecureStore } from './store'
 import { DeepSeekSession } from './deepseek'
@@ -69,6 +77,7 @@ import { FOLLOWUP_TOOLS, createFollowupServer } from './followups'
 import type { FollowUp } from './schedules'
 import type { Schedule } from '../shared/schedules'
 export { keepEarlier, MAX_EARLIER } from './earlier'
+import type { ChatPatch } from '../shared/api'
 import { checkToolUse, ruleLabel, type GuardContext, type GuardHit } from './guard'
 
 /** forkAt value for a chat's first message: rewinding there starts a fresh transcript. */
@@ -84,6 +93,7 @@ const GUARD_ANSWER_MS = (GUARD_HOOK_TIMEOUT_S - 30) * 1000
 const NEW_TITLES = new Set(['New chat', 'New design'])
 /** Settings → Claude → Web search off: the tools Claude Code reaches the web with */
 const WEB_TOOLS = ['WebSearch', 'WebFetch']
+export const EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max']
 
 /** Push-based async iterable used as the streaming prompt for query(). */
 class AsyncQueue<T> implements AsyncIterable<T> {
@@ -185,6 +195,10 @@ class AgentSession {
   private titleAttempts = 0
   /** Claude Code's running usage totals at the last reply of this process (undefined: not known) */
   private usageBase?: UsageBase
+  /** subagents and background commands of this chat's Claude Code */
+  readonly tasks = new TaskList()
+  /** the running process gives a likely next message after each reply */
+  private suggesting = false
   /** earlier versions removed by a retry or edit: the next message you send keeps them */
   private keptEarlier?: ChatMessage[][]
 
@@ -193,7 +207,7 @@ class AgentSession {
     private store: SecureStore,
     private emitRaw: Emit,
     private settings: () => AppSettings,
-    private onModels: (models: { value: string; displayName: string; description: string }[]) => void,
+    private onModels: (models: ModelOption[]) => void,
     private deps: SessionDeps
   ) {
     this.history = store.loadHistory(meta.id)
@@ -417,7 +431,9 @@ class AgentSession {
       // Settings → Coding agent → Sandbox: shell commands run in the OS sandbox (Seatbelt on macOS,
       // bubblewrap on Linux). Where it can't run, Claude Code carries on without it rather than failing.
       sandbox: codexOn(s, 'sandbox') && !design ? { enabled: true, failIfUnavailable: false } : undefined,
-      effort: s.effort || undefined,
+      // this chat's own effort, else your setting
+      effort: this.meta.effort || s.effort || undefined,
+      promptSuggestions: this.suggesting || undefined,
       // Settings → Claude: thinking off, and a model to fall back on while the chosen one is overloaded
       thinking: s.claudeThinking === 'off' ? { type: 'disabled' } : undefined,
       fallbackModel: s.claudeFallbackModel?.trim() || undefined,
@@ -425,6 +441,8 @@ class AgentSession {
       disallowedTools: s.webSearch === false ? WEB_TOOLS : undefined,
       resume: this.meta.sdkSessionId,
       resumeSessionAt: this.meta.sdkSessionId ? this.meta.resumeAt : undefined,
+      // a copy of another chat branches off that chat's session, which stays as it is
+      forkSession: (this.meta.sdkSessionId && this.meta.fork) || undefined,
       // Back up files before Claude edits them so any user message can be rewound to.
       enableFileCheckpointing: true,
       abortController: this.abort,
@@ -447,7 +465,7 @@ class AgentSession {
     if (!quiet) this.setStatus('starting')
     // A new chat starts its running totals at zero; a resumed one continues from what its transcript
     // saved, which is what we kept at its last reply (unless a rewind moves it back to an earlier point).
-    this.usageBase = !this.meta.sdkSessionId ? { models: {} } : this.meta.resumeAt ? undefined : this.meta.usageBase
+    this.usageBase = !this.meta.sdkSessionId ? { models: {} } : this.meta.resumeAt || this.meta.fork ? undefined : this.meta.usageBase
     const q = query({ prompt: this.queue, options: this.buildOptions() })
     this.q = q
     void this.consume(q)
@@ -465,6 +483,7 @@ class AgentSession {
         this.q = undefined
         this.queue = undefined
         this.cancelAllPermissions()
+        this.endTasks()
         if (this.running) this.emit({ type: 'turn-done', sessionId: this.meta.id, stats: zeroStats(), isError: false })
         this.setStatus('idle')
       }
@@ -491,6 +510,7 @@ class AgentSession {
     this.q = undefined
     this.queue = undefined
     this.cancelAllPermissions()
+    this.endTasks()
     if (wasRunning) {
       this.emit({ type: 'turn-done', sessionId: this.meta.id, stats: zeroStats(), isError: false })
       this.setStatus('idle')
@@ -499,6 +519,11 @@ class AgentSession {
       clearTimeout(this.saveTimer)
       this.store.saveHistory(this.meta.id, this.history)
     }
+  }
+
+  /** The process is gone, and its subagents and background commands with it. */
+  private endTasks(): void {
+    if (this.tasks.stopAll() && !this.disposed) this.emitRaw({ type: 'tasks', sessionId: this.meta.id, tasks: this.tasks.list() })
   }
 
   /** Whether Claude Code still has a transcript of this chat (in its person's own folder with separate Linux users). */
@@ -550,7 +575,7 @@ class AgentSession {
     const hadMessages = this.history.some((m) => m.role === 'user')
     // file checkpoints went with the transcript, so rewind can't reach these messages any more
     this.history = this.history.map((m) => (m.role === 'user' && (m.uuid || m.forkAt) ? { ...m, uuid: undefined, forkAt: undefined } : m))
-    this.touchMeta({ sdkSessionId: undefined, tip: undefined, resumeAt: undefined, imported: hadMessages || undefined })
+    this.touchMeta({ sdkSessionId: undefined, tip: undefined, resumeAt: undefined, fork: undefined, imported: hadMessages || undefined })
     this.emitRaw({ type: 'history-reset', sessionId: this.meta.id, history: this.history })
     this.emit({
       type: 'message-start',
@@ -568,6 +593,11 @@ class AgentSession {
   send(p: SendPayload): void {
     // an admin changed what this person may use, or someone else sends now: start again with their tools
     if (this.q && !this.running && this.deps.personal?.(this.meta.id)?.accessKey !== this.startedKey) this.shutdown()
+    // suggestions are chosen when Claude Code starts
+    if (p.suggest !== undefined && p.suggest !== this.suggesting) {
+      this.suggesting = p.suggest
+      if (this.q && !this.running && !this.tasks.list().some((t) => t.status === 'running')) this.shutdown()
+    }
     if (!this.q) this.moveToPersonsFolder()
     if (!this.q && this.meta.sdkSessionId && !this.hasTranscript(this.meta.sdkSessionId)) this.recoverMissingTranscript()
     const content: SDKUserMessage['message']['content'] = []
@@ -649,6 +679,27 @@ class AgentSession {
     } catch {
       /* applied on next start */
     }
+  }
+
+  /** How hard Claude thinks in this chat ('' = your setting). Applies at once, also while it's replying. */
+  async setEffort(effort: '' | Effort): Promise<void> {
+    this.touchMeta({ effort: effort || undefined })
+    try {
+      await this.q?.applyFlagSettings({ effortLevel: effort || this.settings().effort || null })
+    } catch {
+      // not taken live: a restart picks it up
+      this.restartSoon()
+    }
+  }
+
+  /** Move what's running in the foreground to the background, so the reply goes on (one tool call, or all). */
+  async background(toolUseId?: string): Promise<boolean> {
+    if (!this.q || !this.running) return false
+    return this.q.backgroundTasks(toolUseId)
+  }
+
+  async stopTask(taskId: string): Promise<void> {
+    if (this.tasks.list().some((t) => t.id === taskId && t.status === 'running')) await this.q?.stopTask(taskId)
   }
 
   setAdditionalDirs(dirs: string[]): void {
@@ -1012,7 +1063,7 @@ class AgentSession {
       case 'system': {
         if (msg.subtype === 'init') {
           if (msg.session_id && msg.session_id !== this.meta.sdkSessionId) {
-            this.touchMeta({ sdkSessionId: msg.session_id })
+            this.touchMeta({ sdkSessionId: msg.session_id, fork: undefined })
             this.emitRaw({ type: 'sdk-session', sessionId: sid, sdkSessionId: msg.session_id })
           }
           // A pending conversation rewind is applied by this start; later starts resume normally.
@@ -1041,7 +1092,7 @@ class AgentSession {
             .catch(() => {})
           this.q
             ?.supportedModels()
-            .then((m) => this.onModels(m.map((x) => ({ value: x.value, displayName: x.displayName, description: x.description }))))
+            .then((m) => this.onModels(m.map((x) => ({ value: x.value, displayName: x.displayName, description: x.description, efforts: x.supportedEffortLevels ?? (x.supportsEffort === false ? [] : undefined) }))))
             .catch(() => {})
           this.refreshCommands()
           this.refreshMcp()
@@ -1062,7 +1113,7 @@ class AgentSession {
             sessionId: sid,
             message: { id: 'sys-' + randomUUID(), role: 'system', parts: [{ kind: 'text', text: 'Conversation compacted to save context.' }], ts: Date.now() }
           })
-        }
+        } else if (this.tasks.take(msg as unknown as Record<string, unknown>)) this.emitRaw({ type: 'tasks', sessionId: sid, tasks: this.tasks.list() })
         return
       }
 
@@ -1070,6 +1121,8 @@ class AgentSession {
         const scope = msg.parent_tool_use_id ?? 'main'
         const ev = msg.event as { type: string; index?: number; message?: { id: string }; content_block?: Record<string, unknown>; delta?: Record<string, unknown> }
         if (ev.type === 'message_start' && ev.message) {
+          // Claude carries on by itself when a background command or subagent ends: that's a reply too
+          if (scope === 'main' && !this.running && this.q) this.setStatus('running')
           const id = 'a-' + ev.message.id
           this.streaming.set(scope, id)
           this.emit({
@@ -1234,6 +1287,12 @@ class AgentSession {
           sessionId: sid,
           info: { status: i.status, resetsAt: i.resetsAt, rateLimitType: i.rateLimitType, utilization: i.utilization }
         })
+        return
+      }
+
+      case 'prompt_suggestion': {
+        const suggestion = msg.suggestion?.trim()
+        if (suggestion && this.suggesting && !this.running) this.emitRaw({ type: 'suggestion', sessionId: sid, text: suggestion.slice(0, 1000) })
         return
       }
 
@@ -1426,6 +1485,10 @@ export class SessionManager {
   private waiting = new Map<string, { id: string; payload: SendPayload }[]>()
   /** chats stopped while messages waited: those messages go back to you instead of being sent */
   private stopped = new Set<string>()
+  /** questions waiting for an answer, by request id (a window that opens later asks for them) */
+  private asking = new Map<string, PermissionRequest>()
+  /** what each chat last said about its context, commands and next message, for windows that open later */
+  private live = new Map<string, Pick<ChatState, 'context' | 'commands' | 'suggestion'>>()
 
   constructor(
     private store: SecureStore,
@@ -1433,6 +1496,7 @@ export class SessionManager {
     deps: Partial<SessionDeps> = {}
   ) {
     this.emit = (e) => {
+      this.remember(e)
       emit(e)
       // a reply finished: send the next waiting message once the chat has saved where it got to
       if (e.type === 'status' && e.status === 'idle' && this.waiting.get(e.sessionId)?.length) setTimeout(() => this.next(e.sessionId), 0)
@@ -1454,6 +1518,32 @@ export class SessionManager {
       }
     }, 60 * 60_000).unref()
     this.deps = { transcriptExists: deps.transcriptExists ?? transcriptExists, titleFor: deps.titleFor, chatIndex: this.index, knowledge: deps.knowledge, personal: deps.personal }
+  }
+
+  private remember(e: AgentEvent): void {
+    if (e.type === 'permission') this.asking.set(e.request.requestId, e.request)
+    else if (e.type === 'permission-cancel') this.asking.delete(e.requestId)
+    else if (e.type === 'context') this.live.set(e.sessionId, { ...this.live.get(e.sessionId), context: e.usage })
+    else if (e.type === 'commands') this.live.set(e.sessionId, { ...this.live.get(e.sessionId), commands: e.commands })
+    else if (e.type === 'suggestion') this.live.set(e.sessionId, { ...this.live.get(e.sessionId), suggestion: e.text || undefined })
+    // Claude finished here: it's unread until someone looks at it (their window says so)
+    else if (e.type === 'turn-done') this.markUnread(e.sessionId)
+  }
+
+  private markUnread(id: string): void {
+    const s = this.sessions.get(id)
+    if (!s || s.meta.unread || s.meta.temporary || s.meta.design) return
+    this.setMeta(s, { unread: true })
+  }
+
+  /** Chats that are busy, and every question waiting for an answer. */
+  activity(): ChatActivity {
+    return { running: [...this.sessions].filter(([, s]) => s.running).map(([id]) => id), permissions: [...this.asking.values()] }
+  }
+
+  state(id: string): ChatState {
+    const s = this.get(id)
+    return { running: s.running, queued: this.queued(id), tasks: s instanceof AgentSession ? s.tasks.list() : [], ...this.live.get(id) }
   }
 
   /** Browser version: chats get their owner's memory, settings and chat search. */
@@ -1629,7 +1719,25 @@ export class SessionManager {
       this.emitQueue(p.sessionId)
       return
     }
+    this.begin(s, p)
+  }
+  /** A message goes to Claude: the chat comes out of the archive, and an old suggestion goes. */
+  private begin(s: ReturnType<SessionManager['get']>, p: SendPayload): void {
+    if (s.meta.archived) s.meta = { ...s.meta, archived: undefined }
+    if (this.live.get(p.sessionId)?.suggestion) this.emit({ type: 'suggestion', sessionId: p.sessionId, text: '' })
     s.send(p)
+  }
+  /** Stop the reply and send this waiting message next; the others keep waiting behind it. */
+  async sendNow(id: string, queuedId: string): Promise<void> {
+    const waiting = this.waiting.get(id) ?? []
+    const pick = waiting.find((w) => w.id === queuedId)
+    if (!pick) return
+    this.waiting.set(id, [pick, ...waiting.filter((w) => w !== pick)])
+    this.stopped.delete(id)
+    this.emitQueue(id)
+    const s = this.get(id)
+    if (s.running) await s.interrupt()
+    else this.next(id)
   }
   /** the messages waiting in a chat */
   queued(id: string): QueuedMessage[] {
@@ -1658,7 +1766,7 @@ export class SessionManager {
     this.waiting.set(id, rest)
     this.emitQueue(id)
     try {
-      s.send(first.payload)
+      this.begin(s, first.payload)
     } catch (err) {
       this.emit({ type: 'error', sessionId: id, text: err instanceof Error ? err.message : String(err) })
     }
@@ -1678,6 +1786,8 @@ export class SessionManager {
   }
   respond(sessionId: string, requestId: string, d: PermissionDecision & { switchMode?: PermissionModeUI }): void {
     this.get(sessionId).respondPermission(requestId, d)
+    // answered: other windows showing the question take it down
+    if (this.asking.has(requestId)) this.emit({ type: 'permission-cancel', requestId })
   }
   setMode(id: string, mode: PermissionModeUI): Promise<void> {
     return this.get(id).setPermissionMode(mode)
@@ -1685,8 +1795,105 @@ export class SessionManager {
   setModel(id: string, model: string): Promise<void> {
     return this.get(id).setModel(model)
   }
+  async setEffort(id: string, effort: unknown): Promise<void> {
+    const s = this.get(id)
+    const e = EFFORTS.includes(effort as Effort) ? (effort as Effort) : ''
+    if (s instanceof AgentSession) return s.setEffort(e)
+    // the other harnesses have settings of their own; kept for when the chat goes back to Claude
+    this.setMeta(s, { effort: e || undefined })
+  }
+  background(id: string, toolUseId?: string): Promise<boolean> {
+    const s = this.get(id)
+    return s instanceof AgentSession ? s.background(toolUseId || undefined) : Promise.resolve(false)
+  }
+  async stopTask(id: string, taskId: string): Promise<void> {
+    const s = this.get(id)
+    if (s instanceof AgentSession) await s.stopTask(String(taskId))
+  }
+  searchFiles(id: string, query: string): Promise<FileMatch[]> {
+    return searchFiles(this.get(id).meta.cwd, query)
+  }
   setDirs(id: string, dirs: string[]): void {
     this.get(id).setAdditionalDirs(dirs)
+  }
+  /** Change a chat's details and tell every window (it doesn't count as activity). */
+  private setMeta(s: ReturnType<SessionManager['get']>, patch: Partial<SessionMeta>): SessionMeta {
+    s.meta = { ...s.meta, ...patch }
+    this.store.upsertSession(s.meta)
+    this.emit({ type: 'meta', meta: s.meta })
+    return s.meta
+  }
+
+  /**
+   * A copy of a chat to carry on in, leaving the chat as it is: all of it, or up to just before one of your
+   * messages. A Claude chat branches off the same Claude Code session at its next message; where there's no
+   * session to branch from, the copied messages go along as context, as in a restored chat.
+   */
+  fork(id: string, messageId?: string): SessionMeta {
+    const s = this.get(id)
+    if (s.meta.temporary || s.meta.design) throw new Error('This kind of chat can’t be forked.')
+    if (s.running) throw new Error('Wait for the reply to finish, or stop it, before forking.')
+    s.flush()
+    let history = s.history
+    let at: string | undefined
+    let fromStart = false
+    if (messageId) {
+      const i = history.findIndex((m) => m.id === messageId && m.role === 'user')
+      if (i < 0) throw new Error('That message isn’t in this chat any more.')
+      at = history[i].forkAt
+      fromStart = at === FORK_START
+      history = history.slice(0, i)
+    }
+    // a pending rewind of the original moves where its session goes on from
+    // (without a message: where it is now, so what you add to the original later stays out of the copy)
+    const resumeAt = messageId ? at : (s.meta.resumeAt ?? s.meta.tip)
+    const native = s instanceof AgentSession && !!s.meta.sdkSessionId && !s.meta.imported && !fromStart && (!messageId || !!at)
+    const started = history.some((m) => m.role === 'user')
+    const now = Date.now()
+    const { tip: _t, usageBase: _u, attempt: _a, shared: _s, ownedBy: _o, unread: _n, archived: _r, pinned: _p, switchedFrom: _w, rewound: _x, ...keep } = s.meta
+    const meta: SessionMeta = {
+      ...keep,
+      id: randomUUID(),
+      title: `${s.meta.title.replace(/ \(fork(?: \d+)?\)$/, '')} (fork)`.slice(0, 200),
+      titleSource: 'user',
+      sdkSessionId: native ? s.meta.sdkSessionId : undefined,
+      resumeAt: native ? resumeAt : undefined,
+      fork: native || undefined,
+      imported: (!native && started) || undefined,
+      createdAt: now,
+      updatedAt: now
+    }
+    // rewind points belong to the original's session
+    const copied = history.map((m) => (m.role === 'user' && (m.uuid || m.forkAt || m.earlier) ? { ...m, uuid: undefined, forkAt: undefined, earlier: undefined } : m))
+    for (const ref of referencedImages(copied)) {
+      const data = this.store.loadImage(id, ref.id)
+      if (data) this.store.saveImage(meta.id, ref.id, data)
+    }
+    const artifacts = messageId ? [] : this.store.loadArtifacts(id).map((a) => ({ ...a, sessionId: meta.id }))
+    if (artifacts.length) this.store.saveArtifacts(meta.id, artifacts)
+    meta.artifactCount = artifacts.length || undefined
+    this.store.saveHistory(meta.id, copied)
+    this.store.upsertSession(meta)
+    return meta
+  }
+
+  /** Put away chats nobody touched for longer than their owner's setting (0 days: never). */
+  archiveOld(daysFor: (id: string) => number, now = Date.now()): string[] {
+    const out: string[] = []
+    for (const m of this.store.listSessions()) {
+      if (m.archived || m.pinned || m.temporary || m.design || this.isRunning(m.id) || this.waiting.get(m.id)?.length) continue
+      const days = daysFor(m.id)
+      if (!days || now - m.updatedAt < days * 86_400_000) continue
+      const s = this.sessions.get(m.id)
+      if (s) this.setMeta(s, { archived: true })
+      else {
+        const meta = { ...m, archived: true }
+        this.store.upsertSession(meta)
+        this.emit({ type: 'meta', meta })
+      }
+      out.push(m.id)
+    }
+    return out
   }
   rewindPreview(id: string, messageId: string): Promise<RewindPreview> {
     return this.get(id).rewindPreview(messageId)
@@ -1706,16 +1913,19 @@ export class SessionManager {
   refreshMcp(id: string): void {
     this.sessions.get(id)?.refreshMcp()
   }
-  updateMeta(id: string, patch: Partial<Pick<SessionMeta, 'title' | 'cwd' | 'pinned' | 'projectId' | 'attempt'>>): SessionMeta {
+  updateMeta(id: string, patch: ChatPatch): SessionMeta {
     const s = this.get(id)
+    patch = { ...patch }
     // The working folder can only change before the first message (the transcript is tied to it).
     if (patch.cwd && s.meta.sdkSessionId) delete patch.cwd
     // a temporary chat stays out of projects
     if (s.meta.temporary) delete patch.projectId
     // a try's place among several tries at one ask
     if ('attempt' in patch) patch.attempt = cleanAttempt(patch.attempt)
-    s.meta = { ...s.meta, ...patch, ...(patch.title ? { titleSource: 'user' as const } : {}) }
-    this.store.upsertSession(s.meta)
+    if ('group' in patch) patch.group = isGroupId(patch.group) ? patch.group : undefined
+    if ('archived' in patch) patch.archived = patch.archived === true || undefined
+    if ('unread' in patch) patch.unread = patch.unread === true || undefined
+    this.setMeta(s, { ...patch, ...(patch.title ? { titleSource: 'user' as const } : {}) })
     // Moving a chat in or out of a project changes its instructions: restart Claude Code when idle.
     if ('projectId' in patch) s.restartIfIdle()
     return s.meta
@@ -1730,10 +1940,13 @@ export class SessionManager {
   }
   delete(id: string): void {
     const meta = this.sessions.get(id)?.meta ?? this.store.getSession(id)
-    this.sessions.get(id)?.dispose()
+    // let go of it first, so nothing it still says brings it back
+    const s = this.sessions.get(id)
     this.sessions.delete(id)
+    s?.dispose()
     this.waiting.delete(id)
     this.stopped.delete(id)
+    this.live.delete(id)
     if (meta?.temporary) this.forgetTemporary(meta)
     this.store.deleteSession(id)
     this.index.forget(id)
@@ -1750,8 +1963,8 @@ export class SessionManager {
     const s = this.sessions.get(meta.id)
     if (s?.running || this.waiting.get(meta.id)?.length) throw new Error('Claude is replying in this chat')
     if (s) {
-      s.dispose()
       this.sessions.delete(meta.id)
+      s.dispose()
     }
     this.store.saveHistory(meta.id, history)
     this.store.saveArtifacts(meta.id, artifacts)

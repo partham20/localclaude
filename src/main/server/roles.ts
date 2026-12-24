@@ -119,6 +119,15 @@ const GUEST_ALLOWED = new Set([
   'sessions:running',
   'search:chats',
   'chat:send',
+  'sessions:activity',
+  'groups:list',
+  'groups:save',
+  'chat:state',
+  'chat:sendNow',
+  'chat:setEffort',
+  'chat:fork',
+  'chat:background',
+  'chat:stopTask',
   'chat:interrupt',
   'chat:queued',
   'chat:unqueue',
@@ -162,6 +171,13 @@ const CHAT_SCOPED = new Set([
   'sessions:update',
   'sessions:history',
   'sessions:running',
+  'chat:state',
+  'chat:sendNow',
+  'chat:setEffort',
+  'chat:fork',
+  'chat:background',
+  'chat:stopTask',
+  'files:search',
   'chat:interrupt',
   'chat:queued',
   'chat:unqueue',
@@ -190,16 +206,20 @@ const CHAT_SCOPED = new Set([
   'obsidian:openChat'
 ])
 
+/** What a guest may change about a chat of theirs. */
+const GUEST_PATCH = new Set(['title', 'pinned', 'group', 'archived', 'unread'])
+
 /** Permission modes that let Claude act without asking: not for guests. */
 const UNATTENDED_MODES = new Set(['bypassPermissions', 'auto'])
 
 /** Calls on a chat only the person who started it may make. */
-const OWNER_ONLY = new Set(['sessions:delete', 'sessions:update', 'chat:setDirs', 'chat:setMode', 'chat:rewind', 'chat:continueVersion', 'git:worktree', 'git:removeAttempt', 'obsidian:openChat'])
+const OWNER_ONLY = new Set(['sessions:delete', 'sessions:update', 'chat:fork', 'chat:setDirs', 'chat:setMode', 'chat:rewind', 'chat:continueVersion', 'git:worktree', 'git:removeAttempt', 'obsidian:openChat'])
 
 /** Calls that only read a chat: fine for a chat shared to read. */
 const READ_ONLY = new Set([
   'sessions:history',
   'sessions:running',
+  'chat:state',
   'chat:queued',
   'chat:rewindPreview',
   'artifacts:list',
@@ -289,7 +309,7 @@ export function checkCall(role: Role, ch: string, args: unknown[], scope: Scope)
   }
   if (ch === 'sessions:update') {
     const patch = (args[1] ?? {}) as Record<string, unknown>
-    if (Object.keys(patch).some((k) => k !== 'title' && k !== 'pinned')) return 'Guest accounts can only rename or pin their chats.'
+    if (Object.keys(patch).some((k) => !GUEST_PATCH.has(k))) return 'Guest accounts can only rename, pin, group or archive their chats.'
   }
   return null
 }
@@ -307,6 +327,12 @@ export function filterResult(role: Role, ch: string, value: unknown, scope: Scop
   switch (ch) {
     case 'sessions:list':
       return keep(value, 'id', listedChat(scope))
+    case 'sessions:activity': {
+      // (also after the call: only chats they see are busy or asking)
+      const v = (value ?? {}) as { running?: unknown; permissions?: unknown }
+      const running = Array.isArray(v.running) ? v.running.filter((id) => typeof id === 'string' && listedChat(scope)(id)) : []
+      return { running, permissions: keep(v.permissions ?? [], 'sessionId', listedChat(scope)) }
+    }
     case 'search:chats':
     case 'artifacts:all':
       return keep(value, 'sessionId', listedChat(scope))

@@ -4,6 +4,7 @@
 import { CODEX_FEATURES } from '../../shared/codex'
 import { KEY_ACTIONS } from '../../shared/customize'
 import type { FeatureKey, FeatureMap } from '../../shared/features'
+import { VS_FEATURES } from '../../shared/vscode'
 
 /** Settings' sections, in order: key, name and icon. */
 export const SETTINGS_SECTIONS: [string, string, string][] = [
@@ -13,6 +14,7 @@ export const SETTINGS_SECTIONS: [string, string, string][] = [
   ['keyboard', 'Keyboard', 'keyboard'],
   ['mods', 'Mods', 'puzzle'],
   ['agent', 'Coding agent', 'terminal'],
+  ['vscode', 'VS Code', 'code'],
   ['tools', 'Tools & computer', 'monitor'],
   ['skills', 'Skills', 'sparkle'],
   ['plugins', 'Plugins', 'grid'],
@@ -100,6 +102,9 @@ const STATIC: SettingEntry[] = [
 
   // Coding agent
   e('agent', 'Harnesses in the menu', 'The harnesses a chat can switch to from its model menu.', { keywords: 'engines deepseek opencode gemini codex company hide' }),
+
+  // VS Code
+  e('vscode', 'Archive old chats by themselves', 'Chats nobody used for some days fold away at the bottom of the list.', { keywords: 'vscode auto archive days clean up' }),
 
   // Tools & computer
   e('tools', 'Use my Chrome browser', 'Claude browses in your real Chrome through the Claude in Chrome extension.', { keywords: 'browser extension web' }),
@@ -203,6 +208,7 @@ const STATIC: SettingEntry[] = [
 export const SETTINGS_INDEX: SettingEntry[] = [
   ...STATIC,
   ...CODEX_FEATURES.map((f) => e('agent', f.label, f.hint, { keywords: 'codex coding', feature: f.key as FeatureKey })),
+  ...VS_FEATURES.map((f) => e('vscode', f.label, f.hint, { keywords: 'vscode extension', feature: f.key as FeatureKey })),
   ...KEY_ACTIONS.map((a) => e('keyboard', a.label, 'Shortcut'))
 ]
 

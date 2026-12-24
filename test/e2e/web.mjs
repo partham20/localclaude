@@ -28,6 +28,7 @@ const USER = 'partha'
 const work = mkdtempSync(join(tmpdir(), 'lc-web-'))
 const workspace = join(work, 'workspace')
 mkdirSync(join(workspace, 'project-a'), { recursive: true })
+writeFileSync(join(workspace, 'project-a', 'main.c'), '')
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 // ---- TOTP, as an authenticator app computes it
@@ -1246,6 +1247,85 @@ try {
     // with the same limits as their browser
     await refused(client.api.history(adminChat), /belongs to someone else/, "someone else's chat")
     await refused(client.api.setSettings({ defaultCwd: '/' }), /Only an admin/, 'server settings')
+    // ---- what Photon in VS Code uses of the server
+    const api = client.api
+    const until = async (what, fn) => {
+      for (let i = 0; i < 100; i++) {
+        const v = await fn()
+        if (v) return v
+        await sleep(100)
+      }
+      throw new Error('timed out: ' + what)
+    }
+    const metaOf = async (id) => (await api.listSessions()).find((m) => m.id === id)
+    // Claude finished there and nobody looked: unread, until a window says it was seen
+    await until('unread', async () => (await metaOf(chat.id)).unread)
+    await api.updateSession(chat.id, { unread: false })
+    if ((await metaOf(chat.id)).unread) throw new Error('still unread')
+    // groups are theirs alone, and an unknown shape doesn't get in
+    const groups = await api.saveChatGroups([{ id: 'firmware', name: ' Firmware ' }, { id: '../x', name: 'no' }])
+    if (JSON.stringify(groups) !== '[{"id":"firmware","name":"Firmware"}]') throw new Error('groups: ' + JSON.stringify(groups))
+    if ((await get('/')).status !== 200) throw new Error('admin page')
+    const adminGroups = await page.evaluate(async () => (await (await fetch('/api/invoke', { method: 'POST', headers: { 'x-localclaude': '1' }, body: '{"ch":"groups:list","args":[]}' })).json()).value)
+    if (adminGroups.length) throw new Error('groups leaked: ' + JSON.stringify(adminGroups))
+    await api.updateSession(chat.id, { group: 'firmware' })
+    if ((await metaOf(chat.id)).group !== 'firmware') throw new Error('not in the group')
+    // a question of Claude's: a window that opens later still finds it, and the answer goes back
+    await api.send({ sessionId: chat.id, text: 'ask me something', attachments: [] })
+    const q = await until('the question', async () => (await api.chatActivity()).permissions.find((x) => x.sessionId === chat.id))
+    if (q.toolName !== 'AskUserQuestion' || q.input.questions.length !== 2) throw new Error('question: ' + JSON.stringify(q))
+    await api.respond(chat.id, q.requestId, { behavior: 'allow', updatedInput: { ...q.input, answers: { [q.input.questions[0].question]: 'Start a new block', [q.input.questions[1].question]: 'Units, COV increments' } } })
+    const said = (text) => until(text, async () => (await api.history(chat.id)).some((m) => m.parts.some((x) => x.kind === 'text' && x.text.includes(text))))
+    await said('You said: Start a new block; Units, COV increments')
+    await until('the card goes', () => events.some((e) => e.type === 'permission-cancel' && e.requestId === q.requestId))
+    // effort for this chat
+    await until('idle', async () => !(await api.isRunning(chat.id)))
+    await api.setEffort(chat.id, 'high')
+    await api.send({ sessionId: chat.id, text: 'what effort', attachments: [], suggest: true })
+    await said('Effort: high')
+    // suggestions: off for the message above unless the person's Photon lets them (it does)
+    const st = await until('a suggestion', async () => {
+      const x = await api.chatState(chat.id)
+      return x.suggestion && x
+    })
+    if (st.suggestion !== 'Now run the tests' || st.context?.percentage !== 12 || !st.commands?.length) throw new Error('state: ' + JSON.stringify(st))
+    // a long command moves to the background, and shows until it's stopped
+    await api.send({ sessionId: chat.id, text: 'long build', attachments: [] })
+    const task = await until('the task', async () => (await api.chatState(chat.id)).tasks.find((x) => x.status === 'running'))
+    if (!(await api.runInBackground(chat.id, task.toolUseId))) throw new Error('not moved')
+    await said('goes on in the background')
+    await until('idle again', async () => !(await api.isRunning(chat.id)))
+    if (!(await api.chatState(chat.id)).tasks.some((x) => x.id === task.id && x.background && x.status === 'running')) throw new Error('the background task isn’t listed')
+    await api.stopTask(chat.id, task.id)
+    await until('stopped', async () => (await api.chatState(chat.id)).tasks.some((x) => x.id === task.id && x.status === 'stopped'))
+    // a waiting message sent now
+    await api.send({ sessionId: chat.id, text: 'slow one', attachments: [] })
+    await api.send({ sessionId: chat.id, text: 'wait here', attachments: [] })
+    await api.send({ sessionId: chat.id, text: 'jump ahead', attachments: [] })
+    const queue = await api.queued(chat.id)
+    await api.sendNow(chat.id, queue.find((x) => x.text === 'jump ahead').id)
+    await said('Echo: wait here')
+    const order = (await api.history(chat.id)).filter((m) => m.role === 'user').map((m) => m.parts[0].text).slice(-3)
+    if (order.join('|') !== 'slow one|jump ahead|wait here') throw new Error('order: ' + order)
+    // a fork is theirs, and carries on by itself
+    await until('idle for the fork', async () => !(await api.isRunning(chat.id)))
+    const fork = await api.forkChat(chat.id)
+    await api.send({ sessionId: fork.id, text: 'in the fork', attachments: [] })
+    await until('the fork replies', async () => (await api.history(fork.id)).some((m) => m.parts.some((x) => x.kind === 'text' && x.text === 'Echo: in the fork')))
+    if ((await api.history(chat.id)).some((m) => m.parts.some((x) => x.kind === 'text' && x.text.includes('in the fork')))) throw new Error('the original changed')
+    // files of the chat's folder
+    const files = await api.searchFiles(chat.id, 'main.c')
+    if (files[0]?.path !== 'project-a/main.c') throw new Error('main.c not found: ' + JSON.stringify(files))
+    // put away: at the bottom of the web's list too, and the admin can switch it off
+    await api.updateSession(fork.id, { archived: true })
+    await ak.p.goto(BASE + '/')
+    await ak.p.waitForSelector('.side-section.closed[data-group="Archived"]')
+    await ak.p.click('[data-group="Archived"] .group-label')
+    await ak.p.waitForSelector('[data-group="Archived"] .session-item:has-text("(fork)")')
+    await ak.p.evaluate(async () => fetch('/api/invoke', { method: 'POST', headers: { 'x-localclaude': '1' }, body: JSON.stringify({ ch: 'settings:set', args: [{ vscode: { archiveAfter: 7, features: { vsFork: false } } }] }) }))
+    const mine = (await api.getSettings()).vscode
+    if (mine?.archiveAfter !== 7 || mine.features.vsFork !== false) throw new Error('settings: ' + JSON.stringify(mine))
+    if (process.env.LOCALCLAUDE_E2E_SHOTS) await ak.p.screenshot({ path: join(process.env.LOCALCLAUDE_E2E_SHOTS, 'web-archived.png') })
     // the photon command, built from its source, with the same key: it carries on that chat and lists it
     const cli = join(work, 'photon.mjs')
     await build({ entryPoints: [resolve('cli/src/photon.ts')], bundle: true, platform: 'node', format: 'esm', outfile: cli, logLevel: 'silent' })

@@ -6,7 +6,7 @@ import { basename, dirname, join } from 'node:path'
 import type { GitStatus } from '../shared/types'
 import { personEnv, runAsForPath, wrapCommand } from './runAs'
 
-function git(cwd: string, args: string[], timeout = 5000): Promise<string> {
+export function git(cwd: string, args: string[], timeout = 5000): Promise<string> {
   // separate Linux users: git in a person's folder runs as them (their repository's settings and hooks are theirs)
   const r = runAsForPath(cwd)
   const cmd = r ? wrapCommand(r, 'git', args, cwd) : { bin: 'git', args }

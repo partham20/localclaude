@@ -26,6 +26,9 @@ function groupLabel(ts: number): string {
   return d.toLocaleString(undefined, { month: 'long', year: 'numeric' })
 }
 
+/** the group of chats you put away */
+const ARCHIVED = 'Archived'
+
 const folderName = (p: string): string => p.split(/[\\/]/).filter(Boolean).pop() ?? p
 
 /** Sidebar width: drag its edge between these; double-click the edge for the default. */
@@ -144,6 +147,10 @@ export function Sidebar(props: {
   onExportChats: (ids: string[]) => void
   onRename: (id: string, title: string) => void
   onPin: (id: string, pinned: boolean) => void
+  /** the archive and the marks on chats you haven't opened since Claude finished (both also in VS Code) */
+  marks: { archive: boolean; unread: boolean }
+  onArchive: (id: string, archived: boolean) => void
+  onUnread: (id: string, unread: boolean) => void
   onExportChat: (id: string) => void
   /** open a chat found by searching inside messages, with the find bar showing the query */
   onOpenSearchHit: (id: string, query: string) => void
@@ -179,6 +186,7 @@ export function Sidebar(props: {
   const [editing, setEditing] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const [prefs, setPrefs] = useState(loadPrefs)
+  const archiveOn = props.marks.archive
   const [hits, setHits] = useState<ChatSearchHit[]>([])
   const [showAll, setShowAll] = useState<Record<string, boolean>>({})
   const [selected, setSelected] = useState<string[]>([])
@@ -218,7 +226,7 @@ export function Sidebar(props: {
   // While searching, every section is open so nothing is hidden.
   const isOpen = (label: string): boolean => {
     // by date, older months start collapsed; folders and projects start open
-    const collapsedByDefault = prefs.groupBy === 'date' && !RECENT.includes(label) && label !== 'Pinned'
+    const collapsedByDefault = label === ARCHIVED || (prefs.groupBy === 'date' && !phone && !RECENT.includes(label) && label !== 'Pinned')
     return searching || !(prefs.collapsed[label] ?? collapsedByDefault)
   }
   const toggle = (label: string): void => update({ ...prefs, collapsed: { ...prefs.collapsed, [label]: isOpen(label) } })
@@ -226,11 +234,12 @@ export function Sidebar(props: {
   const { pinnedChats, pinnedProjects, groups } = useMemo(() => {
     const f = filter.trim().toLowerCase()
     const match = (s: SessionMeta): boolean => !f || s.title.toLowerCase().includes(f) || s.cwd.toLowerCase().includes(f)
-    const pinnedChats = props.sessions.filter((s) => s.pinned && match(s))
+    const away = (s: SessionMeta): boolean => archiveOn && !!s.archived
+    const pinnedChats = props.sessions.filter((s) => s.pinned && !away(s) && match(s))
     const pinnedProjects = props.projects.filter((p) => p.pinned && (!f || p.name.toLowerCase().includes(f)))
     // designs live on the Design page; they show here when pinned or found by searching
     const recent = props.sessions
-      .filter((s) => !s.pinned && match(s) && !(prefs.hideProjectChats && s.projectId && !f) && !(s.design && !f))
+      .filter((s) => !s.pinned && !away(s) && match(s) && !(prefs.hideProjectChats && s.projectId && !f) && !(s.design && !f))
       .sort((a, b) => b.updatedAt - a.updatedAt)
     const out: Group[] = []
     if (phone) {
@@ -260,8 +269,11 @@ export function Sidebar(props: {
         g.items.push(s)
       }
     }
+    // put away, folded at the bottom
+    const archived = props.sessions.filter((s) => away(s) && match(s)).sort((a, b) => b.updatedAt - a.updatedAt)
+    if (archived.length) out.push({ key: ARCHIVED, label: ARCHIVED, items: archived })
     return { pinnedChats, pinnedProjects, groups: out }
-  }, [props.sessions, props.projects, filter, prefs.hideProjectChats, prefs.groupBy, phone])
+  }, [props.sessions, props.projects, filter, prefs.hideProjectChats, prefs.groupBy, phone, archiveOn])
 
   // chats found only inside their messages (title matches are already listed above)
   const shownIds = new Set([...pinnedChats.map((s) => s.id), ...groups.flatMap((g) => g.items.map((s) => s.id))])
@@ -359,10 +371,11 @@ export function Sidebar(props: {
     const pend = props.pending[s.id]
     const proj = projectName(s.projectId)
     const isSel = live.includes(s.id)
+    const unread = props.marks.unread && !!s.unread && s.id !== props.activeId
     return (
       <div
         key={s.id}
-        className={'session-item' + (s.id === props.activeId && !selecting ? ' active' : '') + (isSel ? ' selected' : '')}
+        className={'session-item' + (unread ? ' unread' : '') + (s.id === props.activeId && !selecting ? ' active' : '') + (isSel ? ' selected' : '')}
         onClick={(e) => clickChat(e, s.id)}
         onMouseDown={(e) => e.shiftKey && e.preventDefault()}
         draggable={editing !== s.id}
@@ -372,7 +385,7 @@ export function Sidebar(props: {
         {selecting ? (
           <span className={'select-box' + (isSel ? ' on' : '')}>{isSel ? '✓' : ''}</span>
         ) : (
-          <span className={'item-dot' + (busy ? ' busy' : '')} aria-hidden />
+          <span className={'item-dot' + (busy ? ' busy' : unread ? ' unread' : '')} aria-hidden />
         )}
         {editing === s.id ? (
           <input
@@ -441,6 +454,8 @@ export function Sidebar(props: {
                       setEditing(s.id)
                     }
                   },
+                  ...(archiveOn && !busy ? [{ key: 'archive', label: s.archived ? 'Take out of the archive' : 'Archive', onSelect: () => props.onArchive(s.id, !s.archived) }] : []),
+                  ...(props.marks.unread && s.id !== props.activeId ? [{ key: 'unread', label: s.unread ? 'Mark as read' : 'Mark as unread', onSelect: () => props.onUnread(s.id, !s.unread) }] : []),
                   { key: 'export', label: 'Export as Markdown…', onSelect: () => props.onExportChat(s.id) },
                   ...(api.isWeb && webUser ? [{ key: 'share', label: 'Share…', onSelect: () => location.assign(`/chats/${encodeURIComponent(s.id)}/share`) }] : []),
                   ...(proj && s.projectId ? [{ key: 'proj', label: `Open project “${proj}”`, onSelect: () => props.onOpenProject(s.projectId!) }] : []),

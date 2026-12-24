@@ -35,6 +35,7 @@ import type { PersonalContext } from '../agent'
 import type { AgentEvent, AppSettings, McpServerEntry, MemoryItem, PlanUsage, Project } from '../../shared/types'
 import { newTotpSecret, otpauthUrl, verifyTotp } from './totp'
 import { cleanVoiceChat } from '../../shared/voiceChat'
+import { archiveDays, cleanGroups, cleanVscode } from '../../shared/vscode'
 import { SyncKeys, SyncTombstones } from './sync'
 import { clientKind, clientLabel, ConnectCodes, destination, handBack, isEditorLink, keyName, parseAsk, type ConnectAsk } from './connect'
 import { CODEX_FEATURES } from '../../shared/codex'
@@ -65,7 +66,7 @@ export interface PersonalStore {
 }
 
 /** Settings each person keeps for themselves; the rest are the server's and only an admin changes them. */
-export const PERSONAL_SETTINGS = new Set<keyof AppSettings>(['theme', 'replyFont', 'uiFont', 'appearance', 'keybindings', 'userName', 'userAvatar', 'defaultModel', 'defaultPermissionMode', 'showAllChats', 'voiceLanguage', 'voiceProvider', 'voiceChat', 'codex', 'hiddenEngines', 'effort', 'claudeThinking', 'webSearch'])
+export const PERSONAL_SETTINGS = new Set<keyof AppSettings>(['theme', 'replyFont', 'uiFont', 'appearance', 'keybindings', 'userName', 'userAvatar', 'defaultModel', 'defaultPermissionMode', 'showAllChats', 'voiceLanguage', 'voiceProvider', 'voiceChat', 'codex', 'hiddenEngines', 'effort', 'claudeThinking', 'webSearch', 'vscode', 'chatGroups'])
 
 /** Settings with others on top, the coding-agent switches merged one by one (an admin's off wins). */
 function cleanCodex(v: unknown): AppSettings['codex'] {
@@ -570,8 +571,10 @@ export class WebServer {
   }
 
   /** A chat as someone it's shared with sees it: who shared it, and whether they can send in it. */
-  private annotate<T extends { id: string }>(meta: T, userId: string): T & { shared?: { by: string; level: ShareLevel }; ownedBy?: string } {
-    if (this.chatOwner(meta.id) === userId) return meta
+  private annotate<T extends { id: string }>(full: T, userId: string): T & { shared?: { by: string; level: ShareLevel }; ownedBy?: string } {
+    if (this.chatOwner(full.id) === userId) return full
+    // the owner's own groups, archive and unread marks are theirs alone
+    const meta: T = { ...full, group: undefined, archived: undefined, unread: undefined }
     const owner = this.auth.getUser(this.chatOwner(meta.id))
     const name = owner?.name || owner?.username || 'someone'
     // a super admin looking at someone else's chat: whose it is (they can do everything with it)
@@ -661,6 +664,13 @@ export class WebServer {
       await this.o.handlers.get('chat:setMode')?.(meta.id, mode)
       meta.permissionMode = mode
     }
+  }
+
+  /** After how many days without activity someone's chat archives itself (their Settings → VS Code; 0: never). */
+  archiveDaysFor(chatId: string): number {
+    const user = this.auth.getUser(this.chatOwner(chatId))
+    if (!user || !this.o.personal) return 0
+    return archiveDays(this.o.personal.getUserSettings(user.id).vscode, this.accessFor(user).features)
   }
 
   /** What's on for someone on a device (Admin → Features). */
@@ -773,6 +783,8 @@ export class WebServer {
       if (user.role === 'guest' && isUnattendedMode(mine.defaultPermissionMode)) delete mine.defaultPermissionMode
       // only the known switches, as true or false
       if ('codex' in mine) mine.codex = cleanCodex(mine.codex)
+      if ('vscode' in mine) mine.vscode = cleanVscode(mine.vscode)
+      if ('chatGroups' in mine) mine.chatGroups = cleanGroups(mine.chatGroups)
       if ('voiceChat' in mine) mine.voiceChat = cleanVoiceChat(mine.voiceChat)
       // Claude's effort, thinking and web search: only the values Photon knows
       if ('effort' in mine && !['', 'low', 'medium', 'high', 'xhigh', 'max'].includes(String(mine.effort))) delete mine.effort
@@ -789,6 +801,13 @@ export class WebServer {
       if (Object.keys(mine).length) p.setUserSettings(user.id, mine)
       const base = Object.keys(patch).length && user.role === 'admin' ? await this.o.handlers.get('settings:set')!(patch) : await this.o.handlers.get('settings:get')!()
       return { value: this.settingsFor(user, base as AppSettings), serverChange: !!Object.keys(patch).length && user.role === 'admin' }
+    }
+    // each person's own groups of chats (VS Code's Chats list)
+    if (ch === 'groups:list') return { value: cleanGroups(p.getUserSettings(user.id).chatGroups) }
+    if (ch === 'groups:save') {
+      const groups = cleanGroups(args[0])
+      p.setUserSettings(user.id, { chatGroups: groups })
+      return { value: groups }
     }
     // scheduled tasks are each person's own: the server says whose (and from which device)
     if (ch.startsWith('schedules:')) {
@@ -3232,6 +3251,11 @@ export class WebServer {
         // their synced desktops get it now (it had no owner when it was made)
         this.tellSyncListeners({ sessionId: meta.id })
       }
+    }
+    // a copy of a chat is its maker's, like a new one
+    if (ch === 'chat:fork' && value && typeof value === 'object' && typeof (value as { id?: unknown }).id === 'string') {
+      this.owners.set((value as { id: string }).id, user.id)
+      this.tellSyncListeners({ sessionId: (value as { id: string }).id })
     }
     if (ch === 'sessions:delete' && typeof args[0] === 'string') {
       // synced desktops delete it too

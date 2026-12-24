@@ -2,6 +2,7 @@
 // Features). The server checks every call against what's on for the caller, and the app hides what's
 // off. The desktop app has no accounts, so everything is on there.
 import type { GuardMode } from './guard'
+import { VS_FEATURES, type VsKey } from './vscode'
 
 export type FeatureKey =
   | 'voice'
@@ -45,8 +46,9 @@ export type FeatureKey =
   | 'followUps'
   | 'appPreview'
   | 'appUpdates'
+  | VsKey
 
-export type FeatureGroup = 'chat' | 'content' | 'tools' | 'agent' | 'app' | 'safety'
+export type FeatureGroup = 'chat' | 'content' | 'tools' | 'agent' | 'vscode' | 'app' | 'safety'
 
 export interface FeatureInfo {
   key: FeatureKey
@@ -61,6 +63,7 @@ export const FEATURE_GROUPS: { id: FeatureGroup; label: string }[] = [
   { id: 'content', label: 'Projects, memory and what Claude makes' },
   { id: 'tools', label: 'Tools Claude can use' },
   { id: 'agent', label: 'Coding agent' },
+  { id: 'vscode', label: 'Photon in VS Code' },
   { id: 'app', label: 'Desktop app' },
   { id: 'safety', label: 'Safety' }
 ]
@@ -131,6 +134,8 @@ export const FEATURES: FeatureInfo[] = [
   { key: 'agentsMd', label: 'Read AGENTS.md', hint: 'Claude Code chats following the folder’s AGENTS.md', group: 'agent' },
   { key: 'followUps', label: 'Follow-ups and scheduled chats', hint: 'Claude scheduling its own follow-ups, and scheduled tasks carrying on in one chat', group: 'agent' },
   { key: 'appPreview', label: 'Comment on your running app', hint: 'The app preview beside the chat, with notes for Claude', group: 'agent' },
+  // Photon in VS Code: each person also has these in Settings → VS Code, and each VS Code in its own settings
+  ...VS_FEATURES.map((f): FeatureInfo => ({ key: f.key, label: f.label, hint: f.hint + (f.default ? '' : ' (off until each person switches it on)'), group: 'vscode' })),
   {
     key: 'appUpdates',
     label: 'Updating the desktop app',

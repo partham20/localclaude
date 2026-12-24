@@ -175,6 +175,11 @@ export class ChatSyncSide {
       additionalDirs,
       permissionMode,
       artifactCount: artifacts.length,
+      // each side keeps its own groups, archive, unread marks and effort
+      group: existing?.group,
+      archived: existing?.archived,
+      unread: existing?.unread,
+      effort: existing?.effort,
       createdAt: num(inc.createdAt) ?? existing?.createdAt ?? Date.now(),
       updatedAt: Math.max(num(inc.updatedAt) ?? Date.now(), existing?.updatedAt ?? 0)
     }
