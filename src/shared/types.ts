@@ -180,6 +180,12 @@ export interface AppSettings {
   obsidianSyncMemory: boolean
   /** Photon's folder inside the vault */
   obsidianFolder: string
+  /**
+   * search knowledge (project files, linked folders, the vault) by meaning as well as by words: a small
+   * multilingual model on this computer works out each passage's meaning in the background (off: nothing
+   * is downloaded or loaded)
+   */
+  knowledgeMeaning?: boolean
   /** what Claude calls you (shown in the sidebar too); '' = the name from your email */
   userName: string
   /** your profile picture in the sidebar: a small data: URL ('' = your initial) */
@@ -553,6 +559,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   obsidianSyncChats: false,
   obsidianSyncMemory: false,
   obsidianFolder: 'LocalClaude',
+  knowledgeMeaning: false,
   userName: '',
   userAvatar: '',
   remoteSpawn: 'same-dir',
@@ -797,6 +804,29 @@ export interface VaultStatus {
   passages?: number
   /** more files than are indexed */
   more?: boolean
+  /** search by meaning (for all knowledge, not only the vault) */
+  meaning?: MeaningStatus
+}
+
+/** Search by meaning: how far it has got, and what it costs (Settings → Obsidian). */
+export interface MeaningStatus {
+  /** off: switched off; loading: downloading (first time) or loading the model; indexing: working through passages */
+  state: 'off' | 'loading' | 'indexing' | 'ready' | 'error'
+  /** passages whose meaning is known, of all passages in the knowledge searched so far */
+  done: number
+  total: number
+  /** download progress, 0–1 */
+  progress?: number
+  /** passages a second while indexing (one CPU thread) */
+  perSecond?: number
+  /** the model's files on disk, in MB */
+  modelMB?: number
+  /** what loading the model added to Photon's memory, and Photon's memory now, in MB */
+  modelMemoryMB?: number
+  memoryMB?: number
+  /** the meanings kept on disk, in MB */
+  storeMB?: number
+  error?: string
 }
 
 // ---------------------------------------------------------------- backups

@@ -68,6 +68,7 @@ import { codexOn, isLocalUrl } from '../shared/codex'
 import { testMcpServer } from './mcpCheck'
 import { IMAGE_EXT, sniffImageType, thumbnail } from './images'
 import { KnowledgeService } from './knowledge'
+import { Meaning } from './meaning'
 import { fakeRemoteCommand } from './fakeRemote'
 import { RemoteControl } from './remoteControl'
 import { captureMainProcess, log, logFile } from './log'
@@ -617,6 +618,11 @@ function registerIpc(): void {
     // a newly linked (or switched on) vault starts indexing in the background, so the first search is quick
     if (activeVault(s) && (s.obsidianVault !== before.obsidianVault || !before.obsidianEnabled)) warmVault()
     if (s.obsidianSyncMemory && (!before.obsidianSyncMemory || !before.obsidianEnabled)) vaultSync.memoryChanged()
+    // search by meaning switched on (load the model, work through what's indexed) or off (let it go)
+    if (!!s.knowledgeMeaning !== !!before.knowledgeMeaning) {
+      meaning.changed()
+      if (s.knowledgeMeaning) warmVault()
+    }
     // Only settings that change how Claude Code runs need idle chats to restart.
     if (Object.keys(patch).some((k) => !UI_ONLY_SETTINGS.has(k as keyof AppSettings))) manager.restartIdle()
     // what chats bill (Console key or subscription) must reach busy chats too, after their turn
@@ -991,11 +997,12 @@ function registerIpc(): void {
   handle('obsidian:vaults', () => detectVaults())
   handle('obsidian:status', async (): Promise<VaultStatus> => {
     const { obsidianVault: v, obsidianEnabled } = store.getSettings()
-    if (!v) return { linked: false }
-    if (!obsidianEnabled) return { linked: true, name: basename(v), off: true }
-    if (!existsSync(v)) return { linked: true, name: basename(v), missing: true }
+    const m = { meaning: meaning.status() }
+    if (!v) return { linked: false, ...m }
+    if (!obsidianEnabled) return { linked: true, name: basename(v), off: true, ...m }
+    if (!existsSync(v)) return { linked: true, name: basename(v), missing: true, ...m }
     const { index, more } = await knowledge.folder(v, `Obsidian vault ${basename(v)}`)
-    return { linked: true, name: basename(v), files: index.docs.length, passages: index.size, more }
+    return { linked: true, name: basename(v), files: index.docs.length, passages: index.size, more, meaning: meaning.status() }
   })
   handle('obsidian:open', (path?: string) => {
     const target = path || store.getSettings().obsidianVault
@@ -1294,7 +1301,13 @@ const remote = new RemoteControl(
 )
 
 // ---- knowledge: searchable project files, linked folders and the Obsidian vault
-const knowledge = new KnowledgeService()
+// search by meaning (off unless switched on): its model and the passages' meanings live in models/
+const meaning = new Meaning({
+  cacheDir: join(app.getPath('userData'), 'models'),
+  enabled: () => store.lock.ok && !!store.getSettings().knowledgeMeaning
+})
+// the text of PDFs and Office files is kept between runs, so a restart doesn't read them all again
+const knowledge = new KnowledgeService({ cacheDir: join(app.getPath('userData'), 'knowledge-cache'), meaning })
 let vaultSync: VaultSync
 
 function warmVault(): void {
@@ -1313,6 +1326,8 @@ function syncToVault(e: AgentEvent): void {
 const UI_ONLY_SETTINGS = new Set<keyof AppSettings>([
   'userAvatar',
   'appUpdates',
+  // read at each search, so chats needn't restart
+  'knowledgeMeaning',
   // DeepSeek Harness: new chats' engine and model, and effort, which is applied before each prompt
   'defaultEngine',
   'deepseekModel',
@@ -1531,6 +1546,7 @@ if (SERVER) process.on('SIGTERM', () => app.quit())
 
 app.on('before-quit', () => {
   remote.stop()
+  knowledge.saveText()
   chatSync?.stop()
   manager?.shutdownAll()
   terminals.closeAll()

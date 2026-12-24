@@ -30,7 +30,7 @@ Everything runs and is stored **on this machine only**. Chats, settings and MCP 
 | Gemini CLI and Codex | Two more harnesses: chats can run on Google's [Gemini CLI](https://github.com/google-gemini/gemini-cli) (Gemini models, with a Gemini API key or Vertex AI) or OpenAI's [Codex](https://github.com/openai/codex) (with your ChatGPT plan or an OpenAI API key). Photon installs the version it was tested with and tells you when a newer one is out. See [Gemini CLI and Codex](#gemini-cli-and-codex) |
 | Coding agent extras | Codex-style extras, each on or off in **Settings → Coding agent** (an admin can switch one off for you): several tries at once in separate worktrees, commit, push and open a pull request from a chat, a review button, an OS sandbox for Claude's commands, AGENTS.md, follow-ups Claude schedules itself, and comments on your running app. The same page picks which harnesses show in the model menu |
 | Projects | Group chats with shared instructions, knowledge, memory and a working folder. Knowledge files can be PDFs, Word, PowerPoint and Excel files, notes, code or data; when there's too much to send with every message Claude searches it instead. Link a folder (like part of your Obsidian vault) and it stays in sync. The project page shows how much of Claude's context it uses and shows its artifacts in a row of cards and its chats grouped by what needs you (Waiting on you, Working, Idle). Each project has its own icon and colour |
-| Obsidian | Link your vault (found automatically) and it becomes Photon's knowledge store: Claude searches and reads your notes in any chat, saves notes when you ask, and your chats (with images) and memory are kept as notes. One switch in Settings → Obsidian turns it all off without unlinking |
+| Obsidian | Link your vault (found automatically) and it becomes Photon's knowledge store: Claude searches and reads your notes in any chat, saves notes when you ask, and your chats (with images) and memory are kept as notes. One switch in Settings → Obsidian turns it all off without unlinking. Optional search by meaning (off by default) adds a small multilingual model so searches also find passages that say the same thing in other words or languages |
 | Files changed | A side panel lists every file Claude edited in the chat with its diffs, open it (or in VS Code), and undo the changes |
 | Terminal | **Ctrl+`** (⌘` on a Mac) opens a terminal under the chat, in the chat's folder: your own shell (PowerShell on Windows), with tabs for more. Hiding the panel keeps the shells running and their output; a tab's ✕ stops it. In the browser version it's a shell on the server, so only admins get it (each sees only their own), and opening one goes in the audit log |
 | Tasks, git and worktrees | Claude's task list shows above the reply box while it works. The header shows the folder's git branch and uncommitted changes; a new chat can work in its own git worktree on a new branch |
@@ -445,7 +445,8 @@ src/main/memory.ts      memory tool
 src/main/chatSearch.ts  full-text chat search (sidebar and Claude's tool)
 src/main/images.ts      images kept with chats, thumbnails
 src/main/extract.ts     text from PDF, Word, PowerPoint and Excel files
-src/main/knowledge.ts   searchable knowledge (BM25) and its tools
+src/main/knowledge.ts   searchable knowledge (BM25, Tamil/Indic-aware) and its tools
+src/main/meaning.ts     optional search by meaning (multilingual-e5-small, background indexing)
 src/main/obsidian.ts    vault detection, chats and memory as notes
 src/main/backup.ts      password-protected and automatic backups
 src/main/exporter.ts    Markdown/ZIP exports and import

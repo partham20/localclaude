@@ -36,9 +36,10 @@ export interface FeatureExplained {
  */
 export const ROLE_DEFAULTS: Record<Role, Partial<FeatureMap>> = {
   // people's own skills, plugins and connectors: off until an admin turns them on for a role, person or device
+  // search by meaning: admins only, until an admin turns it on for others
   admin: { ownExtensions: false },
-  member: { ownExtensions: false },
-  guest: { ownExtensions: false, projects: false, memory: false, export: false, sharing: false, fullAccess: false, terminal: false, scheduled: false, design: false, voiceGemini: false, voiceGroq: false, voiceServer: false, voiceChatGemini: false, voiceChatServer: false, companyEngine: false, followUps: false, pullRequests: false, attempts: false }
+  member: { ownExtensions: false, meaningSearch: false },
+  guest: { ownExtensions: false, meaningSearch: false, projects: false, memory: false, export: false, sharing: false, fullAccess: false, terminal: false, scheduled: false, design: false, voiceGemini: false, voiceGroq: false, voiceServer: false, voiceChatGemini: false, voiceChatServer: false, companyEngine: false, followUps: false, pullRequests: false, attempts: false }
 }
 
 const GUARDS = new Set(['', 'ask', 'block', 'off'])
@@ -285,6 +286,7 @@ export function settingsOverlay(access: FeatureAccess): Partial<AppSettings> {
   if (!f.chrome) o.chromeIntegration = false
   if (!f.computerUse) o.computerUse = false
   if (!f.obsidian) o.obsidianEnabled = false
+  if (!f.meaningSearch) o.knowledgeMeaning = false
   if (!f.connectors) o.mcpServers = {}
   if (access.guard) o.commandGuard = access.guard
   // coding-agent extras that are off for them: off whatever their own setting says

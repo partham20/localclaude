@@ -133,6 +133,7 @@ const STATIC: SettingEntry[] = [
   e('obsidian', 'Keep chats as notes', 'Each chat is saved in the vault.', { feature: 'obsidian' }),
   e('obsidian', 'Keep memory as a note', 'What Claude remembers, as a note in the vault.', { feature: 'obsidian' }),
   e('obsidian', 'Photon’s folder in the vault', 'Where Photon keeps its notes in the vault.', { feature: 'obsidian' }),
+  e('obsidian', 'Also search knowledge by meaning', 'Find passages that mean the same in other words or languages.', { keywords: 'semantic embeddings rag vector tamil', feature: 'meaningSearch' }),
 
   // Backups
   e('backups', 'Back up automatically', 'A new backup every day or week while Photon is open.', { keywords: 'automatic schedule' }),
