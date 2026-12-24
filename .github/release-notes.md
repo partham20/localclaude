@@ -1,6 +1,11 @@
 Photon for Windows, macOS and Linux: your Photon account in its own window, with the same sign-in as the website, the phone app and VS Code. See the [README](https://github.com/partham20/localclaude#readme) for everything it does.
 
-## What's new in 1.35.1
+## What's new in 1.35.2
+
+- **Photon for VS Code 0.7.0.** Rewind to before one of your messages: the chat, the files, or both. The chat's header counts what Claude changed and opens every file in one diff tab, and an edit can be seen on the whole file before you allow it. "Fix with Photon" is in the light bulb on errors and warnings, typing @ finds files, folders and changed files can be added with a right-click, and a chat can be saved as Markdown.
+- The server is the same as in 1.35.0, so a server on 1.35.0 needs no update.
+
+## In 1.35.1
 
 - **Photon for VS Code 0.6.0.** Focus view (Ctrl+Alt+F) leaves only your messages and the replies. Ctrl+F finds in the chat, and keys go to the next message or chat. Under a reply you can bookmark it, fork the chat from there, or try again; select words to quote them. The model menu has the effort for each chat, and subagents and long commands show above the reply box, where you can move them to the background or stop them. Notifications and a suggested next message are there too, off until you switch them on.
 - The server is the same as in 1.35.0, so a server on 1.35.0 needs no update.

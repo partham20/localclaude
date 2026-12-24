@@ -83,8 +83,32 @@ const CALLS = new Set([
   'stopTask',
   // going back to before a message (Try again)
   'rewindPreview',
-  'rewind'
+  'rewind',
+  // typing @
+  'searchFiles'
 ])
+
+/** a file Claude changed: the lines around its edits, before and after */
+interface Changed {
+  path: string
+  before: string
+  after: string
+}
+
+/** The whole file with Claude's edit made, when the edit fits the file as it is here. */
+export function withEdit(text: string, input: unknown): string | null {
+  const i = (input ?? {}) as Record<string, unknown>
+  if (typeof i.content === 'string') return i.content
+  const crlf = text.includes('\r\n')
+  let out = crlf ? text.replace(/\r\n/g, '\n') : text
+  for (const e of (Array.isArray(i.edits) ? i.edits : [i]) as Record<string, unknown>[]) {
+    const [from, to] = [e?.old_string ?? e?.oldString, e?.new_string ?? e?.newString]
+    if (typeof from !== 'string' || typeof to !== 'string' || !from || !out.includes(from)) return null
+    // a function, so "$&" in the new text stays as it is
+    out = e.replace_all ? out.split(from).join(to) : out.replace(from, () => to)
+  }
+  return crlf ? out.replace(/\n/g, '\r\n') : out
+}
 
 /** a reply marked in a chat (see webview/bridge.ts), kept on this computer */
 interface Bookmark {
@@ -137,6 +161,12 @@ type FromView =
   | { type: 'width'; width: string }
   | { type: 'settings' }
   | { type: 'addDropped'; list: string[] }
+  | { type: 'say'; text: string }
+  | { type: 'review'; title: string; files: Changed[] }
+  | { type: 'openProposed'; path: string; cwd?: string; before: string; after: string; input: unknown }
+  | { type: 'export'; title: string; text: string }
+  | { type: 'findFiles'; id: number; query: string; chat: boolean }
+  | { type: 'addPath'; path: string }
   | { type: 'bookmarks'; chatId: string }
   | { type: 'bookmark'; chatId: string; list: Bookmark[] }
 
@@ -227,6 +257,7 @@ class Photon implements vscode.WebviewPanelSerializer, vscode.UriHandler {
     void vscode.commands.executeCommand('setContext', 'photon.groups', this.look && on.vsGroups)
     void vscode.commands.executeCommand('setContext', 'photon.focusView', this.look && on.vsFocusView)
     void vscode.commands.executeCommand('setContext', 'photon.moveAround', this.look && on.vsMoveAround)
+    void vscode.commands.executeCommand('setContext', 'photon.editorActions', this.look && on.vsEditorActions)
   }
 
   /** a switch may have changed: tell the pages, and change design if it was that one */
@@ -872,15 +903,98 @@ class Photon implements vscode.WebviewPanelSerializer, vscode.UriHandler {
   /** a file, with its text when your Photon is on another machine and couldn't open it */
   private async fileRef(uri: vscode.Uri): Promise<Ref> {
     const path = pathOf(uri)
-    if (this.reaches(uri)) return { path }
+    if (this.reaches(uri)) {
+      const dir = await Promise.resolve(vscode.workspace.fs.stat(uri)).then((s) => !!(s.type & vscode.FileType.Directory), () => false)
+      return { path: dir ? path.replace(/[\\/]*$/, '/') : path }
+    }
     try {
       const stat = await vscode.workspace.fs.stat(uri)
-      if (stat.type & vscode.FileType.Directory || stat.size > MAX_FILE) return { path }
+      if (stat.type & vscode.FileType.Directory) return { path: path.replace(/[\\/]*$/, '/'), code: await this.tree(uri), lang: 'text' }
+      if (stat.size > MAX_FILE) return { path }
       const code = new TextDecoder().decode(await vscode.workspace.fs.readFile(uri))
       return code.includes('\0') ? { path } : { path, code, lang: /\.(\w+)$/.exec(path)?.[1] }
     } catch {
       return { path }
     }
+  }
+
+  /** what's in a folder your Photon can't look into: the names, two levels deep */
+  private async tree(uri: vscode.Uri, deep = 2, indent = ''): Promise<string> {
+    const lines: string[] = []
+    const all = (await vscode.workspace.fs.readDirectory(uri)).filter(([n]) => n !== '.git' && n !== 'node_modules').sort(([a, x], [b, y]) => (y & 2) - (x & 2) || a.localeCompare(b))
+    for (const [name, type] of all.slice(0, 100)) {
+      const dir = !!(type & vscode.FileType.Directory)
+      lines.push(`${indent}${name}${dir ? '/' : ''}`)
+      if (dir && deep > 1) {
+        const inside = await this.tree(vscode.Uri.joinPath(uri, name), deep - 1, indent + '  ').catch(() => '')
+        if (inside) lines.push(inside)
+      }
+    }
+    if (all.length > 100) lines.push(`${indent}… and ${all.length - 100} more`)
+    return lines.join('\n')
+  }
+
+  /** "Fix with Photon" on an error or a warning: the code around it and what's wrong, in the reply box */
+  async fix(uri: vscode.Uri, range: vscode.Range, problems: { line: number; message: string; source?: string }[]): Promise<void> {
+    const doc = await vscode.workspace.openTextDocument(uri)
+    const from = Math.max(0, range.start.line - 10)
+    const to = Math.min(doc.lineCount - 1, range.end.line + 10)
+    const ref: Ref = { path: pathOf(uri), lang: doc.languageId, lines: [from + 1, to + 1], code: doc.getText(new vscode.Range(from, 0, to, doc.lineAt(to).text.length)) }
+    const said = problems.slice(0, 10).map((p) => `- Line ${p.line}: ${p.message.replace(/\s+/g, ' ').slice(0, 500)}${p.source ? ` (${p.source})` : ''}`)
+    const h = await this.target()
+    this.send(h, { type: 'insert', text: `Fix ${problems.length === 1 ? 'this problem' : 'these problems'}:\n${said.join('\n')}` })
+    h.pending.push(ref)
+    this.flush(h)
+  }
+
+  /** files of the folder open here, for typing @: when the chat's own folder is another machine's, or there's no chat yet */
+  private async findHere(query: string, chat: boolean): Promise<Ref[]> {
+    if (!this.switches().vsMentions && chat) return []
+    const root = vscode.workspace.workspaceFolders?.[0]?.uri
+    // Photon has the same files: it finds them itself, and knows what git ignores
+    if (!root || (chat && this.reaches(root))) return []
+    const letters = query.split(/[\\/]/).pop()!.replace(/[^\w.\- ]/g, '')
+    // both cases: these patterns tell them apart on Linux
+    const glob = letters.replace(/[a-z]/gi, (c) => `[${c.toLowerCase()}${c.toUpperCase()}]`)
+    const uris = await vscode.workspace.findFiles(`**/*${glob}*`, '**/{node_modules,.git,dist,build,out,target}/**', 60)
+    const q = query.toLowerCase()
+    return uris
+      .map((u) => ({ path: pathOf(u), name: pathOf(u).split(/[\\/]/).pop()!.toLowerCase() }))
+      .sort((a, b) => Number(b.name.startsWith(q)) - Number(a.name.startsWith(q)) || a.path.length - b.path.length)
+      .map(({ path }) => ({ path }))
+  }
+
+  /** every changed file in one tab, or one at a time where VS Code is too old for that */
+  private async review(host: Host, title: string, files: Changed[]): Promise<void> {
+    const list = files.slice(0, 200).map((f) => {
+      const name = f.path.split(/[\\/]/).pop() || 'file'
+      return { f, name, before: this.diffs.put(f.before, name), after: this.diffs.put(f.after, name) }
+    })
+    if (list.length > 1) {
+      try {
+        // this one opens where you are, so go to the column beside the chat first
+        if (host.panel) {
+          const chatFirst = (host.panel.viewColumn ?? 1) === 1
+          await vscode.commands.executeCommand(!chatFirst ? 'workbench.action.focusFirstEditorGroup' : (vscode.window.tabGroups?.all.length ?? 1) > 1 ? 'workbench.action.focusSecondEditorGroup' : 'workbench.action.newGroupRight')
+        }
+        await vscode.commands.executeCommand('vscode.changes', `Changes in ${title}`, list.map((x) => [vscode.Uri.from({ scheme: DIFF_SCHEME, path: x.f.path.replace(/\\/g, '/').replace(/^(?!\/)/, '/') }), x.before, x.after]))
+        return
+      } catch {
+        // VS Code before 1.86
+      }
+    }
+    const one = list.length === 1 ? list[0] : await vscode.window.showQuickPick(list.map((x) => ({ label: x.name, description: x.f.path, x })), { title: `Changes in ${title}`, placeHolder: 'Pick a file to see what changed' }).then((p) => p?.x)
+    if (one) await this.diff(host, one.before, one.after, `${one.name} (Photon’s edits)`)
+  }
+
+  /** where files and diffs open: next to the chat, in your own column when the chat has one to itself */
+  private besideChat(host: Host): vscode.ViewColumn | undefined {
+    if (!host.panel) return undefined
+    return (host.panel.viewColumn ?? 1) > 1 ? vscode.ViewColumn.One : vscode.ViewColumn.Beside
+  }
+
+  private diff(host: Host, before: vscode.Uri, after: vscode.Uri, title: string): Thenable<unknown> {
+    return vscode.commands.executeCommand('vscode.diff', before, after, title, { preview: true, viewColumn: this.besideChat(host) })
   }
 
   async addFiles(uris: vscode.Uri[]): Promise<void> {
@@ -941,7 +1055,8 @@ class Photon implements vscode.WebviewPanelSerializer, vscode.UriHandler {
       case 'showChats':
         return this.showChats()
       case 'badge':
-        if (host.view) host.view.badge = m.count ? { value: m.count, tooltip: `${m.count} ${m.count === 1 ? 'chat needs' : 'chats need'} you` } : undefined
+        // 0, not undefined: VS Code leaves the old number there otherwise
+        if (host.view && (m.count || host.view.badge)) host.view.badge = { value: m.count, tooltip: m.count ? `${m.count} ${m.count === 1 ? 'chat needs' : 'chats need'} you` : '' }
         return
       case 'bookmarks':
         return this.post(host, { type: 'bookmarks', chatId: m.chatId, list: this.bookmarks()[m.chatId] ?? [] })
@@ -1005,16 +1120,48 @@ class Photon implements vscode.WebviewPanelSerializer, vscode.UriHandler {
           return
         }
         const line = Math.max(0, (m.line ?? 1) - 1)
-        void vscode.window.showTextDocument(uri, { selection: new vscode.Range(line, 0, line, 0), preview: true, viewColumn: host.kind === 'tab' ? vscode.ViewColumn.Beside : undefined })
+        void vscode.window.showTextDocument(uri, { selection: new vscode.Range(line, 0, line, 0), preview: true, viewColumn: this.besideChat(host) })
         return
       }
       case 'openDiff': {
         const name = m.path.split(/[\\/]/).pop() || 'file'
         const before = this.diffs.put(m.before, name)
         const after = this.diffs.put(m.after, name)
-        void vscode.commands.executeCommand('vscode.diff', before, after, `${name} (Photon’s edit)`, { preview: true, viewColumn: host.kind === 'tab' ? vscode.ViewColumn.Beside : undefined })
+        void this.diff(host, before, after, `${name} (Photon’s edit)`)
         return
       }
+      case 'openProposed': {
+        // the whole file with the edit made when it's here, else the lines around it
+        const name = m.path.split(/[\\/]/).pop() || 'file'
+        const uri = await this.resolvePath(m.path, m.cwd)
+        const now = uri ? new TextDecoder().decode(await vscode.workspace.fs.readFile(uri)) : null
+        const then = now === null ? null : withEdit(now, m.input)
+        const [a, b] = uri && now !== null && then !== null ? [uri, this.diffs.put(then, name)] : [this.diffs.put(m.before, name), this.diffs.put(m.after, name)]
+        void this.diff(host, a, b, `${name} (Photon wants to change this)`)
+        return
+      }
+      case 'review':
+        return this.review(host, m.title, m.files)
+      case 'say':
+        void vscode.window.showInformationMessage(`Photon: ${m.text}`)
+        return
+      case 'export': {
+        const name = m.title.replace(/[\\/:*?"<>|\n]+/g, ' ').trim().slice(0, 80) || 'Chat'
+        const folder = vscode.workspace.workspaceFolders?.[0]?.uri
+        const to = await vscode.window.showSaveDialog({ defaultUri: folder ? vscode.Uri.joinPath(folder, `${name}.md`) : vscode.Uri.file(`${name}.md`), filters: { Markdown: ['md'] }, saveLabel: 'Export' })
+        if (!to) return
+        try {
+          await vscode.workspace.fs.writeFile(to, new TextEncoder().encode(m.text))
+          await vscode.window.showTextDocument(to, { preview: true, viewColumn: this.besideChat(host) })
+        } catch (e) {
+          void vscode.window.showErrorMessage(`Photon: couldn’t save the chat. ${(e as Error).message}`)
+        }
+        return
+      }
+      case 'findFiles':
+        return this.post(host, { type: 'found', id: m.id, list: await this.findHere(m.query, m.chat).catch(() => []) })
+      case 'addPath':
+        return this.addRefs(host, [await this.fileRef(this.uriFor(m.path))])
       case 'call': {
         const api = this.client?.api as unknown as Record<string, (...a: unknown[]) => Promise<unknown>> | undefined
         try {
@@ -1040,6 +1187,21 @@ class Photon implements vscode.WebviewPanelSerializer, vscode.UriHandler {
   dispose(): void {
     this.client?.close()
     this.stopEvents?.()
+  }
+}
+
+/** "Fix with Photon" in the light bulb on an error or a warning. */
+class Fixes implements vscode.CodeActionProvider {
+  constructor(private photon: Photon) {}
+  provideCodeActions(doc: vscode.TextDocument, _range: vscode.Range, ctx: vscode.CodeActionContext): vscode.CodeAction[] {
+    // errors and warnings, not hints
+    const list = ctx.diagnostics.filter((d) => d.severity <= vscode.DiagnosticSeverity.Warning)
+    if (!list.length || !this.photon.switches().vsEditorActions) return []
+    const a = new vscode.CodeAction('Fix with Photon', vscode.CodeActionKind.QuickFix)
+    a.diagnostics = list
+    const range = list.map((d) => d.range).reduce((x, y) => x.union(y))
+    a.command = { command: 'photon.fix', title: a.title, arguments: [doc.uri, range, list.map((d) => ({ line: d.range.start.line + 1, message: d.message, source: d.source }))] }
+    return [a]
   }
 }
 
@@ -1085,10 +1247,21 @@ export function activate(ctx: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('photon.previousPrompt', () => photon.inChat({ type: 'movePrompt', by: -1 })),
     vscode.commands.registerCommand('photon.history', () => photon.command('history')),
     vscode.commands.registerCommand('photon.askAboutSelection', () => photon.askAboutSelection()),
-    vscode.commands.registerCommand('photon.addFile', (uri?: vscode.Uri) => {
+    vscode.commands.registerCommand('photon.addFile', (uri?: vscode.Uri, all?: vscode.Uri[]) => {
       const file = uri ?? vscode.window.activeTextEditor?.document.uri
-      if (file) void photon.addFiles([file])
+      if (file) void photon.addFiles(all?.length ? all : [file])
     }),
+    vscode.commands.registerCommand('photon.addFolder', (uri?: vscode.Uri) => {
+      const folder = uri ?? vscode.workspace.workspaceFolders?.[0]?.uri
+      if (folder) void photon.addFiles([folder])
+    }),
+    // from Source Control: each changed file you picked
+    vscode.commands.registerCommand('photon.addChange', (...picked: { resourceUri?: vscode.Uri }[]) => {
+      const uris = picked.flatMap((r) => (r?.resourceUri ? [r.resourceUri] : []))
+      if (uris.length) void photon.addFiles(uris)
+    }),
+    vscode.commands.registerCommand('photon.fix', (uri?: vscode.Uri, range?: vscode.Range, problems?: Parameters<Photon['fix']>[2]) => (uri && range && problems ? photon.fix(uri, range, problems) : undefined)),
+    vscode.languages.registerCodeActionsProvider([{ scheme: 'file' }, { scheme: 'vscode-remote' }], new Fixes(photon), { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }),
     vscode.window.onDidChangeActiveTextEditor(() => photon.editorContext()),
     vscode.window.onDidChangeTextEditorSelection(() => photon.editorContext()),
     vscode.window.onDidChangeWindowState((w) => {

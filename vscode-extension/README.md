@@ -44,12 +44,19 @@ Settings → Photon → Check For Updates turns it off.
 - **Files and code.** The dashed chip adds the open file, or what's selected in it. **+** picks files, you can
   drag them in with Shift held, paste screenshots, or press **Ctrl+Alt+P** (⌘⌥P) in the editor to add the
   selection. When your Photon runs on another machine, a file from this computer goes along with its text.
+  Right-click a folder in the Explorer or a file in Source Control to add those.
+- **@** finds a file or folder by name while you type.
 - **/** at the start lists the chat's slash commands and your skills.
 - **While Claude works** you can keep typing: messages wait above the reply box, where you can edit, remove or
   send them at once. Stop gives them back to you.
 - **Replies.** Steps fold into one line that opens; edits are cards with **Open diff** for VS Code's diff editor;
   file names open the file. **Focus view** (**Ctrl+Alt+F**) hides all of that and leaves the words. Under a reply:
   copy, bookmark, fork the chat from there, and try again on the last one. Select words to quote them.
+- **What Claude changed.** The header counts the lines and files; press it to review them all in one tab. **Open
+  diff** on a question shows an edit on the whole file before you allow it.
+- **Rewind.** The arrow beside one of your messages goes back to before it: the chat, the files, or both.
+- **Fix with Photon** is in the light bulb on errors and warnings. It fills the reply box, and you send it.
+- **Export.** ⋯ → **Export as Markdown** saves the chat as a file.
 - **Moving around.** **Ctrl+F** finds in the chat. **Ctrl+Alt+↑/↓** go to your previous or next message,
   **Ctrl+Alt+[/]** to the previous or next chat in the list. (⌘ instead of Ctrl on a Mac.)
 - **Background work.** Subagents and long commands show above the reply box: move one to the background so the
@@ -68,7 +75,7 @@ Every part of the New Look can be switched off:
 Three start off: notifications when Claude finishes or needs you in a chat you aren't looking at, a suggested
 next message (Tab takes it; it uses a little of the plan after each reply), and auto-archive.
 
-Groups, archive, unread marks, Send now, fork, effort, background work and suggestions need Photon 1.35.0 or newer on the server; with an older one they
+Groups, archive, unread marks, Send now, fork, effort, background work, suggestions and @ need Photon 1.35.0 or newer on the server; with an older one they
 stay hidden and the rest works.
 
 The panel follows your VS Code theme (light, dark and high contrast) with Photon's terracotta accent. It

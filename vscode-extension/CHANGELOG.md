@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.7.0
+
+- **Rewind.** Point at one of your messages and press the arrow beside it: go back to before it in the chat, put the files Claude changed since then back, or both. Your message returns to the reply box.
+- **Review all changes.** The chat's header counts the lines and files Claude changed (+38 −12, 3 files). Press it to see every file in one diff tab (VS Code 1.86 or newer; an older one asks which file).
+- **See an edit before you allow it.** **Open diff** on the question shows the whole file with the edit made.
+- **Fix with Photon** in the light bulb on an error or a warning puts the problem and the code around it in the reply box.
+- **Type @** to find a file or folder of the chat's folder. Before a chat has started, or when your Photon runs on another machine, the files open in this window are there too.
+- **Add a folder** from the Explorer, or a changed file from Source Control (right-click).
+- **Export a chat** as Markdown, under ⋯.
+- Files and diffs open in the column next to the chat instead of a third one, and the number on the Photon icon goes away once nothing needs you.
+
+Finding files on the server with @ needs Photon 1.35.0 there.
+
 ## 0.6.0
 
 - **Focus view** (**Ctrl+Alt+F**, or ⋯ in the chat) hides the steps, edits and to-dos, so only your messages and Claude's replies show.

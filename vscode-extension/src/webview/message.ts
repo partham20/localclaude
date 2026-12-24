@@ -142,6 +142,36 @@ export function took(ms: number): string {
   return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`
 }
 
+/** An edit Claude made, for the count in the header and the review. */
+export const edits = (history: ChatMessage[]): ToolPart[] => history.flatMap((m) => m.parts.filter((p): p is ToolPart => p.kind === 'tool' && isEdit(p) && p.done && !p.isError))
+
+/** The "@…" you're typing: from where to where, and what's after the @. */
+export function mentionAt(text: string, caret: number): { from: number; query: string } | null {
+  const m = /(^|[\s(])@([^\s@"]*)$/.exec(text.slice(0, caret))
+  return m ? { from: caret - m[2].length - 1, query: m[2] } : null
+}
+
+/** The chat as Markdown: your messages, the replies, and one line for the steps between them. */
+export function toMarkdown(title: string, list: Turn[], date: (ts: number) => string): string {
+  const out = [`# ${title}`]
+  for (const t of list) {
+    if (t.user) {
+      const p = parseMessage(t.user.parts.map((x) => (x.kind === 'text' ? x.text : '')).join(''))
+      const names = p.refs.map((r) => `\`${r.path}${r.lines ? `:${r.lines[0]}-${r.lines[1]}` : ''}\``)
+      out.push(`## You, ${date(t.user.ts)}`, p.text, names.length ? `With: ${names.join(', ')}` : '')
+    }
+    if (!t.items.length) continue
+    out.push('## Claude')
+    for (const i of t.items) {
+      if (i.kind === 'text') out.push(i.text.trim())
+      else if (i.kind === 'steps') out.push(`*${stepsText(i.steps)}*`)
+      else if (i.kind === 'error') out.push(`> ${i.text.replace(/\n/g, '\n> ')}`)
+      else out.push(`*${summarize([i.tool])}*`)
+    }
+  }
+  return out.filter(Boolean).join('\n\n') + '\n'
+}
+
 /** The words of a reply, for Copy. */
 export const replyText = (t: Turn): string =>
   t.items

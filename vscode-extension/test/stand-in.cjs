@@ -150,10 +150,21 @@ exports.start = async function start({ ext, context, config = {}, key, folder, t
       constructor(a, b, c, d) {
         Object.assign(this, { start: { line: a, character: b }, end: { line: c, character: d } })
       }
+      union(o) {
+        return new api.Range(Math.min(this.start.line, o.start.line), 0, Math.max(this.end.line, o.end.line), 0)
+      }
     },
+    CodeActionKind: { QuickFix: 'quickfix' },
+    CodeAction: class {
+      constructor(title, kind) {
+        Object.assign(this, { title, kind })
+      }
+    },
+    DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 },
+    languages: { registerCodeActionsProvider: (_s, p) => ((vs.fixes = p), noop()) },
     FileType: { Unknown: 0, File: 1, Directory: 2 },
     StatusBarAlignment: { Left: 1, Right: 2 },
-    ViewColumn: { Active: -1, Beside: -2 },
+    ViewColumn: { Active: -1, Beside: -2, One: 1 },
     ConfigurationTarget: { Global: 1 },
     UIKind: { Desktop: 1, Web: 2 },
     env: { uiKind: 1, uriScheme: 'vscode', appName: 'Visual Studio Code', asExternalUri: async (u) => u, openExternal: async (u) => (vs.opened.push(String(u)), true) },
@@ -175,6 +186,8 @@ exports.start = async function start({ ext, context, config = {}, key, folder, t
       showWarningMessage: async (m) => void vs.said.push(m),
       showErrorMessage: async (m) => void vs.said.push(m),
       showOpenDialog: async () => vs.pick,
+      showSaveDialog: async (o) => (vs.saveAs ? Uri.file(vs.saveAs) : void vs.opened.push(o)),
+      showQuickPick: async (items) => (vs.offered = items)[0],
       showTextDocument: async (u, o) => void vs.opened.push({ path: u.path, line: o?.selection?.start.line }),
       createWebviewPanel: (_id, title) => {
         const s = spare.shift()
@@ -211,7 +224,17 @@ exports.start = async function start({ ext, context, config = {}, key, folder, t
       }),
       onDidChangeConfiguration: events.config.event,
       registerTextDocumentContentProvider: (scheme, p) => ((contentProviders[scheme] = p), noop()),
+      findFiles: async (glob) => {
+        const part = new RegExp(/\*\*\/\*(.*)\*$/.exec(glob)[1])
+        return fs.readdirSync(folder, { recursive: true }).filter((f) => part.test(path.basename(f)) && fs.statSync(path.join(folder, f)).isFile()).map((f) => Uri.file(path.join(folder, f)))
+      },
+      openTextDocument: async (u) => {
+        const lines = fs.readFileSync(u.path, 'utf8').split('\n')
+        return { uri: u, languageId: 'c', lineCount: lines.length, lineAt: (i) => ({ text: lines[i] }), getText: (r) => lines.slice(r.start.line, r.end.line + 1).join('\n') }
+      },
       fs: {
+        writeFile: async (u, b) => fs.writeFileSync(u.path, b),
+        readDirectory: async (u) => fs.readdirSync(u.path, { withFileTypes: true }).map((e) => [e.name, e.isDirectory() ? 2 : 1]),
         stat: async (u) => {
           const s = fs.statSync(u.path)
           return { type: s.isDirectory() ? 2 : 1, size: s.size }
@@ -225,7 +248,12 @@ exports.start = async function start({ ext, context, config = {}, key, folder, t
       executeCommand: async (id, ...args) => {
         vs.ran.push([id, ...args])
         if (id === 'setContext') return void (vs.contexts[args[0]] = args[1])
-        if (id === 'vscode.diff') return void vs.diffs.push({ before: contentProviders['photon-diff'].provideTextDocumentContent(args[0]), after: contentProviders['photon-diff'].provideTextDocumentContent(args[1]), title: args[2] })
+        const read = (u) => (u.scheme === 'file' ? fs.readFileSync(u.path, 'utf8') : contentProviders['photon-diff'].provideTextDocumentContent(u))
+        if (id === 'vscode.diff') return void vs.diffs.push({ before: read(args[0]), after: read(args[1]), title: args[2] })
+        if (id === 'vscode.changes') {
+          if (vs.old) throw new Error("command 'vscode.changes' not found")
+          return void (vs.changes = { title: args[0], files: args[1].map(([u, a, b]) => ({ path: u.path, before: read(a), after: read(b) })) })
+        }
         const focus = /^(photon\.\w+)\.focus$/.exec(id)
         if (focus) return void (await vs.view(focus[1]))
         return commands.get(id)?.(...args)

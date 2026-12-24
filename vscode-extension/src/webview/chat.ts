@@ -18,6 +18,7 @@ import type {
   ContextUsage,
   Effort,
   Engine,
+  FileMatch,
   ModelOption,
   PermissionModeUI,
   PermissionRequest,
@@ -36,7 +37,7 @@ import { closeFind, findAgain, finding, openFind } from './find'
 import { icons, mark } from './icons'
 import { esc, markdown } from './markdown'
 import { closeMenu, menuKey, menuTyping, openedBy, openMenu, type MenuItem } from './menu'
-import { composeText, parseMessage, refLabel, replyText, stepsText, took, turns, type Item, type Ref, type Turn } from './message'
+import { composeText, edits, mentionAt, parseMessage, refLabel, refToken, replyText, stepsText, toMarkdown, took, turns, type Item, type Ref, type Turn } from './message'
 import { base, diffRows, diffTable, field, langOf, todoList, toolIcon, type Tool } from './tools'
 
 const boot = window.PHOTON_PAGE ?? { host: 'tab', chatId: null }
@@ -303,6 +304,70 @@ async function tryAgain(b: HTMLElement): Promise<void> {
   ])
 }
 
+/** back to before one of your messages: the chat, the files Claude changed since, or both */
+async function rewindMenu(b: HTMLElement): Promise<void> {
+  const m = history.find((x) => x.id === b.dataset.rewind)
+  const id = chatId
+  if (!m || !id || running()) return
+  const p: RewindPreview = m.uuid ? await call<RewindPreview>('rewindPreview', id, m.id) : { canRewind: false }
+  const files = p.canRewind ? (p.filesChanged ?? []) : []
+  const n = `${files.length} file${files.length === 1 ? '' : 's'}`
+  const names = files.map(base).slice(0, 4).join(', ') + (files.length > 4 ? '…' : '')
+  const go = (code: boolean, conversation: boolean) => (): void =>
+    void (async () => {
+      const r = await call<{ ok: boolean; error?: string; text?: string; filesChanged?: number }>('rewind', id, { messageId: m.id, code, conversation, keep: false })
+      if (!r.ok) throw new Error(r.error ?? 'Couldn’t go back to that message.')
+      if (conversation && chatId === id) giveBack([textOf(m)])
+      if (code) post({ type: 'say', text: `${r.filesChanged ?? files.length} file${(r.filesChanged ?? files.length) === 1 ? '' : 's'} put back to before “${textOf(m).trim().slice(0, 50)}”.` })
+    })().catch(failed)
+  const section = 'Rewind to before this message'
+  openMenu(
+    b,
+    [
+      ...(files.length && m.forkAt ? [{ label: 'The chat and the files', hint: `Puts back ${n}: ${names}`, icon: icons.rewind, section, run: go(true, true) }] : []),
+      ...(m.forkAt ? [{ label: 'Only the chat', hint: 'Your message comes back to the reply box', icon: icons.history, section, run: go(false, true) }] : []),
+      ...(files.length ? [{ label: 'Only the files', hint: `Puts back ${n}: ${names}`, icon: icons.file, section, run: go(true, false) }] : [])
+    ],
+    { down: true }
+  )
+}
+
+/** everything Claude changed in this chat, file by file, for one diff tab */
+function review(): void {
+  const files = new Map<string, { path: string; before: string[]; after: string[] }>()
+  for (const p of edits(history)) {
+    const input = parsedInput(p)
+    const path = field(input, 'file_path', 'filePath', 'notebook_path', 'path')
+    if (!path) continue
+    const d = diffRows(p, input)
+    const f = files.get(path) ?? { path, before: [], after: [] }
+    f.before.push(d.before)
+    f.after.push(d.after)
+    files.set(path, f)
+  }
+  const join = (x: string[]): string => x.join('\n\n⋯\n\n')
+  if (files.size) post({ type: 'review', title: meta()?.title ?? 'this chat', files: [...files.values()].map((f) => ({ path: f.path, before: join(f.before), after: join(f.after) })) })
+}
+
+/** lines and files changed so far; worked out again only when the chat has moved on */
+let countedFor: ChatMessage[] | undefined
+let counted = { adds: 0, dels: 0, files: 0 }
+function changes(): typeof counted {
+  if (countedFor === history) return counted
+  countedFor = history
+  const files = new Set<string>()
+  counted = { adds: 0, dels: 0, files: 0 }
+  for (const p of edits(history)) {
+    const input = parsedInput(p)
+    const d = diffRows(p, input)
+    counted.adds += d.adds
+    counted.dels += d.dels
+    files.add(field(input, 'file_path', 'filePath', 'notebook_path', 'path'))
+  }
+  counted.files = files.size
+  return counted
+}
+
 /** a copy of this chat up to and with this reply (the last one: all of it) */
 async function fork(key?: string): Promise<void> {
   if (!chatId) return
@@ -407,7 +472,9 @@ function userBlock(m: ChatMessage): string {
   const long = p.text.length > 600 || p.text.split('\n').length > 8
   const all = opened.get(m.id) === true
   const command = /^\/[\w:.-]+(\s|$)/.test(p.text)
-  return `<div class="u${on('vsPinnedPrompt') && !(long && all) ? ' pin' : ''}">${on('vsMessageTools') ? `<span class="u-at muted">${clock(m.ts)}</span>` : ''}<div class="bubble${long && !all ? ' clamp' : ''}">${p.text ? `<div class="u-text${command ? ' cmdline' : ''}">${esc(p.text)}</div>` : ''}${
+  return `<div class="u${on('vsPinnedPrompt') && !(long && all) ? ' pin' : ''}">${
+    on('vsRewind') && (m.forkAt || m.uuid) && !running() && !readOnly() ? `<button class="icon u-back" data-rewind="${esc(m.id)}" title="Rewind to before this message">${icons.rewind}</button>` : ''
+  }${on('vsMessageTools') ? `<span class="u-at muted">${clock(m.ts)}</span>` : ''}<div class="bubble${long && !all ? ' clamp' : ''}">${p.text ? `<div class="u-text${command ? ' cmdline' : ''}">${esc(p.text)}</div>` : ''}${
     long ? `<button class="link" data-more="${esc(m.id)}">${all ? 'Show less' : 'Show all'}</button>` : ''
   }${p.refs.length || n ? `<div class="refs">${p.refs.map((r) => chip(r)).join('')}${n ? `<span class="ref">${icons.image}${n} image${n === 1 ? '' : 's'}</span>` : ''}</div>` : ''}</div></div>`
 }
@@ -559,6 +626,7 @@ function shell(): void {
 <header class="top">
   <span class="t-mark">${mark(16)}</span><button class="t-title" id="title" data-act="rename" title="Rename"></button>
   <span class="grow"></span>
+  <button class="pill" id="changed" data-act="review"></button>
   <button class="pill on" id="focusing" data-act="focusView" title="Focus view is on: steps and edits are hidden. Press to show them (Ctrl+Alt+F)">${icons.focus}<span>Focus</span></button>
   <button class="icon dotted" id="chats" data-act="chats" title="Your chats">${icons.history}</button>
   <button class="icon" data-act="new" title="New chat">${icons.plus}</button>
@@ -635,6 +703,14 @@ function renderHeader(): void {
   const focused = focusView && on('vsFocusView')
   document.body.classList.toggle('focus-view', focused)
   $('#focusing').hidden = !focused
+  const c = on('vsReview') ? changes() : { adds: 0, dels: 0, files: 0 }
+  const changed = $('#changed')
+  changed.hidden = !c.files
+  const html = `<span class="plus">+${c.adds}</span><span class="minus">−${c.dels}</span><span class="n-files">${c.files} file${c.files === 1 ? '' : 's'}</span>`
+  if (c.files && changed.dataset.now !== html) {
+    changed.innerHTML = changed.dataset.now = html
+    changed.title = `Claude changed ${c.files} file${c.files === 1 ? '' : 's'} in this chat. Press to review them all`
+  }
   const m = meta()
   const title = m?.title || 'New chat'
   const el = $('#title')
@@ -746,7 +822,7 @@ function permissionCard(p: PermissionRequest, first: boolean): string {
   if (cmd) preview = `<pre class="cmd"><span class="prompt">$</span> ${esc(cmd)}</pre>`
   else if (isEdit) {
     const d = diffRows({ kind: 'tool', toolUseId: p.requestId, name: p.toolName, input, done: false }, input)
-    preview = `<div class="perm-file">${icons.file}<a class="path" data-open="${esc(file)}">${esc(base(file))}</a><span class="counts"><span class="plus">+${d.adds}</span> <span class="minus">−${d.dels}</span></span></div>${d.rows.length ? diffTable(d.rows, langOf(file), 60) : ''}`
+    preview = `<div class="perm-file">${icons.file}<a class="path" data-open="${esc(file)}">${esc(base(file))}</a><span class="counts"><span class="plus">+${d.adds}</span> <span class="minus">−${d.dels}</span></span><span class="grow"></span>${on('vsReview') && d.rows.length ? `<button class="ghost" data-proposed="${esc(p.requestId)}" title="Open in VS Code’s diff editor">Open diff</button>` : ''}</div>${d.rows.length ? diffTable(d.rows, langOf(file), 60) : ''}`
   } else {
     const about = field(input, 'url', 'query', 'pattern', 'path')
     preview = about ? `<pre class="cmd">${esc(about)}</pre>` : ''
@@ -1008,6 +1084,10 @@ function moreItems(): MenuItem[] {
       : []),
     ...(on('vsMoveAround') && history.length ? [{ label: 'Find in this chat', icon: icons.search, section: '   ', run: find }] : []),
     ...(on('vsFocusView') ? [{ label: 'Focus view', icon: icons.focus, section: '   ', checked: focusView, run: () => setFocusView(!focusView) }] : []),
+    ...(on('vsReview') && changes().files ? [{ label: 'Review all changes', icon: icons.diff, section: '   ', run: review }] : []),
+    ...(state.can.export !== false && history.length
+      ? [{ label: 'Export as Markdown…', icon: icons.download, section: '   ', run: () => post({ type: 'export', title: m?.title ?? 'Chat', text: toMarkdown(m?.title || 'Chat', turns(history), (ts) => new Date(ts).toLocaleString()) }) }]
+      : []),
     ...(on('vsMessageTools') ? bookmarks.filter((x) => sections.has(x.key)).slice(-8).map((x) => ({ label: x.text, icon: icons.marked, section: 'Bookmarks', run: () => bring(sections.get(x.key)!) })) : []),
     ...(isTab
       ? [
@@ -1063,7 +1143,62 @@ async function slashMenu(): Promise<void> {
   )
 }
 
+/** typing "@name": files and folders of the chat's folder, and the ones open here when Photon can't reach them */
+let found: { id: number; done: (list: Ref[]) => void } | null = null
+let asked = 0
+let mentionTimer: ReturnType<typeof setTimeout> | undefined
+function mentionMenu(query: string): void {
+  clearTimeout(mentionTimer)
+  mentionTimer = setTimeout(async () => {
+    const n = ++asked
+    const id = chatId
+    const [there, here] = await Promise.all([
+      id && on('vsMentions') ? call<FileMatch[]>('searchFiles', id, query).catch(() => []) : [],
+      new Promise<Ref[]>((done) => {
+        found = { id: n, done }
+        post({ type: 'findFiles', id: n, query, chat: !!id })
+        setTimeout(() => done([]), 1500)
+      })
+    ])
+    const input = $<HTMLTextAreaElement>('#input')
+    const at = mentionAt(draft, input.selectionStart)
+    // you typed on, or went elsewhere
+    if (n !== asked || !at || at.query !== query || document.activeElement !== input) return
+    const put = (text: string): void => {
+      const now = mentionAt(draft, input.selectionStart) ?? at
+      const end = now.from + 1 + now.query.length
+      draft = draft.slice(0, now.from) + text + draft.slice(end)
+      save()
+      renderComposer()
+      input.focus()
+      input.selectionStart = input.selectionEnd = now.from + text.length
+    }
+    const items: MenuItem[] = [
+      ...there.slice(0, 30).map((f) => {
+        const path = f.dir && !f.path.endsWith('/') ? f.path + '/' : f.path
+        return { label: base(path), hint: path, icon: f.dir ? icons.folder : icons.file, section: 'In the chat’s folder', run: () => put(refToken({ path }) + ' ') }
+      }),
+      ...here.slice(0, 30).map((r) => ({
+        label: base(r.path),
+        hint: r.path,
+        icon: icons.file,
+        section: 'In this window',
+        run: () => {
+          put('')
+          post({ type: 'addPath', path: r.path })
+        }
+      }))
+    ]
+    if (items.length) openMenu(input, items, { typing: true })
+    else closeMenu()
+  }, 120)
+}
+
 function typed(): void {
+  const input = $<HTMLTextAreaElement>('#input')
+  const at = on('vsMentions') ? mentionAt(draft, input.selectionStart) : null
+  if (at) return mentionMenu(at.query)
+  asked++
   if (/^\/\S*$/.test(draft)) void slashMenu()
   else if (menuTyping()) closeMenu()
 }
@@ -1212,6 +1347,15 @@ app.addEventListener('click', (ev) => {
     const turn = shown.find((x) => x.key === ct.dataset.copyturn)
     return void (turn && copied(replyText(turn), ct))
   }
+  const rw = hit(t, 'rewind')
+  if (rw) return openedBy(rw) ? closeMenu() : void rewindMenu(rw).catch(failed)
+  const pr = hit(t, 'proposed')
+  if (pr) {
+    const r = permissions.find((p) => p.requestId === pr.dataset.proposed)
+    if (!r) return
+    const d = diffRows({ kind: 'tool', toolUseId: r.requestId, name: r.toolName, input: r.input, done: false }, r.input)
+    return post({ type: 'openProposed', path: field(r.input, 'file_path', 'filePath', 'notebook_path') || 'file', cwd: meta()?.cwd, before: d.before, after: d.after, input: r.input })
+  }
   const again = hit(t, 'again')
   if (again) return openedBy(again) ? closeMenu() : void tryAgain(again).catch(failed)
   const fk = hit(t, 'fork')
@@ -1275,6 +1419,8 @@ app.addEventListener('click', (ev) => {
       return post({ type: b.dataset.act })
     case 'rename':
       return startRename()
+    case 'review':
+      return review()
     case 'focusView':
       return setFocusView(!focusView)
     case 'take':
@@ -1509,6 +1655,9 @@ onMessage((m) => {
       if (m.chatId !== chatId) return
       bookmarks = (m.list as Bookmark[]) ?? []
       return built && state.signedIn ? renderLog() : undefined
+    case 'found':
+      if (found && found.id === m.id) found.done(m.list as Ref[])
+      return
     case 'focusView':
       return on('vsFocusView') ? setFocusView(!focusView) : undefined
     case 'find':
