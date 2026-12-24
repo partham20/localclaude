@@ -168,7 +168,10 @@ exports.start = async function start({ ext, context, config = {}, key, folder, t
       onDidChangeActiveTextEditor: events.editor.event,
       onDidChangeTextEditorSelection: events.selection.event,
       onDidChangeWindowState: events.window.event,
-      showInformationMessage: async (m) => void vs.said.push(m),
+      showInformationMessage: async (m, ...buttons) => {
+        vs.said.push(m)
+        return vs.press && buttons.includes(vs.press) ? vs.press : undefined
+      },
       showWarningMessage: async (m) => void vs.said.push(m),
       showErrorMessage: async (m) => void vs.said.push(m),
       showOpenDialog: async () => vs.pick,

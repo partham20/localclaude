@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.0
+
+- **Focus view** (**Ctrl+Alt+F**, or ⋯ in the chat) hides the steps, edits and to-dos, so only your messages and Claude's replies show.
+- **Find in the chat** with **Ctrl+F**. **Ctrl+Alt+↑** and **↓** go from one of your messages to the next, **Ctrl+Alt+[** and **]** to the chat before or after in your list.
+- **Under a reply:** copy, bookmark (your bookmarks are under ⋯), fork, and **Try again** on the last one. Try again takes your message back and sends it once more; if Claude had changed files, you choose whether to undo that first.
+- **Fork a chat** from any reply, or whole: a copy to carry on in, while the first one stays as it is.
+- **Quote:** select words in a reply and press **Quote** to answer them.
+- **Effort** per chat, in the model menu.
+- **Background work.** Subagents and long commands show above the reply box with what they're doing. Move a long command to the background so the reply goes on, or stop it.
+- **Off until you switch them on** (Settings → Photon → **Features**, or Settings → VS Code in Photon): **Notifications** when Claude finishes or needs you in a chat you aren't looking at, and a **suggested next message** you can take with Tab.
+
+Fork, effort, background work and suggestions need Photon 1.35.0 on the server.
+
 ## 0.5.0
 
 **New Look.** The Photon icon now opens a list of your chats, and a chat opens beside your code in a new panel.

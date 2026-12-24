@@ -2,7 +2,7 @@
   "name": "photon-vscode",
   "displayName": "Photon by Quarks",
   "description": "Photon in VS Code: your self-hosted Photon's chats (Claude Code, DeepSeek, OpenCode, Gemini CLI, Codex and your company's model) in the side bar, beside your code, or full screen.",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "publisher": "quarks-stream",
   "license": "SEE LICENSE IN LICENSE.txt",
   "engines": {
@@ -99,6 +99,36 @@
         "icon": "$(history)"
       },
       {
+        "command": "photon.focusView",
+        "title": "Focus view: hide or show the steps",
+        "category": "Photon"
+      },
+      {
+        "command": "photon.findInChat",
+        "title": "Find in the chat",
+        "category": "Photon"
+      },
+      {
+        "command": "photon.nextChat",
+        "title": "Next chat",
+        "category": "Photon"
+      },
+      {
+        "command": "photon.previousChat",
+        "title": "Previous chat",
+        "category": "Photon"
+      },
+      {
+        "command": "photon.nextPrompt",
+        "title": "Next message of yours",
+        "category": "Photon"
+      },
+      {
+        "command": "photon.previousPrompt",
+        "title": "Previous message of yours",
+        "category": "Photon"
+      },
+      {
         "command": "photon.signIn",
         "title": "Sign in",
         "category": "Photon"
@@ -151,6 +181,36 @@
         "key": "ctrl+alt+n",
         "mac": "cmd+alt+n",
         "when": "activeWebviewPanelId == photon.panel || focusedView == photon.chat || focusedView == photon.chats"
+      },
+      {
+        "command": "photon.focusView",
+        "key": "ctrl+alt+f",
+        "mac": "cmd+alt+f",
+        "when": "photon.focusView && (activeWebviewPanelId == photon.panel || focusedView == photon.chat || focusedView == photon.chats)"
+      },
+      {
+        "command": "photon.nextChat",
+        "key": "ctrl+alt+]",
+        "mac": "cmd+alt+]",
+        "when": "photon.moveAround && (activeWebviewPanelId == photon.panel || focusedView == photon.chat || focusedView == photon.chats)"
+      },
+      {
+        "command": "photon.previousChat",
+        "key": "ctrl+alt+[",
+        "mac": "cmd+alt+[",
+        "when": "photon.moveAround && (activeWebviewPanelId == photon.panel || focusedView == photon.chat || focusedView == photon.chats)"
+      },
+      {
+        "command": "photon.nextPrompt",
+        "key": "ctrl+alt+down",
+        "mac": "cmd+alt+down",
+        "when": "photon.moveAround && (activeWebviewPanelId == photon.panel || focusedView == photon.chat || focusedView == photon.chats)"
+      },
+      {
+        "command": "photon.previousPrompt",
+        "key": "ctrl+alt+up",
+        "mac": "cmd+alt+up",
+        "when": "photon.moveAround && (activeWebviewPanelId == photon.panel || focusedView == photon.chat || focusedView == photon.chats)"
       }
     ],
     "menus": {
@@ -206,6 +266,30 @@
         {
           "command": "photon.newGroup",
           "when": "photon.groups"
+        },
+        {
+          "command": "photon.focusView",
+          "when": "photon.focusView"
+        },
+        {
+          "command": "photon.findInChat",
+          "when": "photon.moveAround"
+        },
+        {
+          "command": "photon.nextChat",
+          "when": "photon.moveAround"
+        },
+        {
+          "command": "photon.previousChat",
+          "when": "photon.moveAround"
+        },
+        {
+          "command": "photon.nextPrompt",
+          "when": "photon.moveAround"
+        },
+        {
+          "command": "photon.previousPrompt",
+          "when": "photon.moveAround"
         }
       ]
     },

@@ -257,6 +257,19 @@ function rowMenu(s: SessionMeta): MenuItem[] {
     ...open,
     { label: 'Rename', icon: icons.pencil, section: ' ', run: () => ((renaming = s.id), renderList()) },
     { label: s.pinned ? 'Unpin' : 'Pin to the top', icon: icons.pin, section: ' ', run: () => patch(s.id, { pinned: !s.pinned }) },
+    ...(on('vsFork') && !busy.has(s.id)
+      ? [
+          {
+            label: 'Fork: a copy to carry on in',
+            icon: icons.fork,
+            section: ' ',
+            run: () =>
+              void call<SessionMeta>('forkChat', s.id)
+                .then((m) => post({ type: 'open', chatId: m.id }))
+                .catch(failed)
+          }
+        ]
+      : []),
     ...(on('vsUnread') && !busy.has(s.id) ? [{ label: s.unread ? 'Mark as read' : 'Mark as unread', icon: icons.unread, section: ' ', run: () => patch(s.id, { unread: !s.unread }) }] : []),
     ...(on('vsGroups')
       ? [
@@ -471,6 +484,8 @@ onMessage((m) => {
       return
     case 'current':
       current = (m.chatId as string | null) ?? null
+      // a chat this list hasn't heard of, such as a fork
+      if (loaded && current && !sessions.some((s) => s.id === current)) reload()
       return state.signedIn ? render() : undefined
     case 'newGroup':
       return on('vsGroups') ? newGroup() : undefined
