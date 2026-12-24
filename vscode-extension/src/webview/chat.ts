@@ -16,18 +16,23 @@ import type {
   ChatMessage,
   ChatState,
   ContextUsage,
+  Effort,
   Engine,
   ModelOption,
   PermissionModeUI,
   PermissionRequest,
   QueuedMessage,
   SessionMeta,
-  SlashCommandInfo
+  RewindPreview,
+  SlashCommandInfo,
+  TaskInfo
 } from '../../../src/shared/types'
-import type { VsKey } from '../../../src/shared/vscode'
+import type { ChatGroup, VsKey } from '../../../src/shared/vscode'
 import { askCard, isAsk, keepCards } from './ask'
-import { blank, call, copyText, onMessage, post, toEl, vscode, type PageState, type Width } from './bridge'
+import { blank, call, copyText, onMessage, post, toEl, vscode, type Bookmark, type PageState, type Width } from './bridge'
+import { byGroup } from './chats'
 import { applyColors, type Colors } from './colors'
+import { closeFind, findAgain, finding, openFind } from './find'
 import { icons, mark } from './icons'
 import { esc, markdown } from './markdown'
 import { closeMenu, menuKey, menuTyping, openedBy, openMenu, type MenuItem } from './menu'
@@ -44,6 +49,8 @@ interface Saved {
   refs?: Ref[]
   mode?: PermissionModeUI
   model?: string
+  effort?: '' | Effort
+  focus?: boolean
 }
 const saved = (vscode.getState() as Saved | undefined) ?? {}
 
@@ -63,6 +70,16 @@ let images: Attachment[] = []
 /** mode and model for a chat that doesn't exist yet (used when your first message makes it) */
 let nextMode: PermissionModeUI = saved.mode ?? 'default'
 let nextModel = saved.model ?? ''
+let nextEffort: '' | Effort = saved.effort ?? ''
+/** your own effort for every chat (Photon's Settings), for "Default" in the menu */
+let usualEffort: '' | Effort = ''
+/** Focus view: only your messages and the replies */
+let focusView = saved.focus === true
+/** a likely next message; Tab takes it */
+let suggestion = ''
+/** subagents and commands Claude Code runs beside the reply */
+let tasks: TaskInfo[] = []
+let bookmarks: Bookmark[] = []
 let editor: { file: string | null; lines?: [number, number] | null } = { file: null }
 /** what you opened or closed stays that way while the reply streams */
 const opened = new Map<string, boolean>()
@@ -84,6 +101,14 @@ const MODES: { value: PermissionModeUI; label: string; short: string; hint: stri
 ]
 /** Shift+Tab cycles these; Full access is only in the menu */
 const CYCLE: PermissionModeUI[] = ['default', 'acceptEdits', 'plan', 'auto']
+const EFFORTS: { value: Effort; label: string }[] = [
+  { value: 'low', label: 'Low' },
+  { value: 'medium', label: 'Medium' },
+  { value: 'high', label: 'High' },
+  { value: 'xhigh', label: 'Extra high' },
+  { value: 'max', label: 'Max' }
+]
+const effortName = (e?: string): string => EFFORTS.find((x) => x.value === e)?.label ?? ''
 const WIDTHS: { value: Width; label: string }[] = [
   { value: 'narrow', label: 'Narrow' },
   { value: 'medium', label: 'Medium' },
@@ -97,6 +122,8 @@ const TIPS = [
   'Select code and press <kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>P</kbd> to ask about it.',
   'Paste a screenshot into the reply box to show it to Claude.',
   'Keep typing while Claude works: your message waits its turn.',
+  '<kbd>Ctrl</kbd><kbd>Alt</kbd><kbd>↑</kbd> and <kbd>↓</kbd> go from one of your messages to the next.',
+  '<kbd>Ctrl</kbd><kbd>F</kbd> finds words in the chat.',
   'Drag a file here with <kbd>Shift</kbd> held to add it to your message.'
 ]
 
@@ -114,7 +141,7 @@ const failed = (e: unknown): void => show((e as Error).message)
 function save(): void {
   // code you added can be long: VS Code keeps this state on disk, so only what fits comes back
   const keep = JSON.stringify(refs).length < 200_000 ? refs : []
-  vscode.setState({ chatId, draft, refs: keep, mode: nextMode, model: nextModel } satisfies Saved)
+  vscode.setState({ chatId, draft, refs: keep, mode: nextMode, model: nextModel, effort: nextEffort, focus: focusView } satisfies Saved)
 }
 
 function show(text: string): void {
@@ -135,10 +162,17 @@ async function openChat(id: string | null, quiet = false): Promise<void> {
     history = []
     queue = []
     context = undefined
+    suggestion = ''
+    tasks = []
     renaming = false
   }
   notice = ''
-  if (other) opened.clear()
+  if (other) {
+    opened.clear()
+    bookmarks = []
+    closeFind()
+  }
+  if (id && !quiet) post({ type: 'bookmarks', chatId: id })
   save()
   if (id) {
     loading = !quiet
@@ -151,6 +185,8 @@ async function openChat(id: string | null, quiet = false): Promise<void> {
       status[id] = s.running ? 'running' : 'idle'
       queue = s.queued
       context = s.context
+      tasks = s.tasks
+      suggestion = s.suggestion ?? ''
       if (s.commands?.length) chatCommands[id] = s.commands
     } catch (e) {
       if (chatId !== id) return
@@ -196,7 +232,9 @@ async function loadModels(): Promise<void> {
   const engine = engineOf(meta())
   try {
     companyMenu = await call<ModelOption[]>('companyModels').catch(() => [])
-    hiddenEngines = (await call<{ hiddenEngines?: Engine[] }>('getSettings').catch(() => null))?.hiddenEngines ?? hiddenEngines
+    const mySettings = await call<{ hiddenEngines?: Engine[]; effort?: '' | Effort }>('getSettings').catch(() => null)
+    hiddenEngines = mySettings?.hiddenEngines ?? hiddenEngines
+    usualEffort = mySettings?.effort ?? usualEffort
     models =
       engine === 'company'
         ? companyMenu
@@ -224,6 +262,7 @@ async function newChat(): Promise<SessionMeta> {
   sessions = [m, ...sessions.filter((s) => s.id !== m.id)]
   if (nextMode !== m.permissionMode) await call('setMode', m.id, nextMode).then(() => (m.permissionMode = nextMode), () => undefined)
   if (nextModel && nextModel !== m.model) await call('setModel', m.id, nextModel).then(() => (m.model = nextModel), () => undefined)
+  if (nextEffort && on('vsEffort') && engineOf(m) === 'claude') await call('setEffort', m.id, nextEffort).then(() => (m.effort = nextEffort || undefined), () => undefined)
   chatId = m.id
   history = []
   save()
@@ -234,7 +273,81 @@ let sending = false
 async function sendText(text: string, attachments: Attachment[] = []): Promise<void> {
   const id = chatId ?? (await newChat()).id
   stick = true
-  await call('send', { sessionId: id, text, attachments })
+  suggestion = ''
+  // an older Photon doesn't know about suggestions
+  await call('send', { sessionId: id, text, attachments, ...(state.modern ? { suggest: on('vsSuggest') } : {}) })
+}
+
+const textOf = (m: ChatMessage): string => m.parts.map((p) => (p.kind === 'text' ? p.text : '')).join('')
+
+/** a last reply that failed or was stopped, or any last reply: your message goes again, from before it */
+async function tryAgain(b: HTMLElement): Promise<void> {
+  const m = shown[shown.length - 1]?.user
+  const id = chatId
+  if (!m || !id || running() || sending) return
+  const again = async (code: boolean): Promise<void> => {
+    const r = await call<{ ok: boolean; error?: string }>('rewind', id, { messageId: m.id, code, conversation: true, keep: state.can.retryVariants === true })
+    if (!r.ok) throw new Error(r.error ?? 'Couldn’t go back to that message.')
+    stick = true
+    await call('send', { sessionId: id, text: textOf(m).trim(), attachments: [], reuseImages: m.imageRefs, research: (m.research && state.can.research) || undefined })
+  }
+  // sent before going back was possible: it goes once more, after the reply
+  if (!m.forkAt) return void (await call('send', { sessionId: id, text: textOf(m), attachments: [], reuseImages: m.imageRefs }))
+  const p = m.uuid ? await call<RewindPreview>('rewindPreview', id, m.id) : { canRewind: false }
+  const n = p.canRewind ? (p.filesChanged?.length ?? 0) : 0
+  if (!n) return again(false)
+  const files = `${n} file${n === 1 ? '' : 's'}`
+  openMenu(b, [
+    { label: `Undo the changes to ${files} first`, hint: p.filesChanged!.map(base).slice(0, 4).join(', '), section: 'Claude changed files in this reply', run: () => void again(true).catch(failed) },
+    { label: 'Keep the changes', section: 'Claude changed files in this reply', run: () => void again(false).catch(failed) }
+  ])
+}
+
+/** a copy of this chat up to and with this reply (the last one: all of it) */
+async function fork(key?: string): Promise<void> {
+  if (!chatId) return
+  const next = key ? shown[shown.findIndex((t) => t.key === key) + 1]?.user?.id : undefined
+  const m = await call<SessionMeta>('forkChat', chatId, next)
+  sessions = [m, ...sessions.filter((s) => s.id !== m.id)]
+  await openChat(m.id)
+}
+
+function setFocusView(v: boolean): void {
+  focusView = v
+  save()
+  renderAll()
+  findAgain()
+}
+
+/** the chat after or before this one, in the order of the Chats list */
+async function moveChat(by: number): Promise<void> {
+  const groups = on('vsGroups') ? await call<ChatGroup[]>('chatGroups').catch(() => []) : []
+  const order = byGroup(
+    sessions.filter((s) => !(on('vsArchive') && s.archived)),
+    groups,
+    { archive: false, grouped: groups.length > 0, all: false }
+  ).flatMap((x) => x.chats)
+  const i = order.findIndex((s) => s.id === chatId)
+  const to = order[i < 0 ? 0 : i + by]
+  if (to && to.id !== chatId) post({ type: 'open', chatId: to.id })
+}
+
+/** your next or previous message, at the top */
+function movePrompt(by: number): void {
+  if (!built) return
+  const log = $('#log')
+  const top = log.getBoundingClientRect().top
+  const secs = [...app.querySelectorAll<HTMLElement>('.turn')].map((el) => ({ el, y: el.getBoundingClientRect().top - top }))
+  const to = by > 0 ? secs.find((s) => s.y > 4) : secs.reverse().find((s) => s.y < -4)
+  if (to) bring(to.el)
+  else if (by > 0) log.scrollTop = log.scrollHeight
+}
+
+/** one of your messages and its reply, at the top (or as near as the end lets it), lit for a moment */
+function bring(turn: HTMLElement): void {
+  const log = $('#log')
+  log.scrollTop += turn.getBoundingClientRect().top - log.getBoundingClientRect().top
+  turn.querySelector('.bubble')?.animate?.([{ boxShadow: '0 0 0 2px var(--accent)' }, { boxShadow: '0 0 0 2px transparent' }], 900)
 }
 
 async function sendDraft(): Promise<void> {
@@ -388,6 +501,13 @@ function itemBlock(i: Item, live: boolean): string {
   }
 }
 
+/** the reply was cut short: Claude Code's last word in it is that a step didn't finish */
+function wasStopped(t: Turn): boolean {
+  const i = t.items[t.items.length - 1]
+  const s = i?.kind === 'steps' ? i.steps[i.steps.length - 1] : undefined
+  return s?.kind === 'tool' && (!s.done || !!s.isError)
+}
+
 function turnBlocks(t: Turn, last: boolean, busy: boolean): Block[] {
   const out: Block[] = []
   if (t.user) out.push({ key: t.user.id, html: userBlock(t.user) })
@@ -403,11 +523,21 @@ function turnBlocks(t: Turn, last: boolean, busy: boolean): Block[] {
       key: 'working',
       html: `<div class="working">${mark(18, !asked)}<span class="verb${asked ? '' : ' shimmer'}">${asked ? 'Waiting for your answer' : VERBS[0] + '…'}</span><span class="elapsed muted"></span></div>`
     })
-  } else if (t.items.some((i) => i.kind === 'text') && on('vsMessageTools'))
-    out.push({
-      key: t.key + ':end',
-      html: `<div class="tools"><button class="icon" data-copyturn="${esc(t.key)}" title="Copy the reply">${icons.copy}</button><span class="muted">${clock(t.at)}</span></div>`
-    })
+  } else if (t.user && (on('vsMessageTools') || on('vsFork'))) {
+    const said = t.items.some((i) => i.kind === 'text')
+    const bad = last && (!t.items.length || t.items[t.items.length - 1].kind === 'error' || wasStopped(t))
+    const marked = bookmarks.some((x) => x.key === t.key)
+    const k = esc(t.key)
+    const own = !readOnly()
+    const tools = on('vsMessageTools')
+    const html = [
+      tools && last && own ? (bad ? `<button class="ghost" data-again>${icons.retry}<span>Try again</span></button>` : `<button class="icon" data-again title="Try again">${icons.retry}</button>`) : '',
+      tools && said ? `<button class="icon" data-copyturn="${k}" title="Copy the reply">${icons.copy}</button>` : '',
+      tools && said ? `<button class="icon${marked ? ' marked' : ''}" data-mark="${k}" title="${marked ? 'Remove the bookmark' : 'Bookmark this reply'}" aria-pressed="${marked}">${marked ? icons.marked : icons.bookmark}</button>` : '',
+      on('vsFork') && own && !meta()?.shared && said ? `<button class="icon" data-fork="${k}" title="Fork from here: a copy of the chat up to this reply">${icons.fork}</button>` : ''
+    ].join('')
+    if (html) out.push({ key: t.key + ':end', html: `<div class="tools${bad || marked ? ' keep' : ''}">${html}${tools ? `<span class="muted">${clock(t.at)}</span>` : ''}</div>` })
+  }
   return out
 }
 
@@ -429,19 +559,22 @@ function shell(): void {
 <header class="top">
   <span class="t-mark">${mark(16)}</span><button class="t-title" id="title" data-act="rename" title="Rename"></button>
   <span class="grow"></span>
+  <button class="pill on" id="focusing" data-act="focusView" title="Focus view is on: steps and edits are hidden. Press to show them (Ctrl+Alt+F)">${icons.focus}<span>Focus</span></button>
   <button class="icon dotted" id="chats" data-act="chats" title="Your chats">${icons.history}</button>
   <button class="icon" data-act="new" title="New chat">${icons.plus}</button>
   <button class="icon" data-act="more" title="More" aria-haspopup="menu">${icons.more}</button>
 </header>
 <div id="banners"></div>
+<div id="find"></div>
 <main class="log" id="log"><div class="col" id="turns"></div></main>
 <div class="dock"><button class="jump" id="jump" data-act="jump" title="Jump to the latest">${icons.arrowDown}</button><div class="col">
   <div id="asks"></div>
+  <div id="tasks"></div>
   <div id="queue"></div>
   <div class="composer" id="composer">
     <div class="thumbs" id="thumbs"></div>
     <div class="refs" id="refs"></div>
-    <textarea id="input" rows="1" spellcheck="true" aria-label="Message"></textarea>
+    <div class="typing"><textarea id="input" rows="1" spellcheck="true" aria-label="Message"></textarea><button class="tab-hint" id="take" data-act="take" title="Take this suggestion (Tab)"><kbd>Tab</kbd></button></div>
     <div class="composer-bar">
       <button class="icon" data-act="attach" title="Add files">${icons.plus}</button>
       <button class="icon" data-act="slash" id="slash" title="Commands and skills">${icons.slash}</button>
@@ -455,11 +588,12 @@ function shell(): void {
   </div>
 </div></div>
 </div>`
+  closeFind()
   built = true
   drawn.clear()
   sections.clear()
   emptyShown = false
-  lastAsks = lastQueue = '\u0000'
+  lastAsks = lastQueue = lastTasks = '\u0000'
   const log = $('#log')
   log.addEventListener(
     'scroll',
@@ -498,6 +632,9 @@ ${state.error ? `<p class="error">${esc(state.error)}</p>` : ''}
 
 let told = ''
 function renderHeader(): void {
+  const focused = focusView && on('vsFocusView')
+  document.body.classList.toggle('focus-view', focused)
+  $('#focusing').hidden = !focused
   const m = meta()
   const title = m?.title || 'New chat'
   const el = $('#title')
@@ -581,10 +718,12 @@ function renderLog(): void {
   for (const [k, el] of sections) if (!keys.has(k)) el.remove(), sections.delete(k)
   tick()
   if (stick) log.scrollTop = log.scrollHeight
+  if (finding()) findAgain()
 }
 
 /** the working line's word and timer, updated in place */
 function tick(): void {
+  if (built && tasks.length) renderTasks()
   const w = app.querySelector('.working')
   if (!w) return
   const from = shown[shown.length - 1]?.user?.ts ?? 0
@@ -638,7 +777,9 @@ function modelLabel(): string {
   const value = m ? m.model : nextModel
   const name = models.find((x) => x.value === value)?.displayName ?? (cap(value) || models[0]?.displayName || 'Default model')
   const e = engineOf(m)
-  return e === 'claude' ? name : `${engineName(e)} · ${name}`
+  if (e !== 'claude') return `${engineName(e)} · ${name}`
+  const effort = on('vsEffort') ? effortName(m ? m.effort : nextEffort) : ''
+  return effort ? `${name} · ${effort}` : name
 }
 
 let lastAsks = ''
@@ -668,16 +809,40 @@ function renderQueue(): void {
   if (html !== lastQueue) $('#queue').innerHTML = lastQueue = html
 }
 
+/** what runs beside the reply: subagents at once, a command once it takes a while */
+let lastTasks = ''
+function renderTasks(): void {
+  const now = Date.now()
+  const live = on('vsBackground') ? tasks.filter((t) => t.status === 'running' && (t.background || t.kind === 'agent' || now - t.startedAt > 3000)) : []
+  const html = live
+    .slice(0, 4)
+    .map((t) => {
+      const what = t.kind === 'agent' ? 'Subagent' : t.background ? 'In the background' : 'Running'
+      return `<div class="task"><span class="spinner"></span><span class="w-text" title="${esc([t.description, t.now].filter(Boolean).join('\n'))}"><span class="muted">${what}:</span> ${esc(t.description || 'a task')}${t.now ? ` <span class="muted">${esc(t.now)}</span>` : ''}</span><span class="muted took">${took(Math.max(0, now - t.startedAt))}</span>${
+        readOnly()
+          ? ''
+          : `${t.background ? '' : `<button class="ghost" data-tback="${esc(t.toolUseId ?? '')}" title="The reply goes on while this runs">Run in background</button>`}<button class="ghost" data-tstop="${esc(t.id)}">Stop</button>`
+      }</div>`
+    })
+    .join('')
+  const all = html + (live.length > 4 ? `<div class="task muted">and ${live.length - 4} more</div>` : '')
+  if (all !== lastTasks) $('#tasks').innerHTML = lastTasks = all
+}
+
 const ring = (pct: number): string => {
   const c = 2 * Math.PI * 6
   return `<svg class="ring" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><circle class="full" cx="8" cy="8" r="6" stroke-dasharray="${((c * Math.min(100, pct)) / 100).toFixed(1)} ${c.toFixed(1)}" transform="rotate(-90 8 8)"/></svg>`
 }
+
+/** the suggested next message, while it makes sense to take it */
+const offered = (): string => (suggestion && on('vsSuggest') && !running() && !mine().length && !readOnly() ? suggestion : '')
 
 function renderComposer(): void {
   if (!built) return
   const busy = running()
   const waiting = mine().length > 0
   renderAsks()
+  renderTasks()
   renderQueue()
   $('#composer').classList.toggle('off', readOnly())
   const input = $<HTMLTextAreaElement>('#input')
@@ -689,8 +854,9 @@ function renderComposer(): void {
       : busy
         ? 'Queue another message…'
         : chatId
-          ? 'Reply…'
+          ? offered() || 'Reply…'
           : 'Ask Photon anything…'
+  $('#take').hidden = !offered() || !!draft
   if (input.value !== draft) input.value = draft
   autosize(input)
   $('#thumbs').innerHTML = images
@@ -768,6 +934,24 @@ function modelItems(): MenuItem[] {
       renderComposer()
     }
   }))
+  const model = models.find((x) => x.value === current) ?? models[0]
+  // left out when Claude Code hasn't said yet; empty when the model has none
+  const levels = model?.efforts ?? ['low', 'medium', 'high']
+  if (engineOf(m) === 'claude' && on('vsEffort') && levels.length) {
+    const now = (m ? m.effort : nextEffort) ?? ''
+    const pick = (e: '' | Effort) => (): void => {
+      if (m) {
+        m.effort = e || undefined
+        void call('setEffort', m.id, e).catch(failed)
+      } else {
+        nextEffort = e
+        save()
+      }
+      renderComposer()
+    }
+    list.push({ label: usualEffort ? `Default (${effortName(usualEffort)})` : 'Default', section: 'Effort', checked: !now, run: pick('') })
+    for (const e of EFFORTS) if (levels.includes(e.value)) list.push({ label: e.label, section: 'Effort', checked: now === e.value, run: pick(e.value) })
+  }
   if (m)
     for (const e of ENGINES)
       if (canSwitchTo(e.value, engineOf(m)))
@@ -818,9 +1002,13 @@ function moreItems(): MenuItem[] {
       ? [
           { label: 'Rename', icon: icons.pencil, run: startRename },
           { label: m.pinned ? 'Unpin' : 'Pin to the top of the list', icon: icons.pin, run: () => patch({ pinned: !m.pinned }) },
-          ...(on('vsArchive') ? [{ label: m.archived ? 'Bring back from the archive' : 'Archive', icon: icons.archive, run: () => patch({ archived: !m.archived }) }] : [])
+          ...(on('vsArchive') ? [{ label: m.archived ? 'Bring back from the archive' : 'Archive', icon: icons.archive, run: () => patch({ archived: !m.archived }) }] : []),
+          ...(on('vsFork') && history.length && !running() ? [{ label: 'Fork this chat', icon: icons.fork, run: () => void fork().catch(failed) }] : [])
         ]
       : []),
+    ...(on('vsMoveAround') && history.length ? [{ label: 'Find in this chat', icon: icons.search, section: '   ', run: find }] : []),
+    ...(on('vsFocusView') ? [{ label: 'Focus view', icon: icons.focus, section: '   ', checked: focusView, run: () => setFocusView(!focusView) }] : []),
+    ...(on('vsMessageTools') ? bookmarks.filter((x) => sections.has(x.key)).slice(-8).map((x) => ({ label: x.text, icon: icons.marked, section: 'Bookmarks', run: () => bring(sections.get(x.key)!) })) : []),
     ...(isTab
       ? [
           { label: 'Move to the side bar', icon: icons.sidebar, section: ' ', run: open('sidebar') },
@@ -834,6 +1022,10 @@ function moreItems(): MenuItem[] {
     { label: 'Photon in VS Code’s settings', icon: icons.settings, section: '  ', run: () => post({ type: 'settings' }) },
     { label: 'Sign out', icon: icons.signOut, section: '  ', hint: `${state.user ?? ''} · ${state.server.replace(/^https?:\/\//, '')}`, run: () => post({ type: 'signOut' }) }
   ]
+}
+
+function find(): void {
+  if (built && on('vsMoveAround')) openFind($('#find'), $('#turns'), $('#log'), focusInput)
 }
 
 function toggleMenu(b: HTMLElement, items: () => MenuItem[], down = false): void {
@@ -1020,6 +1212,25 @@ app.addEventListener('click', (ev) => {
     const turn = shown.find((x) => x.key === ct.dataset.copyturn)
     return void (turn && copied(replyText(turn), ct))
   }
+  const again = hit(t, 'again')
+  if (again) return openedBy(again) ? closeMenu() : void tryAgain(again).catch(failed)
+  const fk = hit(t, 'fork')
+  if (fk) return void fork(fk.dataset.fork).catch(failed)
+  const mk = hit(t, 'mark')
+  if (mk && chatId) {
+    const key = mk.dataset.mark!
+    const turn = shown.find((x) => x.key === key)
+    if (!turn) return
+    const had = bookmarks.some((x) => x.key === key)
+    const text = replyText(turn).replace(/[#*`>_]/g, '').replace(/\s+/g, ' ').trim().slice(0, 60)
+    bookmarks = had ? bookmarks.filter((x) => x.key !== key) : [...bookmarks, { key, text }]
+    post({ type: 'bookmark', chatId, list: bookmarks })
+    return renderLog()
+  }
+  const back = hit(t, 'tback')
+  if (back && chatId) return void call('runInBackground', chatId, back.dataset.tback || undefined).catch(failed)
+  const end = hit(t, 'tstop')
+  if (end && chatId) return void call('stopTask', chatId, end.dataset.tstop).catch(failed)
   const more = hit(t, 'more')
   if (more) {
     const k = more.dataset.more!
@@ -1064,6 +1275,10 @@ app.addEventListener('click', (ev) => {
       return post({ type: b.dataset.act })
     case 'rename':
       return startRename()
+    case 'focusView':
+      return setFocusView(!focusView)
+    case 'take':
+      return setDraft(offered())
     case 'chats':
       return post({ type: 'showChats' })
     case 'new':
@@ -1175,6 +1390,10 @@ document.addEventListener('keydown', (ev) => {
       }
     }
   }
+  if (ev.key.toLowerCase() === 'f' && (ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey && on('vsMoveAround')) {
+    ev.preventDefault()
+    return find()
+  }
   if (ev.key === 'Escape' && running() && !ev.isComposing) {
     ev.preventDefault()
     return stop()
@@ -1186,12 +1405,55 @@ document.addEventListener('keydown', (ev) => {
   } else if (ev.key === 'Tab' && ev.shiftKey) {
     ev.preventDefault()
     void setMode(CYCLE[(CYCLE.indexOf(modeOf()) + 1) % CYCLE.length])
+  } else if (ev.key === 'Tab' && !draft && offered()) {
+    ev.preventDefault()
+    setDraft(offered())
   } else if (ev.key === 'Backspace' && refs.length && !draft) {
     refs.pop()
     save()
     renderComposer()
   }
 })
+
+// ---- quoting: a button by the words you select in a reply
+let quoteBtn: HTMLElement | null = null
+const chosenText = (): Range | null => {
+  const s = getSelection()
+  if (!built || !s || s.isCollapsed || !s.rangeCount || !String(s).trim()) return null
+  const r = s.getRangeAt(0)
+  const inside = (n: Node): boolean => !!(n instanceof Element ? n : n.parentElement)?.closest('.turn')
+  return inside(r.startContainer) && inside(r.endContainer) ? r : null
+}
+function offerQuote(): void {
+  const r = on('vsMessageTools') && !readOnly() ? chosenText() : null
+  if (!r) {
+    if (quoteBtn) quoteBtn.hidden = true
+    return
+  }
+  if (!quoteBtn) {
+    quoteBtn = toEl(`<button class="quote">${icons.quote}<span>Quote</span></button>`)
+    document.body.appendChild(quoteBtn)
+    // or pressing it would clear the selection first
+    quoteBtn.addEventListener('mousedown', (ev) => ev.preventDefault())
+    quoteBtn.addEventListener('click', () => {
+      const text = String(getSelection() ?? '').trim()
+      quoteBtn!.hidden = true
+      getSelection()?.removeAllRanges()
+      if (text) setDraft(`${draft.trim() ? draft.trimEnd() + '\n\n' : ''}${text.split('\n').map((l) => `> ${l}`.trimEnd()).join('\n')}\n\n`)
+    })
+  }
+  quoteBtn.hidden = false
+  const rects = r.getClientRects()
+  const end = rects[rects.length - 1] ?? r.getBoundingClientRect()
+  const box = quoteBtn.getBoundingClientRect()
+  quoteBtn.style.left = `${Math.max(6, Math.min(end.right - box.width / 2, innerWidth - box.width - 6))}px`
+  quoteBtn.style.top = `${end.bottom + box.height + 10 > innerHeight ? end.top - box.height - 6 : end.bottom + 6}px`
+}
+document.addEventListener('mouseup', () => setTimeout(offerQuote))
+document.addEventListener('selectionchange', () => {
+  if (quoteBtn && !quoteBtn.hidden && !chosenText()) quoteBtn.hidden = true
+})
+app.addEventListener('scroll', () => quoteBtn && (quoteBtn.hidden = true), true)
 
 window.addEventListener('focus', () => post({ type: 'focus' }))
 document.addEventListener('visibilitychange', seen)
@@ -1243,6 +1505,18 @@ onMessage((m) => {
       return void openChat((m.chatId as string | null) ?? null)
     case 'focusInput':
       return focusInput()
+    case 'bookmarks':
+      if (m.chatId !== chatId) return
+      bookmarks = (m.list as Bookmark[]) ?? []
+      return built && state.signedIn ? renderLog() : undefined
+    case 'focusView':
+      return on('vsFocusView') ? setFocusView(!focusView) : undefined
+    case 'find':
+      return find()
+    case 'moveChat':
+      return on('vsMoveAround') ? void moveChat(Number(m.by)).catch(failed) : undefined
+    case 'movePrompt':
+      return on('vsMoveAround') ? movePrompt(Number(m.by)) : undefined
     case 'event':
       return onEvent(m.e as AgentEvent)
   }
@@ -1294,6 +1568,8 @@ function onEvent(e: AgentEvent): void {
     queue = e.items
     if (e.returned?.length && Date.now() - stoppedAt < 15_000) giveBack(e.returned)
   } else if (e.type === 'context') context = e.usage
+  else if (e.type === 'tasks') tasks = e.tasks
+  else if (e.type === 'suggestion') suggestion = e.text
   else {
     if (e.type === 'turn-done' && e.isError && e.errorText) notice = e.errorText
     history = applyEvent(history, e)

@@ -225,3 +225,29 @@ button.wide { width: 100%; max-width: 280px; justify-content: center; }
 @media (max-width: 330px) {
   .look .ctx { display: none; }
 }
+
+/* ---- moving around, focus, background work */
+.focus-view .turn > :is(.steps, .card.edit, .todo-card) { display: none; }
+#focusing.on { color: var(--accent); }
+#focusing svg { width: 14px; height: 14px; }
+#find:not(:empty) { flex: none; display: flex; justify-content: flex-end; padding: 6px 12px; border-bottom: 1px solid var(--soft-border); }
+.findbar { display: flex; align-items: center; gap: 2px; max-width: 100%; padding: 4px 5px 4px 8px; border: 1px solid var(--hair); border-radius: 8px; background: var(--raised); }
+.findbar input { min-width: 0; width: 200px; padding: 3px 6px; font: inherit; color: var(--vscode-input-foreground); background: var(--input-bg); border: 1px solid transparent; border-radius: 5px; outline: 0; }
+.findbar input:focus { border-color: var(--vscode-focusBorder, var(--accent)); }
+.findbar .f-count { min-width: 66px; padding: 0 6px; font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.findbar.none .f-count { color: var(--vscode-errorForeground); }
+::highlight(found) { background-color: var(--vscode-editor-findMatchHighlightBackground, rgb(234 92 0 / 33%)); }
+::highlight(found-now) { background-color: var(--vscode-editor-findMatchBackground, #9e6a03); color: var(--vscode-editor-findMatchForeground, inherit); }
+.tools .marked { color: var(--accent); }
+.tools.keep { opacity: 1; }
+.tools .ghost { font-size: 12px; margin-left: 5px; }
+.quote { position: fixed; z-index: 20; display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px 3px 7px; border: 1px solid var(--hair); border-radius: 7px; font-size: 12px; color: var(--fg); background: var(--raised); box-shadow: 0 3px 10px rgb(0 0 0 / 20%); }
+.quote:hover { background: var(--surface-2); }
+.task { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; padding: 4px 6px 4px 12px; font-size: 12px; border-radius: 10px; background: var(--surface); }
+.task .w-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.task .ghost { flex: none; font-size: 12px; }
+.task .took { font-variant-numeric: tabular-nums; }
+.typing { position: relative; display: flex; }
+.typing textarea { flex: 1; min-width: 0; }
+.tab-hint { position: absolute; top: 12px; right: 12px; padding: 0; opacity: 0.8; }
+.tab-hint:hover { opacity: 1; }

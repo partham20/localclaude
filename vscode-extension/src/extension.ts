@@ -76,8 +76,30 @@ const CALLS = new Set([
   'chatState',
   'chatGroups',
   'saveChatGroups',
-  'sendNow'
+  'sendNow',
+  'setEffort',
+  'forkChat',
+  'runInBackground',
+  'stopTask',
+  // going back to before a message (Try again)
+  'rewindPreview',
+  'rewind'
 ])
+
+/** a reply marked in a chat (see webview/bridge.ts), kept on this computer */
+interface Bookmark {
+  key: string
+  text: string
+}
+const BOOKMARKS = 'photon.bookmarks'
+
+/** what the server says happens, as far as notifications need it */
+type ServerEvent =
+  | { type: 'status'; sessionId: string; status: string }
+  | { type: 'permission'; request: { requestId: string; sessionId: string; toolName: string } }
+  | { type: 'permission-cancel'; requestId: string }
+  | { type: 'turn-done'; sessionId: string; isError?: boolean }
+  | { type: 'synced'; sessionId: string; removed?: boolean }
 
 type Where = 'sidebar' | 'tab' | 'beside' | 'full'
 
@@ -115,6 +137,8 @@ type FromView =
   | { type: 'width'; width: string }
   | { type: 'settings' }
   | { type: 'addDropped'; list: string[] }
+  | { type: 'bookmarks'; chatId: string }
+  | { type: 'bookmark'; chatId: string; list: Bookmark[] }
 
 /** One copy of the chat page: the side bar's, or an editor tab's. */
 interface Host {
@@ -199,7 +223,10 @@ class Photon implements vscode.WebviewPanelSerializer, vscode.UriHandler {
   /** which of Photon's views VS Code shows (see "when" in package.json) */
   private viewsFollowLook(): void {
     void vscode.commands.executeCommand('setContext', 'photon.oldLook', !this.look)
-    void vscode.commands.executeCommand('setContext', 'photon.groups', this.look && this.switches().vsGroups)
+    const on = this.switches()
+    void vscode.commands.executeCommand('setContext', 'photon.groups', this.look && on.vsGroups)
+    void vscode.commands.executeCommand('setContext', 'photon.focusView', this.look && on.vsFocusView)
+    void vscode.commands.executeCommand('setContext', 'photon.moveAround', this.look && on.vsMoveAround)
   }
 
   /** a switch may have changed: tell the pages, and change design if it was that one */
@@ -273,7 +300,10 @@ class Photon implements vscode.WebviewPanelSerializer, vscode.UriHandler {
       this.mine = {}
       await this.refreshMine(true)
       const stops = [
-        client.api.onEvent((e) => this.broadcast({ type: 'event', e })),
+        client.api.onEvent((e) => {
+          this.broadcast({ type: 'event', e })
+          this.watch(e as unknown as ServerEvent)
+        }),
         // an admin changed what you can use
         client.api.onFeatures((f) => {
           if (this.hello) this.hello.features = f
@@ -673,6 +703,87 @@ class Photon implements vscode.WebviewPanelSerializer, vscode.UriHandler {
     this.broadcast(this.stateMsg())
   }
 
+  // ---- notifications: Claude finished, or needs you, in a chat you aren't looking at
+  private atWork = new Set<string>()
+  private finished = new Map<string, ReturnType<typeof setTimeout>>()
+  /** you stopped these yourself */
+  private stopped = new Set<string>()
+  private badly = new Set<string>()
+
+  private watch(e: ServerEvent): void {
+    if (e.type === 'status') {
+      const id = e.sessionId
+      clearTimeout(this.finished.get(id))
+      this.finished.delete(id)
+      if (e.status !== 'idle') return void this.atWork.add(id)
+      if (!this.atWork.delete(id)) return
+      // you saw it end, even if you move on a moment later
+      if (this.looking(id)) return void (this.badly.delete(id), this.stopped.delete(id))
+      // a waiting message may start the next reply at once
+      this.finished.set(
+        id,
+        setTimeout(() => {
+          this.finished.delete(id)
+          const bad = this.badly.delete(id)
+          if (!this.stopped.delete(id)) void this.notify(id, bad ? 'stopped with an error.' : 'is done.')
+        }, 700)
+      )
+    } else if (e.type === 'turn-done') {
+      if (e.isError) this.badly.add(e.sessionId)
+      else this.badly.delete(e.sessionId)
+    } else if (e.type === 'permission') {
+      const { sessionId, toolName } = e.request
+      const what =
+        toolName === 'AskUserQuestion'
+          ? 'has a question for you.'
+          : toolName === 'ExitPlanMode'
+            ? 'has a plan for you to look at.'
+            : /^(Edit|MultiEdit|Write|NotebookEdit)/.test(toolName)
+              ? 'needs you: allow an edit.'
+              : /^(Bash|PowerShell)/.test(toolName)
+                ? 'needs you: allow a command.'
+                : 'needs you.'
+      void this.notify(sessionId, what)
+    }
+  }
+
+  /** you have this chat in front of you */
+  private looking(chatId: string): boolean {
+    if (vscode.window.state?.focused === false) return false
+    return [...this.hosts].some((h) => h.kind !== 'list' && h.chatId === chatId && (h.panel ? h.panel.visible : h.view?.visible !== false))
+  }
+
+  private async notify(chatId: string, what: string): Promise<void> {
+    if (!this.look || !this.switches().vsNotify || this.looking(chatId)) return
+    const all = await this.client?.api.listSessions().catch(() => [])
+    const m = all?.find((s) => s.id === chatId)
+    // other people's chats, and ones that aren't in the list
+    if (!m || m.shared || m.ownedBy || m.design || m.temporary) return
+    const pick = await vscode.window.showInformationMessage(`Photon: “${m.title || 'New chat'}” ${what}`, 'Open')
+    if (pick === 'Open') void this.openChat(chatId)
+  }
+
+  // ---- bookmarks
+  private bookmarks(): Record<string, Bookmark[]> {
+    return this.ctx.globalState.get<Record<string, Bookmark[]>>(BOOKMARKS) ?? {}
+  }
+
+  private async keepBookmarks(chatId: string, list: Bookmark[], from: Host): Promise<void> {
+    const all = this.bookmarks()
+    delete all[chatId]
+    // the chats marked last are at the end; a few hundred are kept
+    const next = Object.fromEntries([...Object.entries(all), ...(list.length ? [[chatId, list.slice(-50)] as const] : [])].slice(-300))
+    await this.ctx.globalState.update(BOOKMARKS, next)
+    for (const h of this.hosts) if (h !== from && h.ready && h.chatId === chatId) this.post(h, { type: 'bookmarks', chatId, list })
+  }
+
+  /** a command for the chat you're in */
+  async inChat(msg: { type: 'focusView' | 'find' | 'moveChat' | 'movePrompt'; by?: number }): Promise<void> {
+    if (!this.look) return
+    const shown = this.last && this.hosts.has(this.last) && (this.last.panel?.visible || this.last.view?.visible)
+    this.send(shown ? this.last! : await this.target(), msg)
+  }
+
   private editorTimer?: ReturnType<typeof setTimeout>
   /** what's open in the editor, for the "add this file" chip under the reply box (at most every 150 ms) */
   editorContext(): void {
@@ -832,6 +943,10 @@ class Photon implements vscode.WebviewPanelSerializer, vscode.UriHandler {
       case 'badge':
         if (host.view) host.view.badge = m.count ? { value: m.count, tooltip: `${m.count} ${m.count === 1 ? 'chat needs' : 'chats need'} you` } : undefined
         return
+      case 'bookmarks':
+        return this.post(host, { type: 'bookmarks', chatId: m.chatId, list: this.bookmarks()[m.chatId] ?? [] })
+      case 'bookmark':
+        return this.keepBookmarks(m.chatId, m.list, host)
       case 'width':
         await vscode.workspace.getConfiguration('photon').update('chatWidth', m.width, vscode.ConfigurationTarget.Global)
         return
@@ -905,7 +1020,15 @@ class Photon implements vscode.WebviewPanelSerializer, vscode.UriHandler {
         try {
           if (!api) throw new Error('Not signed in to Photon.')
           if (!CALLS.has(m.method)) throw new Error(`Photon for VS Code can’t do ${m.method}.`)
+          if (m.method === 'interrupt') {
+            // no "is done" for a chat you just stopped
+            const id = String(m.args[0])
+            this.stopped.add(id)
+            setTimeout(() => this.stopped.delete(id), 10_000)
+          }
           const value = await api[m.method](...(Array.isArray(m.args) ? m.args : []))
+          // the server doesn't announce a copy of a chat; the other pages want to know
+          if (m.method === 'forkChat') this.broadcast({ type: 'event', e: { type: 'meta', meta: value } })
           this.post(host, { type: 'result', id: m.id, ok: true, value })
         } catch (e) {
           this.post(host, { type: 'result', id: m.id, ok: false, error: e instanceof Error ? e.message : String(e) })
@@ -954,6 +1077,12 @@ export function activate(ctx: vscode.ExtensionContext): void {
     startUpdateChecks(ctx),
     vscode.commands.registerCommand('photon.newChat', () => photon.command('newChat')),
     vscode.commands.registerCommand('photon.newGroup', () => photon.newGroup()),
+    vscode.commands.registerCommand('photon.focusView', () => photon.inChat({ type: 'focusView' })),
+    vscode.commands.registerCommand('photon.findInChat', () => photon.inChat({ type: 'find' })),
+    vscode.commands.registerCommand('photon.nextChat', () => photon.inChat({ type: 'moveChat', by: 1 })),
+    vscode.commands.registerCommand('photon.previousChat', () => photon.inChat({ type: 'moveChat', by: -1 })),
+    vscode.commands.registerCommand('photon.nextPrompt', () => photon.inChat({ type: 'movePrompt', by: 1 })),
+    vscode.commands.registerCommand('photon.previousPrompt', () => photon.inChat({ type: 'movePrompt', by: -1 })),
     vscode.commands.registerCommand('photon.history', () => photon.command('history')),
     vscode.commands.registerCommand('photon.askAboutSelection', () => photon.askAboutSelection()),
     vscode.commands.registerCommand('photon.addFile', (uri?: vscode.Uri) => {

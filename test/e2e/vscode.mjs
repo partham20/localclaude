@@ -9,6 +9,21 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
+// The steps are in two parts, each with a Photon of its own, side by side: together they'd send more
+// messages in a minute than Photon takes from one person.
+const SHOTS = process.env.LOCALCLAUDE_E2E_SHOTS
+const PART = process.env.LOCALCLAUDE_E2E_PART
+if (!SHOTS && !PART) {
+  execFileSync(process.execPath, ['build.mjs'], { cwd: resolve('vscode-extension'), stdio: 'ignore' })
+  const run = (part) =>
+    new Promise((done) => {
+      const p = spawn(process.execPath, [process.argv[1]], { env: { ...process.env, LOCALCLAUDE_E2E_PART: part }, stdio: ['ignore', 'pipe', 'inherit'] })
+      let out = ''
+      p.stdout.on('data', (d) => (out += d))
+      p.on('close', (code) => (console.log(`Part ${part}\n${out}`), done(code)))
+    })
+  process.exit((await Promise.all(['1', '2'].map(run))).some((c) => c !== 0) ? 1 : 0)
+}
 const require = createRequire(import.meta.url)
 const electron = require('electron')
 let chromium
@@ -18,13 +33,12 @@ try {
   ;({ chromium } = await import('playwright'))
 }
 const ext = resolve('vscode-extension')
-execFileSync(process.execPath, ['build.mjs'], { cwd: ext, stdio: 'ignore' })
+if (!PART) execFileSync(process.execPath, ['build.mjs'], { cwd: ext, stdio: 'ignore' })
 const { start } = require(join(ext, 'test', 'stand-in.cjs'))
 
-const PORT = 8000 + Math.floor(Math.random() * 900)
+const PORT = 8000 + Math.floor(Math.random() * 450) + (PART === '2' ? 450 : 0)
 const BASE = `http://127.0.0.1:${PORT}`
 const PASSWORD = 'correct horse battery staple'
-const SHOTS = process.env.LOCALCLAUDE_E2E_SHOTS
 if (SHOTS) mkdirSync(SHOTS, { recursive: true })
 const work = mkdtempSync(join(tmpdir(), 'lc-vsc-'))
 const workspace = join(work, 'workspace')
@@ -83,6 +97,7 @@ async function step(name, fn) {
     console.log(`✓ ${n}. ${name} (${Math.round(performance.now() - t)} ms)`)
   } catch (e) {
     console.log(`✗ ${n}. ${name}\n  ${e.stack ?? e}`)
+    if (chat) console.log('the chat said: ' + (await chat.locator('#banners, .turn:last-child').allInnerTexts().catch(() => [])).join(' | ').slice(0, 600))
     if (SHOTS && vs) for (const [i, p] of [...vs.tabs.map((x) => x.page), list].filter(Boolean).entries()) await p.screenshot({ path: join(SHOTS, `failed-${i}.png`) }).catch(() => {})
     throw e
   }
@@ -217,11 +232,26 @@ try {
       await shots('question')
       await chat.click('.ask button:has-text("Skip")')
       await replied('skipped')
+      vs.set('features', { vsSuggest: true })
+      await chat.press('#input', 'Control+f')
+      await chat.fill('.findbar input', 'phase')
+      await chat.press('.findbar input', 'Enter')
+      await shots('find')
+      await chat.press('.findbar input', 'Escape')
+      await vs.run('photon.focusView')
+      await say('long build')
+      await chat.click('.task button:has-text("Run in background")')
+      await replied('in the background.')
+      await chat.click('.turn:last-child [data-mark]')
+      await chat.click('#model')
+      await shots('focus')
+      await chat.press('.menu', 'Escape')
+      await vs.run('photon.focusView')
       await chat.setViewportSize({ width: 420, height: 900 })
       await shots('narrow')
       await chat.setViewportSize({ width: 1040, height: 900 })
     })
-  } else {
+  } else if (PART === '1') {
     await step('steps fold into one line, and an edit is a card that opens as a diff', async () => {
       vs.edit(join(firmware, 'main.c'), 'int main(void) {\n  return 0;\n}\n', 2, 3)
       await chat.waitForSelector('#ctx:has-text("main.c, 2 lines")')
@@ -496,6 +526,139 @@ try {
       await replied('Echo: waits here too')
       globalThis.fetch = real
       ok(!refused.length, 'it was asked for ' + refused.join(', '))
+    })
+  } else {
+    await step('three chats, one in a group', async () => {
+      await say('Add the analog-input objects for phase B and C, and check the units match phase A.')
+      await replied('The tests pass')
+      await say('and phase C?')
+      await replied('Echo: and phase C?')
+      await chat.click('#title')
+      await chat.fill('.t-rename', 'BACnet object table')
+      await chat.press('.t-rename', 'Enter')
+      await web.goto(BASE + '/')
+      await web.waitForSelector('.side-new')
+      await web.evaluate(async (cwd) => {
+        await window.api.saveChatGroups([{ id: 'g-fw', name: 'Firmware' }])
+        for (const [title, group] of [['Flash wear counter', 'g-fw'], ['Release notes', '']]) {
+          const s = await window.api.createSession(cwd)
+          await window.api.updateSession(s.id, { title, group })
+        }
+      }, firmware)
+      vs.focus(true)
+      await list.waitForSelector('.sec-head:has-text("Firmware")')
+      await row('BACnet object table').waitFor()
+    })
+
+    await step('find, focus view, and from one message or chat to the next', async () => {
+      const top = (i) => chat.locator('.turn').nth(i).evaluate((el) => Math.round(el.getBoundingClientRect().top - document.querySelector('#log').getBoundingClientRect().top))
+      await chat.press('#input', 'Control+f')
+      await chat.fill('.findbar input', 'phase')
+      await until(async () => /^\d+ of \d+$/.test(await chat.locator('.f-count').innerText()), 'it counts them')
+      const [first, all] = (await chat.locator('.f-count').innerText()).split(' of ').map(Number)
+      ok(all >= 5, 'found ' + all)
+      await chat.press('.findbar input', 'Enter')
+      ok((await chat.locator('.f-count').innerText()) === `${(first % all) + 1} of ${all}`, 'Enter goes to the next one')
+      ok((await chat.evaluate(() => CSS.highlights.get('found').size)) === all, 'they’re marked')
+      // over a word in bold
+      await chat.fill('.findbar input', 'had millivolts. I made')
+      await until(async () => (await chat.locator('.f-count').innerText()) === '1 of 1', 'across bold words')
+      await chat.fill('.findbar input', 'no such words')
+      await chat.waitForSelector('.findbar.none:has-text("No results")')
+      await chat.press('.findbar input', 'Escape')
+      ok(!(await chat.locator('.findbar').count()) && !(await chat.evaluate(() => CSS.highlights.has('found'))), 'Esc closes it')
+      ok(await chat.evaluate(() => document.activeElement?.id === 'input'), 'and you can type again')
+      // your messages, in a window short enough to scroll
+      await chat.setViewportSize({ width: 1040, height: 460 })
+      await sleep(200) // the resize keeps you at the end first
+      await chat.locator('#log').evaluate((l) => (l.scrollTop = 0))
+      await vs.run('photon.nextPrompt')
+      await until(async () => Math.abs(await top(1)) < 3, 'the second message is at the top')
+      await vs.run('photon.nextPrompt')
+      await until(() => chat.locator('#log').evaluate((l) => l.scrollHeight - l.scrollTop - l.clientHeight < 3), 'then the third, as far as the end lets it')
+      await vs.run('photon.previousPrompt')
+      await until(async () => Math.abs(await top(1)) < 3, 'and back')
+      // only words
+      ok(await chat.locator('.steps').first().isVisible(), 'steps show')
+      await vs.run('photon.focusView')
+      await until(async () => !(await chat.locator('.steps').first().isVisible()) && !(await chat.locator('.card.edit').first().isVisible()), 'steps and edits are hidden')
+      ok(await chat.locator('.r').first().isVisible(), 'the replies stay')
+      await chat.click('#focusing')
+      await until(() => chat.locator('.steps').first().isVisible(), 'back again')
+      // chats, in the list’s order
+      const order = await list.locator('.row .r-title').allInnerTexts()
+      const here = order.indexOf('BACnet object table')
+      const by = here < order.length - 1 ? 1 : -1
+      await vs.run(by > 0 ? 'photon.nextChat' : 'photon.previousChat')
+      await until(async () => (await chat.locator('#title').innerText()) === order[here + by], 'the chat beside it in the list')
+      await vs.run(by > 0 ? 'photon.previousChat' : 'photon.nextChat')
+      await until(async () => (await chat.locator('#title').innerText()) === 'BACnet object table', 'and back')
+      await chat.waitForSelector('.turn')
+    })
+
+    await step('under a reply: bookmark, quote, fork, try again', async () => {
+      const second = chat.locator('.turn').nth(1)
+      await second.hover()
+      await second.locator('[data-mark]').click()
+      await second.locator('[data-mark].marked').waitFor()
+      await chat.click('[data-act="more"]')
+      ok(/Bookmarks[\s\S]*Phase A uses volts and amps/i.test(await chat.locator('.menu').innerText()), 'it’s in the menu')
+      await menu(chat, 'Phase A uses')
+      await until(async () => Math.abs(await second.evaluate((el) => el.getBoundingClientRect().top - document.querySelector('#log').getBoundingClientRect().top)) < 3, 'and goes there')
+      await second.locator('.r b').first().dblclick()
+      await chat.click('.quote')
+      ok((await chat.inputValue('#input')) === '> millivolts\n\n', 'quoted: ' + (await chat.inputValue('#input')))
+      await chat.fill('#input', '')
+      await chat.setViewportSize({ width: 1040, height: 900 })
+      const before = await chat.locator('.turn').count()
+      await chat.locator('.turn').nth(0).hover()
+      await chat.locator('.turn').nth(0).locator('[data-fork]').click()
+      await until(async () => (await chat.locator('#title').innerText()) === 'BACnet object table (fork)', 'the copy opens')
+      await until(async () => (await chat.locator('.turn').count()) === 1, 'up to that reply')
+      await list.waitForSelector('.row.current:has-text("(fork)")')
+      await say('on from here')
+      await replied('Echo: on from here')
+      await say('slow to fail')
+      await chat.waitForSelector('.working')
+      await chat.press('#input', 'Escape')
+      await chat.click('.turn:last-child [data-again]:has-text("Try again")')
+      await replied('Echo: slow to fail')
+      ok((await chat.locator('.turn').count()) === 3, 'the message isn’t there twice')
+      await row('BACnet object table').filter({ hasNotText: '(fork)' }).click()
+      await until(async () => (await chat.locator('.turn').count()) === before, 'the first chat is as it was')
+      ok(await second.locator('[data-mark].marked').count(), 'with its bookmark')
+    })
+
+    await step('effort, a suggested message, background work and notifications', async () => {
+      vs.set('features', { vsSuggest: true, vsNotify: true })
+      await chat.click('#model')
+      ok(/Effort[\s\S]*Low[\s\S]*Medium[\s\S]*High/i.test(await chat.locator('.menu').innerText()), 'efforts: ' + (await chat.locator('.menu').innerText()))
+      await menu(chat, 'High')
+      await until(async () => /· High$/.test(await chat.locator('#model').innerText()), 'it shows')
+      await say('what effort')
+      await replied('Effort: high')
+      await chat.waitForFunction(() => document.querySelector('#input').placeholder === 'Now run the tests')
+      await chat.press('#input', 'Tab')
+      ok((await chat.inputValue('#input')) === 'Now run the tests', 'Tab takes it')
+      await chat.fill('#input', '')
+      await say('long build')
+      await chat.waitForSelector('.task:has-text("Running: Build the firmware")')
+      await chat.click('.task button:has-text("Run in background")')
+      await replied('The build goes on in the background.')
+      await chat.waitForSelector('.task:has-text("In the background: Build the firmware")')
+      await chat.click('.task button:has-text("Stop")')
+      await until(async () => !(await chat.locator('.task').count()), 'stopped')
+      ok(!vs.said.some((x) => /BACnet object table” is done/.test(x)), 'nothing about the chat you’re looking at')
+      // away from the chat, it tells you
+      await say('slow while you’re elsewhere')
+      await chat.waitForSelector('.working')
+      await row('Flash wear counter').click()
+      await until(async () => (await chat.locator('#title').innerText()) === 'Flash wear counter', 'another chat')
+      vs.press = 'Open'
+      await until(() => vs.said.some((x) => x === 'Photon: “BACnet object table” is done.'), 'it says so')
+      await until(async () => (await chat.locator('#title').innerText()) === 'BACnet object table', 'and Open goes there')
+      vs.press = undefined
+      vs.set('features', undefined)
     })
   }
 } catch (e) {

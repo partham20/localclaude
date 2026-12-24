@@ -78,6 +78,13 @@ export function onMessage(fn: (m: { type: string; [k: string]: unknown }) => voi
   })
 }
 
+/** a reply you marked, to find it again (kept by VS Code, on this computer) */
+export interface Bookmark {
+  /** the message it answers (see message.ts, Turn.key) */
+  key: string
+  text: string
+}
+
 export function toEl(html: string): HTMLElement {
   const t = document.createElement('template')
   t.innerHTML = html.trim()
