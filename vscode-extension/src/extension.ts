@@ -180,7 +180,9 @@ class Photon implements vscode.WebviewPanelSerializer, vscode.UriHandler {
   private here(): Partial<Record<VsKey, boolean>> {
     const c = vscode.workspace.getConfiguration('photon')
     const out: Partial<Record<VsKey, boolean>> = {}
-    const set = c.get<Record<string, unknown>>('features') ?? {}
+    // not get(): it fills in the starting values, and what you didn't set here follows your Photon
+    const f = c.inspect?.<Record<string, unknown>>('features')
+    const set: Record<string, unknown> = { ...f?.globalValue, ...f?.workspaceValue, ...f?.workspaceFolderValue }
     for (const k of VS_KEYS) if (typeof set[k] === 'boolean') out[k] = set[k] as boolean
     const i = c.inspect?.<boolean>('newLook')
     const look = i?.workspaceFolderValue ?? i?.workspaceValue ?? i?.globalValue

@@ -48,7 +48,8 @@ body.vscode-high-contrast-light { --accent: #a3421f; --accent-hover: #8a3719; --
 /* ---- the conversation */
 .look .log { padding: 0 20px 20px; scroll-padding-top: 90px; }
 body[data-host='sidebar'] .look .log { padding: 0 12px 16px; }
-.look .jump { bottom: 140px; }
+.look .dock { position: relative; }
+.look .jump { bottom: calc(100% + 8px); }
 .turn { line-height: 1.6; overflow-wrap: anywhere; padding-bottom: 8px; }
 .turn > .enter { animation: fade 0.2s var(--ease) both; }
 .turn:first-child { padding-top: 14px; }
@@ -141,7 +142,7 @@ body[data-host='sidebar'] .look .dock { padding: 0 10px 10px; }
 .look .composer > .refs:not(:empty) { padding: 10px 12px 0; }
 .look .composer-bar { padding: 4px 8px 8px; gap: 2px; }
 .look .send { width: 28px; height: 28px; border-radius: 9px; margin-left: 4px; }
-.look .ctx { max-width: 34%; border-radius: 999px; }
+.look .ctx { max-width: 34%; flex-shrink: 20; border-radius: 999px; }
 .look .ctx svg { width: 12px; height: 12px; }
 .ring circle { fill: none; stroke: color-mix(in srgb, var(--fg) 18%, transparent); stroke-width: 2.4; }
 .ring .full { stroke: var(--accent); stroke-linecap: round; }
@@ -157,7 +158,7 @@ body[data-host='sidebar'] .look .dock { padding: 0 10px 10px; }
 .menu .m-line { height: 1px; margin: 4px 6px; background: var(--soft-border); }
 .menu .m-danger { color: var(--vscode-errorForeground); }
 .menu .m-icon { width: 16px; }
-.menu .m-item.sel .m-icon, .menu .m-item.sel .m-hint { color: inherit; }
+.menu .m-item.sel .m-icon, .menu .m-item.sel .m-hint, .menu .m-item.sel .m-check { color: inherit; }
 
 /* ---- the Chats list */
 body[data-host='list'] { padding: 0; }
@@ -217,6 +218,10 @@ body:not(.keys) .row.cursor { outline-color: transparent; }
 button.wide { width: 100%; max-width: 280px; justify-content: center; }
 
 @media (max-width: 460px) {
-  .look .meter span, .look .ctx { display: none; }
+  .look .meter span { display: none; }
+  .look .composer-bar .pill { padding: 4px 6px; }
   .u .bubble { max-width: 94%; }
+}
+@media (max-width: 330px) {
+  .look .ctx { display: none; }
 }

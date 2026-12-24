@@ -246,9 +246,29 @@
         },
         "photon.features": {
           "type": "object",
-          "default": {},
+          "default": {
+            "vsGroups": true,
+            "vsArchive": true,
+            "vsUnread": true,
+            "vsUsage": true,
+            "vsPinnedPrompt": true,
+            "vsMessageTools": true,
+            "vsContext": true,
+            "vsSendNow": true,
+            "vsFocusView": true,
+            "vsMoveAround": true,
+            "vsSuggest": false,
+            "vsNotify": false,
+            "vsFork": true,
+            "vsEffort": true,
+            "vsBackground": true,
+            "vsRewind": true,
+            "vsReview": true,
+            "vsEditorActions": true,
+            "vsMentions": true
+          },
           "additionalProperties": false,
-          "markdownDescription": "Switch single features of the New Look on or off in this VS Code. What you leave out follows your own choices in Photon (Settings → VS Code). What an admin has switched off stays off.",
+          "markdownDescription": "Switch single features of the New Look on or off in this VS Code. What you don't change here follows your own choices in Photon (Settings → VS Code), and what an admin has switched off stays off. The boxes show how each one starts.",
           "properties": {
             "vsGroups": {
               "type": "boolean",

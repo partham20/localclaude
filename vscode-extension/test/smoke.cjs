@@ -68,7 +68,8 @@ const shared = fs.readFileSync(path.join(__dirname, '../../src/shared/vscode.ts'
 const known = [...shared.matchAll(/\{ key: '(\w+)', label: '([^']+)'.*?default: (true|false)/g)].filter((m) => m[1] !== 'vsNewLook')
 const inSettings = pkg.contributes.configuration.properties['photon.features'].properties
 assert.deepStrictEqual(Object.keys(inSettings), known.map((m) => m[1]), 'photon.features lists every switch')
-for (const [, key, , on] of known) assert.strictEqual(String(inSettings[key].default), on, `${key} starts as it does in Photon`)
+const starts = pkg.contributes.configuration.properties['photon.features'].default
+for (const [, key, , on] of known) assert.deepStrictEqual([String(inSettings[key].default), String(starts[key])], [on, on], `${key} starts as it does in Photon`)
 
 setTimeout(() => {
   const state = chat.find((m) => m.type === 'state')

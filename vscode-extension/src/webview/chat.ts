@@ -435,8 +435,7 @@ function shell(): void {
 </header>
 <div id="banners"></div>
 <main class="log" id="log"><div class="col" id="turns"></div></main>
-<button class="jump" id="jump" data-act="jump" title="Jump to the latest">${icons.arrowDown}</button>
-<div class="dock"><div class="col">
+<div class="dock"><button class="jump" id="jump" data-act="jump" title="Jump to the latest">${icons.arrowDown}</button><div class="col">
   <div id="asks"></div>
   <div id="queue"></div>
   <div class="composer" id="composer">
