@@ -39,6 +39,8 @@ export const icons = {
   hand: svg('<path d="M5.5 8V3.5a1 1 0 0 1 2 0V7.5M7.5 7V2.5a1 1 0 0 1 2 0V7.5M9.5 7.5V3.5a1 1 0 0 1 2 0V9c0 3-1.5 5-4.5 5C5 14 4 12.5 3 10.5l-.6-1.3a1 1 0 0 1 1.7-1L5.5 10"/>'),
   unlock: svg('<rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 4.9-.7"/>'),
   arrowDown: svg('<path d="M8 3v10M4 9l4 4 4-4"/>'),
+  rewind: svg('<path d="M3 5.500h6.500a3.500 3.500 0 0 1 0 7H6"/><path d="M5.500 3 3 5.500 5.500 8"/>'),
+  download: svg('<path d="M8 2.500v7.500M4.800 7 8 10.200 11.200 7M3 13.200h10"/>'),
   arrowUp: svg('<path d="M8 13V3M4 7l4-4 4 4"/>'),
   retry: svg('<path d="M13 8a5 5 0 1 1-1.500-3.600"/><path d="M13.200 2.300v2.900h-2.900"/>'),
   fork: svg('<circle cx="4.500" cy="3.500" r="1.500"/><circle cx="11.500" cy="3.500" r="1.500"/><circle cx="8" cy="12.500" r="1.500"/><path d="M4.500 5v.8a2 2 0 0 0 2 2h3a2 2 0 0 0 2-2V5M8 7.800V11"/>'),

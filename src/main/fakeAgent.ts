@@ -71,12 +71,17 @@ function lastText(m: UserMsg): string {
   return texts[texts.length - 1] ?? ''
 }
 
+/** your messages in each session and the files changed after each one, for rewind */
+const changedIn = new Map<string, { uuid?: string; files: string[] }[]>()
+
 export function fakeQuery({ prompt, options = {} }: { prompt: string | AsyncIterable<UserMsg>; options?: Options }) {
   const out = new Channel<Msg>()
   const sessionId = options.resume ?? randomUUID()
   const clients = new Map<string, Client>()
   let interrupted = false
   let effort = options.effort ?? ''
+  const changed = changedIn.get(sessionId) ?? []
+  changedIn.set(sessionId, changed)
   /** a stand-in background task: how to end it early */
   const tasks = new Map<string, { toolUseId: string; background: boolean; stop: () => void; release: () => void }>()
   options.abortController?.signal.addEventListener('abort', () => out.end())
@@ -215,6 +220,14 @@ export function fakeQuery({ prompt, options = {} }: { prompt: string | AsyncIter
       const ok = d.behavior === 'allow'
       out.push({ type: 'user', uuid: randomUUID(), parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: ok ? 'hi' : d.message ?? 'denied', is_error: !ok }] } })
       reply = ok ? 'Permission granted, the command ran.' : 'Permission denied.'
+    } else if (t.includes('ask to edit main.c')) {
+      const input = { file_path: `${options.cwd ?? ''}/main.c`, old_string: 'return 0;', new_string: 'return run();' }
+      const id = 'toolu_' + randomUUID().slice(0, 8)
+      out.push({ type: 'assistant', uuid: randomUUID(), parent_tool_use_id: null, message: { id: 'msg_' + randomUUID().slice(0, 8), content: [{ type: 'tool_use', id, name: 'Edit', input }] } })
+      const d = (await options.canUseTool?.('Edit', input, { signal: new AbortController().signal, suggestions: [] })) ?? { behavior: 'allow' }
+      const ok = d.behavior === 'allow'
+      out.push({ type: 'user', uuid: randomUUID(), parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: ok ? 'ok' : (d.message ?? 'denied'), is_error: !ok }] } })
+      reply = ok ? 'Edited main.c.' : 'Left main.c alone.'
     } else if (t.includes('ask me something')) {
       const input = {
         questions: [
@@ -282,6 +295,7 @@ export function fakeQuery({ prompt, options = {} }: { prompt: string | AsyncIter
       const say = 'Phase A uses volts and amps, but the phase B draft had **millivolts**. I made all three match and added the missing objects in `bacnet_objects.c:88`.'
       out.push({ type: 'assistant', uuid: randomUUID(), parent_tool_use_id: null, message: { id: 'msg_' + randomUUID().slice(0, 8), content: [{ type: 'text', text: say }] } })
       const file_path = '/work/firmware/bacnet_objects.c'
+      changed[changed.length - 1]?.files.push(file_path)
       const kinds = ['Voltage', 'Current', 'Power', 'Frequency', 'Power factor', 'THD', 'Energy', 'Peak current', 'Crest factor']
       const row = (ph: string, k: string, unit: string): string => `  { AI_PH_${ph}_${k.toUpperCase().replace(/ /g, '_')}, "Ph${ph} ${k}", ${unit} },`
       const lines = [' static const ai_object_t ai_objects[] = {', '-' + row('B', 'Voltage', 'UNITS_MILLIVOLTS'), ...['B', 'C'].flatMap((ph) => kinds.map((k) => '+' + row(ph, k, k === 'Voltage' ? 'UNITS_VOLTS' : 'UNITS_AMPS'))), ' };']
@@ -373,7 +387,10 @@ export function fakeQuery({ prompt, options = {} }: { prompt: string | AsyncIter
       claude_code_version: 'fake',
       permissionMode: options.permissionMode ?? 'default'
     })
-    for await (const m of prompt) await turn(lastText(m), imageCount(m))
+    for await (const m of prompt) {
+      changed.push({ uuid: m.uuid, files: [] })
+      await turn(lastText(m), imageCount(m))
+    }
     out.end()
   })()
 
@@ -416,7 +433,12 @@ export function fakeQuery({ prompt, options = {} }: { prompt: string | AsyncIter
     toggleMcpServer: async () => {},
     reconnectMcpServer: async () => {},
     getContextUsage: async () => ({ percentage: 12, totalTokens: 24000, maxTokens: 200000, rawMaxTokens: 200000, categories: [{ name: 'Messages', tokens: 20000, color: '', kind: 'used' }] }),
-    rewindFiles: async (_id: string, o?: { dryRun?: boolean }) => (o?.dryRun ? { canRewind: true, filesChanged: [], insertions: 0, deletions: 0 } : { canRewind: true, filesChanged: [] }),
+    rewindFiles: async (id: string, o?: { dryRun?: boolean }) => {
+      const since = changed.slice(Math.max(0, changed.findIndex((m) => m.uuid === id)))
+      const filesChanged = [...new Set(since.flatMap((m) => m.files))]
+      if (!o?.dryRun) for (const m of since) m.files = []
+      return { canRewind: true, filesChanged, ...(o?.dryRun ? { insertions: 0, deletions: 0 } : {}) }
+    },
     usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => ({
       subscription_type: 'max',
       rate_limits_available: true,

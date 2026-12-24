@@ -251,3 +251,13 @@ button.wide { width: 100%; max-width: 280px; justify-content: center; }
 .typing textarea { flex: 1; min-width: 0; }
 .tab-hint { position: absolute; top: 12px; right: 12px; padding: 0; opacity: 0.8; }
 .tab-hint:hover { opacity: 1; }
+
+/* ---- rewind, review */
+.look .ghost { flex: none; white-space: nowrap; }
+.u-back { align-self: center; opacity: 0; transition: opacity 0.12s; flex: none; }
+.turn:hover .u-back, .turn:focus-within .u-back, .u-back[aria-expanded] { opacity: 1; }
+#changed { display: inline-flex; gap: 6px; font-size: 12px; font-variant-numeric: tabular-nums; flex: none; }
+#changed .n-files { color: var(--muted); }
+@media (max-width: 460px) {
+  #changed .n-files, #focusing span { display: none; }
+}

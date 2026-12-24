@@ -2,7 +2,7 @@
   "name": "photon-vscode",
   "displayName": "Photon by Quarks",
   "description": "Photon in VS Code: your self-hosted Photon's chats (Claude Code, DeepSeek, OpenCode, Gemini CLI, Codex and your company's model) in the side bar, beside your code, or full screen.",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "publisher": "quarks-stream",
   "license": "SEE LICENSE IN LICENSE.txt",
   "engines": {
@@ -159,6 +159,16 @@
         "category": "Photon"
       },
       {
+        "command": "photon.addFolder",
+        "title": "Add this folder to the message",
+        "category": "Photon"
+      },
+      {
+        "command": "photon.addChange",
+        "title": "Add this change to the message",
+        "category": "Photon"
+      },
+      {
         "command": "photon.checkForUpdates",
         "title": "Check for updates",
         "category": "Photon"
@@ -260,6 +270,11 @@
           "command": "photon.addFile",
           "when": "!explorerResourceIsFolder",
           "group": "photon"
+        },
+        {
+          "command": "photon.addFolder",
+          "when": "explorerResourceIsFolder && photon.editorActions",
+          "group": "photon"
         }
       ],
       "commandPalette": [
@@ -290,6 +305,21 @@
         {
           "command": "photon.previousPrompt",
           "when": "photon.moveAround"
+        },
+        {
+          "command": "photon.addFolder",
+          "when": "photon.editorActions && workspaceFolderCount > 0"
+        },
+        {
+          "command": "photon.addChange",
+          "when": "false"
+        }
+      ],
+      "scm/resourceState/context": [
+        {
+          "command": "photon.addChange",
+          "when": "photon.editorActions",
+          "group": "photon"
         }
       ]
     },

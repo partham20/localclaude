@@ -29,6 +29,8 @@ const vscode = {
   window: { createStatusBarItem: () => ({ show() {}, dispose() {} }), registerWebviewViewProvider: (id, p) => ((providers[id] = p), noop()), registerWebviewPanelSerializer: noop, registerUriHandler: noop, onDidChangeActiveTextEditor: noop, onDidChangeTextEditorSelection: noop, onDidChangeWindowState: noop, state: { focused: true }, activeTextEditor: undefined },
   workspace: { getConfiguration: () => ({ get: () => undefined, update: async () => {} }), workspaceFolders: [{ uri: uri('/home/me/project', 'vscode-remote') }], registerTextDocumentContentProvider: noop, onDidChangeConfiguration: noop, fs: anything },
   commands: { registerCommand: (id) => (registered.push(id), noop()), executeCommand: async () => {}, getCommands: async () => [] },
+  languages: { registerCodeActionsProvider: noop },
+  CodeActionKind: { QuickFix: 'quickfix' },
   UIKind: { Desktop: 1, Web: 2 },
   env: { uiKind: 1, uriScheme: 'vscode', appName: 'Visual Studio Code', asExternalUri: async (u) => u, openExternal: async () => true }
 }
@@ -59,6 +61,12 @@ function open(id, script, css) {
   onMessage({ type: 'ready' })
   return posted
 }
+// an edit Photon wants to make, on the file as it is
+const { withEdit } = ext
+assert.strictEqual(withEdit('a\r\nb\r\n', { old_string: 'b\n', new_string: '$& c\n' }), 'a\r\n$& c\r\n', 'line ends and $ stay')
+assert.strictEqual(withEdit('x x', { edits: [{ old_string: 'x', new_string: 'y', replace_all: true }, { old_string: 'y y', new_string: 'z' }] }), 'z', 'edits one after another')
+assert.strictEqual(withEdit('x', { old_string: 'not there', new_string: '' }), null, 'an edit that doesn’t fit')
+
 // the New Look is on unless you switch it off
 const chat = open('photon.chat', 'chat', ['webview.css', 'ask.css', 'look.css'])
 const list = open('photon.chats', 'list', ['webview.css', 'ask.css', 'look.css'])

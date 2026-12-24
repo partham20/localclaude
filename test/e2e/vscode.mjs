@@ -4,7 +4,7 @@
 // With LOCALCLAUDE_E2E_SHOTS=<folder> it takes screenshots there instead, in light, dark and high contrast.
 import { execFileSync, spawn } from 'node:child_process'
 import { createHmac } from 'node:crypto'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -659,6 +659,97 @@ try {
       await until(async () => (await chat.locator('#title').innerText()) === 'BACnet object table', 'and Open goes there')
       vs.press = undefined
       vs.set('features', undefined)
+    })
+
+    await step('an edit to allow opens on the whole file, and all changes open in one tab', async () => {
+      ok(/^\+18\s*−1\s*1 file$/.test((await chat.locator('#changed').innerText()).trim()), 'the header counts: ' + (await chat.locator('#changed').innerText()))
+      await say('ask to edit main.c')
+      await chat.waitForSelector('.perm:has-text("Make this edit to main.c?")')
+      await chat.click('.perm button:has-text("Open diff")')
+      await until(() => vs.diffs.length === 1, 'a diff')
+      ok(vs.diffs[0].before === 'int main(void) {\n  return 0;\n}\n' && vs.diffs[0].after === 'int main(void) {\n  return run();\n}\n', 'of the whole file: ' + JSON.stringify(vs.diffs[0]))
+      await chat.press('#input', '1')
+      await replied('Edited main.c.')
+      await until(async () => /^\+19\s*−2\s*2 files$/.test((await chat.locator('#changed').innerText()).trim()), 'both files count')
+      await chat.click('#changed')
+      await until(() => vs.changes?.files.length === 2, 'one tab with both')
+      ok(vs.changes.files.some((f) => /main\.c$/.test(f.path) && /return run/.test(f.after)), 'with what changed')
+      vs.old = true
+      vs.diffs.length = 0
+      await chat.click('#changed')
+      await until(() => vs.diffs.length === 1 && vs.offered?.length === 2, 'an older VS Code asks which one')
+      vs.old = false
+    })
+
+    await step('typing @ finds files, there and here', async () => {
+      mkdirSync(join(firmware, 'src', 'drivers'), { recursive: true })
+      writeFileSync(join(firmware, 'src', 'drivers', 'can_fd.c'), 'void can_fd(void);\n')
+      await chat.fill('#input', 'look at ')
+      await chat.press('#input', 'End')
+      await chat.type('#input', '@can_')
+      await chat.waitForSelector('.menu .m-item:has-text("src/drivers/can_fd.c")')
+      await chat.press('#input', 'Enter')
+      ok((await chat.inputValue('#input')) === 'look at @src/drivers/can_fd.c ', 'it’s in the sentence: ' + (await chat.inputValue('#input')))
+      await chat.type('#input', 'and fix it')
+      await chat.press('#input', 'Enter')
+      await replied('Echo: look at @src/drivers/can_fd.c and fix it')
+      // before there’s a chat: the files open here
+      await vs.run('photon.newChat')
+      await chat.waitForSelector('h1')
+      await chat.type('#input', '@main')
+      await chat.waitForSelector('.menu:has-text("In this window") .m-item:has-text("main.c")')
+      await chat.press('#input', 'Tab')
+      await chat.waitForSelector('#refs .ref:has-text("main.c")')
+      ok((await chat.inputValue('#input')) === '', 'as a chip')
+      await chat.press('#input', 'Backspace')
+      // an address isn’t a file
+      await chat.type('#input', 'me@example')
+      await sleep(400)
+      ok(!(await chat.locator('.menu').isVisible()), 'no menu inside a word')
+      await chat.fill('#input', '')
+    })
+
+    await step('Fix with Photon, and folders', async () => {
+      const uri = { scheme: 'file', path: join(firmware, 'main.c'), fsPath: join(firmware, 'main.c') }
+      const at = { start: { line: 1, character: 2 }, end: { line: 1, character: 8 }, union: (o) => o }
+      const problem = { range: at, message: 'implicit declaration of ‘run’', source: 'gcc', severity: 0 }
+      ok(!vs.fixes.provideCodeActions({ uri }, at, { diagnostics: [{ ...problem, severity: 3 }] }).length, 'not on hints')
+      const [fix] = vs.fixes.provideCodeActions({ uri }, at, { diagnostics: [problem] })
+      ok(fix?.title === 'Fix with Photon', 'in the light bulb')
+      await vs.run(fix.command.command, ...fix.command.arguments)
+      await chat.waitForSelector('#refs .ref:has-text("main.c:1-4")')
+      ok(/^Fix this problem:\n- Line 2: implicit declaration of ‘run’ \(gcc\)$/.test(await chat.inputValue('#input')), 'what’s wrong: ' + (await chat.inputValue('#input')))
+      await vs.run('photon.addFolder', { scheme: 'file', path: join(firmware, 'src'), fsPath: join(firmware, 'src') })
+      await chat.waitForSelector('#refs .ref:has-text("src")')
+      vs.set('features', { vsEditorActions: false })
+      ok(!vs.fixes.provideCodeActions({ uri }, at, { diagnostics: [problem] }).length, 'off means off')
+      vs.set('features', undefined)
+      await chat.fill('#input', '')
+      await chat.press('#input', 'Backspace')
+      await chat.press('#input', 'Backspace')
+    })
+
+    await step('export, then rewind to before a message', async () => {
+      await row('BACnet object table').filter({ hasNotText: '(fork)' }).click()
+      await until(async () => (await chat.locator('#title').innerText()) === 'BACnet object table' && (await chat.locator('.turn').count()) > 3, 'the long chat')
+      vs.saveAs = join(work, 'chat.md')
+      await chat.click('[data-act="more"]')
+      await menu(chat, 'Export as Markdown')
+      await until(() => existsSync(vs.saveAs), 'the file')
+      const md = readFileSync(vs.saveAs, 'utf8')
+      ok(/^# BACnet object table\n\n## You, /.test(md) && /\*Read 4 files, ran 2 commands\*/.test(md) && /had \*\*millivolts\*\*/.test(md), 'words and steps: ' + md.slice(0, 400))
+      const second = chat.locator('.turn').nth(1)
+      await second.hover()
+      await second.locator('[data-rewind]').click()
+      await menu(chat, 'Only the files')
+      await until(() => vs.said.some((x) => /file.* put back to before “Add the analog-input/.test(x)), 'the files')
+      const all = await chat.locator('.turn').count()
+      await second.hover()
+      await second.locator('[data-rewind]').click()
+      await menu(chat, 'Only the chat')
+      await until(async () => (await chat.locator('.turn').count()) === 1, `back from ${all} to 1`)
+      ok(/^Add the analog-input objects/.test(await chat.inputValue('#input')), 'your message is in the reply box')
+      ok(await chat.locator('#changed').isHidden(), 'no changes any more')
     })
   }
 } catch (e) {
