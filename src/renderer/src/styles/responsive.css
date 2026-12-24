@@ -758,7 +758,7 @@
     padding: 12px;
     color: var(--text);
   }
-  .ph-drawer .session-item .item-dot:not(.busy) {
+  .ph-drawer .session-item .item-dot:not(.busy, .unread) {
     display: none;
   }
   .ph-drawer .session-item .more {

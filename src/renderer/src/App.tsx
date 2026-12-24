@@ -35,6 +35,7 @@ import type { ModInfo } from '../../shared/types'
 import { ChatView } from './components/ChatView'
 import { ArtifactsView, DesignsView, ExportDialog, ProjectView, ProjectsView, SchedulesView, SettingsDialog, SetupScreen, TerminalPanel } from './lazy'
 import { useFeatures } from './web/useFeatures'
+import { vsOn } from '../../shared/vscode'
 import { updateBridge, useAppUpdate } from './appUpdate'
 import { greeting } from './greeting'
 import { PHONE, useMedia } from './useMedia'
@@ -238,11 +239,19 @@ export default function App() {
     setProjects(projs)
     setGlobalMemory(memory)
     // temporary chats left open somewhere else don't come back here
-    const first = list.find((x) => !x.temporary)
+    const first = list.find((x) => !x.temporary && !x.archived) ?? list.find((x) => !x.temporary)
     if (first) setActiveId((cur) => cur ?? first.id)
     if (first && nav.current.i < 0) nav.current = { stack: [first.id], i: 0 }
     void refreshAuth()
     void api.listMods().then(setMods)
+    // what was already going on before this window opened: busy chats, and questions waiting for you
+    void api
+      .chatActivity()
+      .then((a) => {
+        setRuntime((r) => ({ ...Object.fromEntries(a.running.map((id) => [id, { status: 'running' as const }])), ...r }))
+        setPermissions((p) => [...a.permissions.filter((x) => !p.some((y) => y.requestId === x.requestId)), ...p])
+      })
+      .catch(() => undefined)
   }, [refreshAuth])
 
   useEffect(() => {
@@ -300,7 +309,7 @@ export default function App() {
           })
           return
         case 'permission':
-          setPermissions((p) => [...p, e.request])
+          setPermissions((p) => (p.some((x) => x.requestId === e.request.requestId) ? p : [...p, e.request]))
           return
         case 'permission-cancel':
           setPermissions((p) => p.filter((x) => x.requestId !== e.requestId))
@@ -402,6 +411,17 @@ export default function App() {
     nav.current.stack = nav.current.stack.filter((x) => x !== prev)
     nav.current.i = Math.min(nav.current.i, nav.current.stack.length - 1)
   }, [activeId])
+  // Claude finished in the chat you're looking at: it's read (the mark goes on your other devices too)
+  useEffect(() => {
+    const look = (): void => {
+      const m = sessions.find((s) => s.id === activeId)
+      if (!m?.unread || m.shared || page.kind !== 'chat' || document.visibilityState !== 'visible' || !document.hasFocus()) return
+      void api.updateSession(m.id, { unread: false }).catch(() => undefined)
+    }
+    look()
+    window.addEventListener('focus', look)
+    return () => window.removeEventListener('focus', look)
+  }, [sessions, activeId, page])
   /** Turn an empty chat into a temporary one, or back. */
   const switchTemporary = useCallback(
     async (from: SessionMeta, on: boolean) => {
@@ -508,6 +528,12 @@ export default function App() {
 
   const renameChat = useCallback(async (id: string, title: string) => {
     const meta = await api.updateSession(id, { title })
+    setSessions((list) => list.map((s) => (s.id === id ? meta : s)))
+  }, [])
+
+  /** put a chat away or bring it back, or mark it read or unread (VS Code shows the same) */
+  const markChat = useCallback(async (id: string, patch: { archived?: boolean; unread?: boolean }) => {
+    const meta = await api.updateSession(id, patch)
     setSessions((list) => list.map((s) => (s.id === id ? meta : s)))
   }, [])
 
@@ -1041,6 +1067,9 @@ export default function App() {
         onBack={() => stepNav(-1)}
         onForward={() => stepNav(1)}
         onPin={(id, p) => void pinChat(id, p)}
+        marks={{ archive: vsOn('vsArchive', { can, mine: settings.vscode }), unread: vsOn('vsUnread', { can, mine: settings.vscode }) }}
+        onArchive={(id, archived) => void markChat(id, { archived }).catch((e) => setToast({ text: e instanceof Error ? e.message : String(e), error: true }))}
+        onUnread={(id, unread) => void markChat(id, { unread }).catch((e) => setToast({ text: e instanceof Error ? e.message : String(e), error: true }))}
         onExportChat={(id) => setExportReq({ scope: 'chat', sessionId: id })}
         onOpenSearchHit={(id, query) => {
           openChat(id)

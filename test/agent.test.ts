@@ -73,6 +73,9 @@ import { turnUsage } from '../src/main/turnUsage'
 import { ChatOwners } from '../src/main/server/owners'
 import { FeaturePolicy, accessKey, emptyWhenOff, featureArgs, featureOfCall, featureOffText, settingsOverlay } from '../src/main/server/features'
 import { FEATURES, FEATURE_KEYS } from '../src/shared/features'
+import { TaskList } from '../src/main/tasks'
+import { matchFiles, searchFiles, walkFiles } from '../src/main/fileSearch'
+import { VS_FEATURES, VS_KEYS, archiveDays, cleanGroups, cleanVscode, vsOn } from '../src/shared/vscode'
 import { OwnExtensions } from '../src/main/server/own'
 import { OWN_LIMITS, OWN_SECRET, OWN_SKILLS_PLUGIN, PHOTON_CONNECTORS, cleanConnector, maskConnector, ownConnectorProblem, publicConnector, unmaskConnector } from '../src/shared/ownExtensions'
 import { describeAgent, placeFromHeaders, placeName, placeOfIp } from '../src/main/server/devices'
@@ -201,7 +204,7 @@ function settingsSearch() {
     seen.add(id)
     assert.ok(s.title.trim() && s.title === s.title.trim(), 'a name with spaces around it: ' + id)
   }
-  const fromLists = new Set(SETTINGS_INDEX.filter((s) => s.hint === 'Shortcut' || s.keywords === 'codex coding').map((s) => s.title))
+  const fromLists = new Set(SETTINGS_INDEX.filter((s) => s.hint === 'Shortcut' || s.keywords === 'codex coding' || s.keywords === 'vscode extension').map((s) => s.title))
   for (const s of SETTINGS_INDEX) {
     if (fromLists.has(s.title)) continue
     // Gemini CLI and Codex share one page, which shows the harness's name
@@ -2826,7 +2829,7 @@ async function serverMode(): Promise<void> {
   assert.match(checkCall('guest', 'chat:setMode', ['mine', 'bypassPermissions'], scope)!, /without asking/)
   assert.equal(checkCall('guest', 'chat:setMode', ['mine', 'plan'], scope), null)
   assert.match(checkCall('guest', 'chat:respond', ['mine', 'r', { behavior: 'allow', switchMode: 'auto' }], scope)!, /without asking/)
-  assert.match(checkCall('guest', 'sessions:update', ['mine', { cwd: '/etc' }], scope)!, /rename or pin/)
+  assert.match(checkCall('guest', 'sessions:update', ['mine', { cwd: '/etc' }], scope)!, /rename, pin, group or archive/)
   assert.equal(checkCall('guest', 'sessions:update', ['mine', { title: 'x' }], scope), null)
   assert.match(checkCall('member', 'admin:anything', [], scope)!, /Only an admin/)
   assert.deepEqual(guestArgs('sessions:create', ['/etc', 'project-1']), [], 'guests start chats in the default folder, outside projects')
@@ -4051,6 +4054,7 @@ settingsSearch()
 await ownExtensions()
 separateLinuxUsers()
 await chatExtras()
+await vscodeSide()
 await schedulesAndResearch()
 await voiceTyping()
 await voiceChat()
@@ -4066,6 +4070,210 @@ await webPush()
 if (process.env.LOCALCLAUDE_E2E) await realSpawn()
 else console.log('(skipping live test; set LOCALCLAUDE_E2E=1 to run it)')
 process.exit(0)
+
+/** Photon in VS Code, the server's side: switches, groups, archive, unread, effort, forks, tasks, send now, files. */
+async function vscodeSide(): Promise<void> {
+  const tick = () => new Promise((r) => setTimeout(r, 5))
+  // switches: the admin's off always wins, then this VS Code, then yours, then the starting value
+  assert.ok(VS_KEYS.every((k) => FEATURE_KEYS.includes(k)), 'every switch is on the admin page too')
+  const can = Object.fromEntries(FEATURE_KEYS.map((k) => [k, true])) as any
+  assert.equal(vsOn('vsNewLook', { can }), true)
+  assert.equal(vsOn('vsSuggest', { can }), false, 'what costs, interrupts or hides starts off')
+  assert.equal(vsOn('vsSuggest', { can, mine: { features: { vsSuggest: true } } }), true)
+  assert.equal(vsOn('vsSuggest', { can, mine: { features: { vsSuggest: true } }, here: { vsSuggest: false } }), false)
+  assert.equal(vsOn('vsNotify', { can: { ...can, vsNotify: false }, mine: { features: { vsNotify: true } }, here: { vsNotify: true } }), false)
+  // an older Photon knows none of these: what needs its server is off, the rest works
+  assert.deepEqual(VS_FEATURES.filter((f) => f.default && !vsOn(f.key, { can: { voice: true } })).map((f) => f.key), VS_FEATURES.filter((f) => f.server && f.default).map((f) => f.key))
+  assert.deepEqual(cleanVscode({ features: { vsFork: false, nope: true, vsNotify: 'yes' }, archiveAfter: 3, x: 1 }), { features: { vsFork: false } })
+  assert.equal(cleanVscode({ archiveAfter: 14 }).archiveAfter, 14)
+  assert.equal(archiveDays({ archiveAfter: 7 }), 7)
+  assert.equal(archiveDays({ archiveAfter: 7, features: { vsArchive: false } }), 0)
+  assert.equal(archiveDays({ archiveAfter: 7 }, { vsArchive: false }), 0)
+  assert.equal(archiveDays(undefined), 0, 'off until you choose')
+  assert.deepEqual(cleanGroups([{ id: 'a', name: '  Firm\nware ' }, { id: 'a', name: 'again' }, { id: '../x', name: 'n' }, { id: 'b', name: ' ' }, null]), [{ id: 'a', name: 'Firm ware' }])
+
+  // what each call needs
+  assert.equal(featureOfCall('sessions:update', ['c', { group: 'g' }]), 'vsGroups')
+  assert.equal(featureOfCall('sessions:update', ['c', { group: undefined }]), null, 'taking a chat out of a group always works')
+  assert.equal(featureOfCall('sessions:update', ['c', { archived: true }]), 'vsArchive')
+  assert.equal(featureOfCall('sessions:update', ['c', { unread: false }]), null)
+  assert.equal(featureOfCall('chat:fork', ['c']), 'vsFork')
+  const noSuggest = { features: { ...can, vsSuggest: false }, guard: '' } as any
+  assert.equal((featureArgs('chat:send', [{ sessionId: 'c', text: 'x', suggest: true }], noSuggest)[0] as any).suggest, false)
+  const scope: Scope = { chat: (id) => (id === 'mine' ? 'owner' : id === 'seen' ? 'view' : id === 'both' ? 'chat' : null), project: () => false }
+  assert.equal(checkCall('guest', 'sessions:update', ['mine', { group: 'g', archived: true, unread: false }], scope), null)
+  assert.match(checkCall('guest', 'sessions:update', ['mine', { cwd: '/' }], scope) ?? '', /only/)
+  assert.match(checkCall('member', 'chat:fork', ['both'], scope) ?? '', /started this chat/)
+  assert.equal(checkCall('member', 'chat:state', ['seen'], scope), null)
+  assert.match(checkCall('member', 'chat:sendNow', ['seen', 'q'], scope) ?? '', /read only/)
+  assert.match(checkCall('guest', 'files:search', ['mine', 'x'], scope) ?? '', /Guest/)
+  assert.match(checkCall('member', 'files:search', ['theirs', 'x'], scope) ?? '', /someone else/)
+  assert.deepEqual(filterResult('member', 'sessions:activity', { running: ['mine', 'theirs'], permissions: [{ requestId: '1', sessionId: 'theirs' }, { requestId: '2', sessionId: 'mine' }] }, scope), {
+    running: ['mine'],
+    permissions: [{ requestId: '2', sessionId: 'mine' }]
+  })
+  console.log('✓ VS Code switches: admin, yours, this VS Code; what each call needs, and who may make it')
+
+  // finding files
+  const dir = mkdtempSync(join(tmpdir(), 'lc-files-'))
+  mkdirSync(join(dir, 'src/bacnet'), { recursive: true })
+  mkdirSync(join(dir, 'node_modules/x'), { recursive: true })
+  for (const f of ['src/bacnet/bacnet_objects.c', 'src/main.c', 'README.md', 'node_modules/x/main.c']) writeFileSync(join(dir, f), '')
+  assert.deepEqual(walkFiles(dir).sort(), ['README.md', 'src/bacnet/bacnet_objects.c', 'src/main.c'])
+  assert.deepEqual((await searchFiles(dir, 'main')).map((m) => m.path), ['src/main.c'])
+  assert.deepEqual((await searchFiles(dir, 'bacnet'))[0], { path: 'src/bacnet', dir: true }, 'a folder by its name')
+  assert.equal((await searchFiles(dir, 'bobj'))[0].path, 'src/bacnet/bacnet_objects.c', 'letters in order')
+  assert.deepEqual(await searchFiles(dir, 'zzz'), [])
+  assert.equal(matchFiles(Array.from({ length: 200 }, (_, i) => `f${i}.c`), 'f').length, 50)
+  rmSync(dir, { recursive: true, force: true })
+  console.log('✓ @ finds files and folders of the chat’s folder')
+
+  // subagents and background commands
+  const tl = new TaskList()
+  assert.equal(tl.take({ subtype: 'task_started', task_id: 'a', tool_use_id: 't1', description: 'Look at  the code', task_type: 'local_agent', subagent_type: 'Explore', is_backgrounded: false }, 1), true)
+  assert.equal(tl.take({ subtype: 'task_started', task_id: 'z', description: 'housekeeping', ambient: true }), false)
+  tl.take({ subtype: 'task_started', task_id: 'b', description: 'make', task_type: 'local_bash', is_backgrounded: true }, 1)
+  tl.take({ subtype: 'task_progress', task_id: 'a', description: 'Reading main.c', usage: { total_tokens: 900, tool_uses: 3 } })
+  assert.deepEqual(tl.list()[0], { id: 'a', toolUseId: 't1', kind: 'agent', description: 'Look at the code', agent: 'Explore', background: false, status: 'running', startedAt: 1, now: 'Reading main.c', toolUses: 3, tokens: 900 })
+  tl.take({ subtype: 'background_tasks_changed', tasks: [{ task_id: 'a' }] }, 5)
+  assert.equal(tl.list()[0].background, true)
+  assert.equal(tl.list()[1].status, 'completed', 'gone from the live set: it ended')
+  tl.take({ subtype: 'task_notification', task_id: 'a', status: 'failed' }, 9)
+  assert.equal(tl.list()[0].status, 'failed'); assert.equal(tl.list()[0].endedAt, 9)
+  assert.equal(tl.stopAll(), false)
+  assert.equal(tl.take({ subtype: 'task_progress', task_id: 'nope' }), false)
+  console.log('✓ subagents and background commands: followed from start to end')
+
+  // the chat itself (with a store that keeps what it's given)
+  const saved = new Map<string, SessionMeta>()
+  const texts = new Map<string, ChatMessage[]>()
+  const store: any = {
+    saveImage: () => {}, loadImage: () => null, pruneImages: () => 0,
+    getSettings: (): AppSettings => ({ ...DEFAULT_SETTINGS, defaultCwd: process.cwd(), loadUserSettings: false, loadProjectSettings: false }),
+    getSession: (id: string) => saved.get(id), listSessions: () => [...saved.values()], upsertSession: (m: SessionMeta) => saved.set(m.id, m),
+    loadHistory: (id: string) => texts.get(id) ?? [], saveHistory: (id: string, h: ChatMessage[]) => texts.set(id, h),
+    deleteSession: (id: string) => { saved.delete(id); texts.delete(id) },
+    loadArtifacts: () => [], saveArtifacts: () => {}, getGlobalMemory: () => [], setGlobalMemory: () => {}, getProject: () => undefined, getClaudeModels: () => [], setClaudeModels: () => {}
+  }
+  const events: AgentEvent[] = []
+  const mgr = new SessionManager(store, (e) => events.push(e), { transcriptExists: () => true })
+  const result = { type: 'result', subtype: 'success', is_error: false, result: 'ok', total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 }, duration_ms: 1, num_turns: 1 }
+  const meta = mgr.create(process.cwd())
+  const sid = meta.id
+  const s: any = (mgr as any).get(sid)
+  const sent: any[] = []
+  const flags: any[] = []
+  s.ensureStarted = () => {
+    s.queue ??= { push: (m: any) => sent.push(m), close() {} }
+    s.q ??= { applyFlagSettings: async (x: any) => flags.push(x), interrupt: async () => {}, backgroundTasks: async (id?: string) => id === 't1', getContextUsage: () => new Promise(() => {}), mcpServerStatus: () => new Promise(() => {}) }
+  }
+  s.deps = { ...s.deps, titleFor: undefined, transcriptExists: () => true }
+  const metas = () => events.filter((e): e is Extract<AgentEvent, { type: 'meta' }> => e.type === 'meta' && e.meta.id === sid)
+
+  // unread when Claude finishes, read when a window says so; every window hears
+  mgr.updateMeta(sid, { group: 'g1', archived: true })
+  assert.equal(metas().at(-1)!.meta.group, 'g1')
+  mgr.updateMeta(sid, { group: '../../x' as any })
+  assert.equal(store.getSession(sid)!.group, undefined, 'only a group id')
+  mgr.send({ sessionId: sid, text: 'first', attachments: [] })
+  assert.equal(store.getSession(sid)!.archived, undefined, 'sending brings a chat back')
+  assert.deepEqual(mgr.activity().running.includes(sid), true)
+  s.handle({ type: 'assistant', uuid: 'e1', parent_tool_use_id: null, message: { id: 'm1', content: [{ type: 'text', text: 'one' }] } })
+  s.handle(result)
+  await tick()
+  assert.equal(store.getSession(sid)!.unread, true)
+  assert.equal(store.getSession(sid)!.tip, 'e1')
+  mgr.updateMeta(sid, { unread: false })
+  assert.equal(metas().at(-1)!.meta.unread, undefined)
+
+  // effort for this chat: live, and at the next start
+  await mgr.setEffort(sid, 'high')
+  assert.deepEqual(flags.pop(), { effortLevel: 'high' })
+  assert.equal(store.getSession(sid)!.effort, 'high')
+  assert.equal(s.buildOptions().effort, 'high')
+  await mgr.setEffort(sid, 'nonsense')
+  assert.equal(store.getSession(sid)!.effort, undefined)
+  assert.equal(flags.pop().effortLevel, s.settings().effort || null, 'back to your setting')
+
+  // send now: stop, and this one goes next while the others keep waiting
+  mgr.send({ sessionId: sid, text: 'second', attachments: [] })
+  mgr.send({ sessionId: sid, text: 'third', attachments: [] })
+  mgr.send({ sessionId: sid, text: 'fourth', attachments: [] })
+  assert.equal(await mgr.background(sid, 't1'), true)
+  await mgr.sendNow(sid, mgr.queued(sid)[1].id)
+  assert.deepEqual(mgr.queued(sid).map((q) => q.text), ['fourth', 'third'])
+  s.handle({ ...result, subtype: 'error_during_execution', is_error: true, errors: ['x'] })
+  await tick()
+  assert.equal(sent.at(-1).message.content.at(-1).text, 'fourth')
+  assert.deepEqual(mgr.state(sid).queued.map((q) => q.text), ['third'], 'the rest still wait')
+  s.handle(result)
+  await tick()
+  s.handle({ type: 'assistant', uuid: 'e2', parent_tool_use_id: null, message: { id: 'm2', content: [{ type: 'text', text: 'two' }] } })
+  s.handle(result)
+  await tick()
+  assert.equal(await mgr.background(sid), false, 'nothing runs')
+
+  // a question waits in the list until it's answered, and other windows take it down
+  const asked = s.canUseTool('Bash', { command: 'ls' }, { signal: new AbortController().signal })
+  const req = mgr.activity().permissions.find((p) => p.sessionId === sid)!
+  assert.equal(req.toolName, 'Bash')
+  mgr.respond(sid, req.requestId, { behavior: 'allow' })
+  assert.equal((await asked).behavior, 'allow')
+  assert.equal(mgr.activity().permissions.some((p) => p.sessionId === sid), false)
+  assert.ok(events.some((e) => e.type === 'permission-cancel' && e.requestId === req.requestId))
+
+  // Claude carrying on by itself after a background command shows as working
+  s.handle({ type: 'stream_event', parent_tool_use_id: null, event: { type: 'message_start', message: { id: 'm3' } } })
+  assert.equal(mgr.isRunning(sid), true)
+  s.handle(result)
+  await tick()
+
+  // suggestions only for whoever asked for them
+  s.handle({ type: 'prompt_suggestion', suggestion: 'Run it' })
+  assert.equal(mgr.state(sid).suggestion, undefined)
+  mgr.send({ sessionId: sid, text: 'with suggestions', attachments: [], suggest: true })
+  assert.equal(s.buildOptions().promptSuggestions, true)
+  s.handle({ type: 'assistant', uuid: 'e4', parent_tool_use_id: null, message: { id: 'm4', content: [{ type: 'text', text: 'four' }] } })
+  s.handle(result)
+  s.handle({ type: 'prompt_suggestion', suggestion: 'Run the tests' })
+  assert.equal(mgr.state(sid).suggestion, 'Run the tests')
+
+  // a fork: the same chat in a copy that branches off Claude Code's session
+  s.meta.sdkSessionId = 'sess-9'
+  const users = s.history.filter((m: ChatMessage) => m.role === 'user')
+  const whole = mgr.fork(sid)
+  assert.equal(whole.fork, true); assert.equal(whole.sdkSessionId, 'sess-9'); assert.equal(whole.resumeAt, 'e4', 'what you add to the original later stays out')
+  assert.match(whole.title, /\(fork\)$/)
+  assert.equal(mgr.history(whole.id).length, s.history.length)
+  assert.ok(mgr.history(whole.id).every((m) => !m.uuid && !m.forkAt))
+  const fo = (mgr as any).get(whole.id).buildOptions()
+  assert.equal(fo.forkSession, true); assert.equal(fo.resume, 'sess-9'); assert.equal(fo.resumeSessionAt, 'e4')
+  ;(mgr as any).get(whole.id).handle({ type: 'system', subtype: 'init', session_id: 'sess-10', model: 'm', cwd: '', tools: [], slash_commands: [], mcp_servers: [] })
+  assert.equal(store.getSession(whole.id)!.sdkSessionId, 'sess-10'); assert.equal(store.getSession(whole.id)!.fork, undefined)
+  const at = users.find((m: ChatMessage) => m.forkAt === 'e1')!
+  const part = mgr.fork(sid, at.id)
+  assert.equal(part.resumeAt, 'e1'); assert.equal(mgr.history(part.id).at(-1)!.parts[0].kind === 'text' && (mgr.history(part.id).at(-1)!.parts[0] as any).text, 'one')
+  // from before Photon kept rewind points: the messages go along as context
+  s.history = s.history.map((m: ChatMessage) => ({ ...m, forkAt: undefined }))
+  const old = mgr.fork(sid, users[1].id)
+  assert.equal(old.sdkSessionId, undefined); assert.equal(old.imported, true)
+  assert.throws(() => mgr.fork(sid, 'gone'), /isn’t in this chat/)
+
+  // chats put themselves away
+  const now = Date.now()
+  mgr.updateMeta(part.id, { pinned: true })
+  const gone = mgr.archiveOld((id) => (id === old.id || id === part.id ? 7 : 0), now + 8 * 86_400_000)
+  assert.deepEqual(gone, [old.id], 'not the pinned one, nor chats whose owner keeps them')
+  assert.equal(store.getSession(old.id)!.archived, true)
+  assert.deepEqual(mgr.archiveOld(() => 14, now + 8 * 86_400_000), [])
+  for (const id of [whole.id, part.id, old.id]) mgr.delete(id)
+  // a deleted chat doesn't come back through its own last words
+  mgr.send({ sessionId: sid, text: 'bye', attachments: [] })
+  mgr.delete(sid)
+  assert.equal(store.getSession(sid), undefined)
+  assert.ok(!events.slice(events.findLastIndex((e) => e.type === 'turn-done')).some((e) => e.type === 'meta' && e.meta.id === sid))
+  console.log('✓ groups, archive, unread, effort, send now, forks, suggestions and open questions of a chat')
+}
 
 /** Typing while Claude works, temporary chats, and earlier replies kept on retry. */
 async function chatExtras(): Promise<void> {

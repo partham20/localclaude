@@ -23,6 +23,7 @@ import { ClaudePanel } from './ClaudeSettings'
 import { CompanyPanel } from './CompanySettings'
 import { SafetyPanel } from './SafetyPanel'
 import { CodingAgentPanel } from './CodingAgentPanel'
+import { VscodePanel } from './VscodePanel'
 import { claudeModelMenu } from '../../../shared/models'
 import { PHONE, useMedia } from '../useMedia'
 import { canManage, useWebUser } from '../web/useWebUser'
@@ -33,10 +34,10 @@ import { SETTINGS_INDEX, SETTINGS_SECTIONS, fold, searchSettings, visibleSetting
 import { SettingsResults, SettingsSearchBox, findSetting, showSetting } from './SettingsSearch'
 
 /** Browser version, for members and guests: sections about the server's setup are the admin's. */
-const MEMBER_TABS = new Set(['general', 'claude', 'appearance', 'keyboard', 'agent', 'skills', 'plugins', 'connectors', 'company', 'memory', 'usage', 'account', 'about'])
-const GUEST_TABS = new Set(['general', 'claude', 'appearance', 'keyboard', 'agent', 'account', 'about'])
+const MEMBER_TABS = new Set(['general', 'claude', 'appearance', 'keyboard', 'agent', 'vscode', 'skills', 'plugins', 'connectors', 'company', 'memory', 'usage', 'account', 'about'])
+const GUEST_TABS = new Set(['general', 'claude', 'appearance', 'keyboard', 'agent', 'vscode', 'account', 'about'])
 /** sections that hold (some of) each person's own settings in the browser version */
-const PERSONAL_TABS = new Set(['general', 'claude', 'appearance', 'keyboard', 'agent', 'skills', 'plugins', 'connectors', 'company', 'memory'])
+const PERSONAL_TABS = new Set(['general', 'claude', 'appearance', 'keyboard', 'agent', 'vscode', 'skills', 'plugins', 'connectors', 'company', 'memory'])
 
 const TABS = SETTINGS_SECTIONS
 
@@ -412,6 +413,7 @@ export function SettingsDialog(props: {
           )}
 
           {props.tab === 'agent' && <CodingAgentPanel settings={s} onChange={props.onChange} />}
+          {props.tab === 'vscode' && <VscodePanel settings={s} onChange={props.onChange} />}
           {props.tab === 'safety' && <SafetyPanel settings={s} onChange={props.onChange} />}
           {props.tab === 'appearance' && <AppearancePanel settings={s} onChange={props.onChange} />}
           {props.tab === 'keyboard' && <KeyboardPanel settings={s} onChange={props.onChange} />}

@@ -14,9 +14,11 @@ type Options = {
   cwd?: string
   permissionMode?: string
   mcpServers?: Record<string, { type?: string; instance?: { connect: (t: unknown) => Promise<void> } }>
-  canUseTool?: (name: string, input: Record<string, unknown>, o: { signal: AbortSignal; suggestions?: unknown[] }) => Promise<{ behavior: string; message?: string }>
+  canUseTool?: (name: string, input: Record<string, unknown>, o: { signal: AbortSignal; suggestions?: unknown[] }) => Promise<{ behavior: string; message?: string; updatedInput?: Record<string, unknown> }>
   abortController?: AbortController
   env?: Record<string, string | undefined>
+  promptSuggestions?: boolean
+  effort?: string
 }
 
 class Channel<T> {
@@ -74,6 +76,9 @@ export function fakeQuery({ prompt, options = {} }: { prompt: string | AsyncIter
   const sessionId = options.resume ?? randomUUID()
   const clients = new Map<string, Client>()
   let interrupted = false
+  let effort = options.effort ?? ''
+  /** a stand-in background task: how to end it early */
+  const tasks = new Map<string, { toolUseId: string; background: boolean; stop: () => void; release: () => void }>()
   options.abortController?.signal.addEventListener('abort', () => out.end())
 
   const tool = async (server: string, name: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean }> => {
@@ -210,6 +215,55 @@ export function fakeQuery({ prompt, options = {} }: { prompt: string | AsyncIter
       const ok = d.behavior === 'allow'
       out.push({ type: 'user', uuid: randomUUID(), parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: ok ? 'hi' : d.message ?? 'denied', is_error: !ok }] } })
       reply = ok ? 'Permission granted, the command ran.' : 'Permission denied.'
+    } else if (t.includes('ask me something')) {
+      const input = {
+        questions: [
+          { question: 'Which object numbers should phase C use?', header: 'Numbers', multiSelect: false, options: [{ label: 'Continue after phase B', description: '212 to 223' }, { label: 'Start a new block', description: 'From 300' }] },
+          { question: 'What else should I check?', header: 'Checks', multiSelect: true, options: [{ label: 'Units' }, { label: 'Descriptions' }, { label: 'COV increments' }] }
+        ]
+      }
+      const id = 'toolu_' + randomUUID().slice(0, 8)
+      out.push({ type: 'assistant', uuid: randomUUID(), parent_tool_use_id: null, message: { id: 'msg_' + randomUUID().slice(0, 8), content: [{ type: 'tool_use', id, name: 'AskUserQuestion', input }] } })
+      const d = (await options.canUseTool?.('AskUserQuestion', input, { signal: new AbortController().signal })) ?? { behavior: 'allow' }
+      const answers = (d.updatedInput?.answers ?? {}) as Record<string, string>
+      const said = d.behavior === 'allow' ? Object.values(answers).join('; ') : (d.message ?? 'skipped')
+      out.push({ type: 'user', uuid: randomUUID(), parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: said, is_error: d.behavior !== 'allow' }] } })
+      reply = `You said: ${said}`
+    } else if (t.includes('make a plan')) {
+      const input = { plan: '## Plan\n\n1. Read `bacnet_objects.c`\n2. Add the phase C objects\n3. Run the tests' }
+      const id = 'toolu_' + randomUUID().slice(0, 8)
+      out.push({ type: 'assistant', uuid: randomUUID(), parent_tool_use_id: null, message: { id: 'msg_' + randomUUID().slice(0, 8), content: [{ type: 'tool_use', id, name: 'ExitPlanMode', input }] } })
+      const d = (await options.canUseTool?.('ExitPlanMode', input, { signal: new AbortController().signal })) ?? { behavior: 'allow' }
+      const ok = d.behavior === 'allow'
+      out.push({ type: 'user', uuid: randomUUID(), parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: ok ? 'Approved' : (d.message ?? 'No'), is_error: !ok }] } })
+      reply = ok ? 'Plan approved.' : `Changing the plan: ${d.message}`
+    } else if (t.includes('long build')) {
+      // a command that runs until it's moved to the background (or for a few seconds)
+      const input = { command: 'make all', description: 'Build the firmware' }
+      const id = 'toolu_' + randomUUID().slice(0, 8)
+      const taskId = 'task_' + randomUUID().slice(0, 8)
+      out.push({ type: 'assistant', uuid: randomUUID(), parent_tool_use_id: null, message: { id: 'msg_' + randomUUID().slice(0, 8), content: [{ type: 'tool_use', id, name: 'Bash', input }] } })
+      out.push({ type: 'system', subtype: 'task_started', task_id: taskId, tool_use_id: id, description: input.description, task_type: 'local_bash', is_backgrounded: false })
+      const moved = await new Promise<boolean>((ok) => {
+        const timer = setTimeout(() => ok(false), 8000)
+        tasks.set(taskId, {
+          toolUseId: id,
+          background: false,
+          release: () => (clearTimeout(timer), ok(true)),
+          stop: () => {
+            tasks.delete(taskId)
+            out.push({ type: 'system', subtype: 'task_notification', task_id: taskId, status: 'stopped', output_file: '', summary: 'Stopped' })
+          }
+        })
+      })
+      out.push({ type: 'user', uuid: randomUUID(), parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: moved ? 'Running in the background' : 'Built' }] } })
+      if (!moved) {
+        tasks.delete(taskId)
+        out.push({ type: 'system', subtype: 'task_notification', task_id: taskId, status: 'completed', output_file: '', summary: 'Built' })
+      }
+      reply = moved ? 'The build goes on in the background.' : 'Built.'
+    } else if (t.includes('what effort')) {
+      reply = `Effort: ${effort || 'default'}`
     } else if (t.includes('edit file')) {
       const input = { file_path: 'C:/demo/app.ts', old_string: 'old line', new_string: 'new line' }
       await callTool('Edit', input, async () => ({ text: 'ok', isError: false }), {
@@ -273,6 +327,7 @@ export function fakeQuery({ prompt, options = {} }: { prompt: string | AsyncIter
     for (const chunk of reply.match(/.{1,12}/g) ?? [reply]) out.push({ type: 'stream_event', parent_tool_use_id: null, event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: chunk } } })
     out.push({ type: 'assistant', uuid: randomUUID(), parent_tool_use_id: null, message: { id: mid, content: [{ type: 'text', text: reply }] } })
     out.push({ type: 'result', subtype: 'success', is_error: false, result: reply, total_cost_usd: 0, usage: { input_tokens: 12, output_tokens: 6 }, duration_ms: 5, num_turns: 1 })
+    if (options.promptSuggestions) out.push({ type: 'prompt_suggestion', suggestion: 'Now run the tests', uuid: randomUUID(), session_id: sessionId })
   }
 
   void (async () => {
@@ -317,11 +372,26 @@ export function fakeQuery({ prompt, options = {} }: { prompt: string | AsyncIter
     },
     setPermissionMode: async () => {},
     setModel: async () => {},
+    applyFlagSettings: async (s: { effortLevel?: string | null }) => {
+      effort = s.effortLevel ?? ''
+    },
+    backgroundTasks: async (toolUseId?: string) => {
+      let any = false
+      for (const [id, x] of tasks) {
+        if (x.background || (toolUseId && x.toolUseId !== toolUseId)) continue
+        x.background = true
+        any = true
+        out.push({ type: 'system', subtype: 'task_updated', task_id: id, patch: { is_backgrounded: true } })
+        x.release()
+      }
+      return any
+    },
+    stopTask: async (id: string) => tasks.get(id)?.stop(),
     supportedCommands: async () => [
       { name: 'compact', description: 'Summarize the conversation to free up context', argumentHint: '' },
       { name: 'context', description: 'Show context usage', argumentHint: '' }
     ],
-    supportedModels: async () => [{ value: 'fake', displayName: 'Fake model', description: 'Used in tests' }],
+    supportedModels: async () => [{ value: 'fake', displayName: 'Fake model', description: 'Used in tests', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high'] }],
     accountInfo: async () => ({ email: 'e2e@example.com', subscriptionType: 'max' }),
     mcpServerStatus: async () => Object.keys(options.mcpServers ?? {}).map((name) => ({ name, status: 'connected' })),
     toggleMcpServer: async () => {},

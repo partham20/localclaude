@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'no
 import { basename, dirname, extname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { artifactExt, safeFileName } from '../shared/format'
+import type { ChatPatch } from '../shared/api'
+import { archiveDays, cleanGroups, cleanVscode } from '../shared/vscode'
 import {
   DEFAULT_EXPORT_OPTIONS,
   type AgentEvent,
@@ -607,6 +609,8 @@ function registerIpc(): void {
     delete patch.defaultsVersion
     if (patch.appearance) patch.appearance = normalizeAppearance(patch.appearance)
     if ('companyEndpoint' in patch) patch.companyEndpoint = cleanCompany(patch.companyEndpoint)
+    if ('vscode' in patch) patch.vscode = cleanVscode(patch.vscode)
+    if ('chatGroups' in patch) patch.chatGroups = cleanGroups(patch.chatGroups)
     if ('userAvatar' in patch && patch.userAvatar !== '' && !isAvatarImage(patch.userAvatar)) delete patch.userAvatar
     if (typeof patch.userName === 'string') patch.userName = patch.userName.trim().slice(0, 60)
     if ('appUpdates' in patch) patch.appUpdates = cleanUpdateMode(patch.appUpdates)
@@ -653,7 +657,15 @@ function registerIpc(): void {
     manager.delete(id)
     if (!temporary) chatSync?.deleted(id)
   })
-  handle('sessions:update', (id: string, patch: Partial<Pick<SessionMeta, 'title' | 'cwd' | 'pinned' | 'projectId' | 'attempt'>>) => manager.updateMeta(id, patch))
+  handle('sessions:update', (id: string, patch: ChatPatch) => manager.updateMeta(id, patch))
+  handle('sessions:activity', () => manager.activity())
+  // your own groups in VS Code's Chats list (in the browser version, each person's own)
+  handle('groups:list', () => cleanGroups(store.getSettings().chatGroups))
+  handle('groups:save', (groups: unknown) => {
+    const clean = cleanGroups(groups)
+    store.setSettings({ chatGroups: clean })
+    return clean
+  })
 
   // ---- artifacts
   handle('artifacts:list', (sessionId: string) => store.loadArtifacts(sessionId))
@@ -1052,6 +1064,13 @@ function registerIpc(): void {
   // ---- chat
   handle('chat:send', (p: SendPayload) => manager.send(p))
   handle('chat:interrupt', (id: string) => manager.interrupt(id))
+  handle('chat:state', (id: string) => manager.state(id))
+  handle('chat:sendNow', (id: string, queuedId: string) => manager.sendNow(id, queuedId))
+  handle('chat:setEffort', (id: string, effort: unknown) => manager.setEffort(id, effort))
+  handle('chat:fork', (id: string, messageId?: string) => manager.fork(id, messageId || undefined))
+  handle('chat:background', (id: string, toolUseId?: string) => manager.background(id, toolUseId))
+  handle('chat:stopTask', (id: string, taskId: string) => manager.stopTask(id, taskId))
+  handle('files:search', (id: string, query: string) => manager.searchFiles(id, query))
   handle('chat:queued', (id: string) => manager.queued(id))
   // scheduled tasks (the browser version passes whose they are)
   handle('schedules:list', (owner?: string) => scheduler.list(owner))
@@ -1353,6 +1372,8 @@ const UI_ONLY_SETTINGS = new Set<keyof AppSettings>([
   'appearance',
   'keybindings',
   'mods',
+  'vscode',
+  'chatGroups',
   'signInMethod'
 ])
 
@@ -1466,6 +1487,18 @@ app.whenReady().then(() => {
       transcriptExists: process.env.LOCALCLAUDE_FAKE_AGENT ? () => true : undefined
     }
   )
+  // once an hour: chats put themselves away after the days their owner chose (Settings → VS Code)
+  const archive = (): void => {
+    if (!store.lock.ok) return
+    try {
+      const put = manager.archiveOld((id) => (SERVER ? (web?.archiveDaysFor(id) ?? 0) : archiveDays(store.getSettings().vscode)))
+      if (put.length) log('info', `${put.length} chat${put.length === 1 ? '' : 's'} archived after days without activity`)
+    } catch (e) {
+      log('warn', 'archiving old chats:', String(e))
+    }
+  }
+  setTimeout(archive, 60_000).unref()
+  setInterval(archive, 60 * 60_000).unref()
   // notes are written from what's in memory, which is newer than what's saved
   vaultSync = new VaultSync(
     {

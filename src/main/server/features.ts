@@ -39,7 +39,7 @@ export const ROLE_DEFAULTS: Record<Role, Partial<FeatureMap>> = {
   // search by meaning: admins only, until an admin turns it on for others
   admin: { ownExtensions: false },
   member: { ownExtensions: false, meaningSearch: false },
-  guest: { ownExtensions: false, meaningSearch: false, projects: false, memory: false, export: false, sharing: false, fullAccess: false, terminal: false, scheduled: false, design: false, voiceGemini: false, voiceGroq: false, voiceServer: false, voiceChatGemini: false, voiceChatServer: false, companyEngine: false, followUps: false, pullRequests: false, attempts: false }
+  guest: { ownExtensions: false, vsMentions: false, meaningSearch: false, projects: false, memory: false, export: false, sharing: false, fullAccess: false, terminal: false, scheduled: false, design: false, voiceGemini: false, voiceGroq: false, voiceServer: false, voiceChatGemini: false, voiceChatServer: false, companyEngine: false, followUps: false, pullRequests: false, attempts: false }
 }
 
 const GUARDS = new Set(['', 'ask', 'block', 'off'])
@@ -174,7 +174,14 @@ const BY_CHANNEL: Record<string, FeatureKey> = {
   'memory:remove': 'memory',
   'memory:clear': 'memory',
   'company:saveKey': 'companyEngine',
-  'company:check': 'companyEngine'
+  'company:check': 'companyEngine',
+  'groups:save': 'vsGroups',
+  'chat:sendNow': 'vsSendNow',
+  'chat:setEffort': 'vsEffort',
+  'chat:fork': 'vsFork',
+  'chat:background': 'vsBackground',
+  'chat:stopTask': 'vsBackground',
+  'files:search': 'vsMentions'
 }
 
 /** Prefixes of calls that belong to a feature (any call that starts with them). */
@@ -209,6 +216,10 @@ export function featureOfCall(ch: string, args: unknown[], running = false): Fea
     case 'sessions:update': {
       const patch = (args[1] ?? {}) as Record<string, unknown>
       if (patch.attempt) return 'attempts'
+      // (taking a chat out of a group or the archive, or marking it read, always works)
+      if (patch.group) return 'vsGroups'
+      if (patch.archived) return 'vsArchive'
+      if (patch.unread) return 'vsUnread'
       return typeof patch.projectId === 'string' && patch.projectId ? 'projects' : null
     }
     case 'chat:send': {
@@ -250,6 +261,11 @@ export function featureArgs(ch: string, args: unknown[], access: FeatureAccess):
     const p = args[1]
     const ok = p === 'local' || (p === 'gemini' && access.features.voiceChatGemini) || (p === 'server' && access.features.voiceChatServer)
     return [args[0], ok ? p : 'device', ...args.slice(2)]
+  }
+  // suggested next messages cost a little of the plan: only where they're on
+  if (ch === 'chat:send' && !access.features.vsSuggest) {
+    const p = args[0] as { suggest?: unknown } | undefined
+    if (p && typeof p === 'object' && p.suggest) return [{ ...p, suggest: false }, ...args.slice(1)]
   }
   if (ch === 'chat:rewind' && !access.features.retryVariants) {
     const req = args[1] as { keep?: unknown } | undefined

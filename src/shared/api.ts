@@ -5,6 +5,7 @@ import type { CompanyCheck, CompanyStatus } from './company'
 import type { Schedule, ScheduleInput } from './schedules'
 import type { SyncStatus } from './sync'
 import type { TerminalEvent, TerminalInfo } from './terminal'
+import type { ChatGroup } from './vscode'
 import type { Transcript, VoiceProvider, VoiceStatus } from './voice'
 import type { ReplyVoice, SpokenAudio, TtsStatus } from './voiceChat'
 import type {
@@ -44,6 +45,11 @@ import type {
   RewindPreview,
   RewindRequest,
   SendPayload,
+  ChatActivity,
+  ChatState,
+  Effort,
+  FileMatch,
+  ModelOption,
   SessionMeta,
   VaultStatus,
   Engine
@@ -58,6 +64,9 @@ import type { AvailablePlugin, ClaudeCodeMcpServer, McpAuthInfo, PluginAction, P
 
 /** Memory after a change, plus the updated project when it was project memory. */
 type MemoryState = { items: MemoryItem[]; project?: Project }
+
+/** What can be changed about a chat. */
+export type ChatPatch = Partial<Pick<SessionMeta, 'title' | 'cwd' | 'pinned' | 'projectId' | 'attempt' | 'group' | 'archived' | 'unread'>>
 
 /** How the app reaches its backend: Electron IPC on the desktop, HTTP + server-sent events in the browser version. */
 export interface ApiTransport {
@@ -139,22 +148,41 @@ export function makeApi(t: ApiTransport) {
     listSessions: () => inv<SessionMeta[]>('sessions:list'),
     createSession: (cwd?: string, projectId?: string, design?: DesignInfo, opts?: NewChatOptions) => inv<SessionMeta>('sessions:create', cwd, projectId, design, opts),
     deleteSession: (id: string) => inv<void>('sessions:delete', id),
-    updateSession: (id: string, patch: Partial<Pick<SessionMeta, 'title' | 'cwd' | 'pinned' | 'projectId' | 'attempt'>>) => inv<SessionMeta>('sessions:update', id, patch),
+    updateSession: (id: string, patch: ChatPatch) => inv<SessionMeta>('sessions:update', id, patch),
     history: (id: string) => inv<ChatMessage[]>('sessions:history', id),
     isRunning: (id: string) => inv<boolean>('sessions:running', id),
+
+    /** chats that are busy, and every question waiting for you */
+    chatActivity: () => inv<ChatActivity>('sessions:activity'),
+    /** what one chat is doing now: running, waiting messages, context, tasks */
+    chatState: (id: string) => inv<ChatState>('chat:state', id),
+    /** your own groups in VS Code's Chats list */
+    chatGroups: () => inv<ChatGroup[]>('groups:list'),
+    saveChatGroups: (groups: ChatGroup[]) => inv<ChatGroup[]>('groups:save', groups),
 
     send: (p: SendPayload) => inv<void>('chat:send', p),
     interrupt: (id: string) => inv<void>('chat:interrupt', id),
     /** messages waiting for the current reply to finish */
     queued: (id: string) => inv<QueuedMessage[]>('chat:queued', id),
     unqueue: (id: string, queuedId: string) => inv<void>('chat:unqueue', id, queuedId),
+    /** stop the reply and send this waiting message now (the others keep waiting) */
+    sendNow: (id: string, queuedId: string) => inv<void>('chat:sendNow', id, queuedId),
+    /** how hard Claude thinks in this chat ('' = your setting) */
+    setEffort: (id: string, effort: '' | Effort) => inv<void>('chat:setEffort', id, effort),
+    /** a copy of the chat to carry on in: all of it, or up to just before one of your messages */
+    forkChat: (id: string, messageId?: string) => inv<SessionMeta>('chat:fork', id, messageId),
+    /** move the running command or subagent to the background (all of them without a tool call id) */
+    runInBackground: (id: string, toolUseId?: string) => inv<boolean>('chat:background', id, toolUseId),
+    stopTask: (id: string, taskId: string) => inv<void>('chat:stopTask', id, taskId),
+    /** files and folders in the chat's folder that match */
+    searchFiles: (id: string, query: string) => inv<FileMatch[]>('files:search', id, query),
     respond: (sessionId: string, requestId: string, d: PermissionDecision & { switchMode?: PermissionModeUI }) =>
       inv<void>('chat:respond', sessionId, requestId, d),
     setMode: (id: string, mode: PermissionModeUI) => inv<void>('chat:setMode', id, mode),
     setModel: (id: string, model: string) => inv<void>('chat:setModel', id, model),
     setEngine: (id: string, engine: Engine) => inv<SessionMeta>('chat:setEngine', id, engine),
     setDirs: (id: string, dirs: string[]) => inv<void>('chat:setDirs', id, dirs),
-    listModels: () => inv<{ value: string; displayName: string; description: string }[]>('models:list'),
+    listModels: () => inv<ModelOption[]>('models:list'),
     rewindPreview: (id: string, messageId: string) => inv<RewindPreview>('chat:rewindPreview', id, messageId),
     rewind: (id: string, req: RewindRequest) =>
       inv<{ ok: boolean; error?: string; text?: string; filesChanged?: number }>('chat:rewind', id, req),

@@ -3,6 +3,7 @@ import type { CodexSettings } from './codex'
 import { DEFAULT_APPEARANCE, type Appearance } from './customize'
 import type { GuardMode } from './guard'
 import type { FeatureAccess } from './features'
+import type { ChatGroup, VscodeSettings } from './vscode'
 export type { Appearance, ModInfo, ThemePreset } from './customize'
 
 /** auto = Claude Code's classifier approves or denies each action */
@@ -11,7 +12,11 @@ export interface ModelOption {
   value: string
   displayName: string
   description: string
+  /** Claude: the effort levels it has (left out when it isn't known, empty when it has none) */
+  efforts?: Effort[]
 }
+
+export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 
 export type PermissionModeUI = 'default' | 'acceptEdits' | 'plan' | 'auto' | 'bypassPermissions'
 
@@ -43,12 +48,16 @@ export interface McpTestResult {
 export interface AppSettings {
   /** coding-agent extras (Settings → Coding agent); left out means each one's default */
   codex?: CodexSettings
+  /** Photon in VS Code: each person's own switches (Settings → VS Code) */
+  vscode?: VscodeSettings
+  /** your own groups in VS Code's Chats list, in their order */
+  chatGroups?: ChatGroup[]
   defaultCwd: string
   /** Claude model new chats start with ('' = Claude Code's default for the plan). Photon's default is Sonnet. */
   defaultModel: string
   defaultPermissionMode: PermissionModeUI
   /** Claude's effort ('' = the model's default). Photon's default is medium. */
-  effort: '' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+  effort: '' | Effort
   /** Claude's extended thinking: 'adaptive' = Claude decides when and how much to think (the default), 'off' = no thinking */
   claudeThinking?: 'adaptive' | 'off'
   /** Claude: model(s) to switch to while the chosen one is overloaded ('' = none), e.g. "sonnet" */
@@ -226,6 +235,16 @@ export interface SessionMeta {
   model: string
   permissionMode: PermissionModeUI
   pinned?: boolean
+  /** the group of yours it's in (VS Code's Chats list; not a project, so its instructions stay the same) */
+  group?: string
+  /** put away: folded at the bottom of the chat list until you open it from there or send in it */
+  archived?: boolean
+  /** Claude finished here and you haven't looked at it since, on any device */
+  unread?: boolean
+  /** Claude: how hard it thinks in this chat (left out: your setting) */
+  effort?: Effort
+  /** a copy of another chat: Claude Code branches off that chat's session at the next start, leaving it as it was */
+  fork?: boolean
   /** chat belongs to this project (instructions + knowledge are added to every turn) */
   projectId?: string
   /** how many artifacts this chat has (shown as an icon in the sidebar) */
@@ -335,6 +354,44 @@ export interface QueuedMessage {
   id: string
   text: string
   images: number
+}
+
+/** What a chat is doing now, for a window that just opened it. */
+export interface ChatState {
+  running: boolean
+  queued: QueuedMessage[]
+  /** how full its context was when Claude Code last said */
+  context?: ContextUsage
+  commands?: SlashCommandInfo[]
+  tasks: TaskInfo[]
+  /** a likely next message, when suggestions are on */
+  suggestion?: string
+}
+
+/** Every chat that's busy or waits for you, for a window that just opened. */
+export interface ChatActivity {
+  running: string[]
+  permissions: PermissionRequest[]
+}
+
+/** A subagent or shell command Claude Code runs beside (or inside) the reply. */
+export interface TaskInfo {
+  id: string
+  /** the tool call that started it */
+  toolUseId?: string
+  kind: 'agent' | 'command' | 'other'
+  /** what it was asked to do, in a few words */
+  description: string
+  /** the kind of subagent */
+  agent?: string
+  /** what it's doing now */
+  now?: string
+  background: boolean
+  status: 'running' | 'completed' | 'failed' | 'stopped'
+  startedAt: number
+  endedAt?: number
+  toolUses?: number
+  tokens?: number
 }
 
 export interface SlashCommandInfo {
@@ -463,6 +520,10 @@ export type AgentEvent =
   /** the messages waiting for the current reply to finish; `returned` are given back after Stop */
   | { type: 'queue'; sessionId: string; items: QueuedMessage[]; returned?: string[] }
   | { type: 'artifact'; sessionId: string; artifact: Artifact }
+  /** the chat's subagents and background commands (all of them, each time one changes) */
+  | { type: 'tasks'; sessionId: string; tasks: TaskInfo[] }
+  /** a likely next message ('' = none any more) */
+  | { type: 'suggestion'; sessionId: string; text: string }
   /** chat sync brought a newer version of this chat (its artifacts are these), or removed it */
   | { type: 'synced'; sessionId: string; artifacts: Artifact[]; removed?: boolean }
   | { type: 'project'; project: Project }
@@ -516,6 +577,14 @@ export interface SendPayload {
   reuseImages?: ImageRef[]
   /** research mode: Claude searches widely and writes a cited report */
   research?: boolean
+  /** ask Claude Code for a likely next message after the reply (left out: as it is now) */
+  suggest?: boolean
+}
+
+/** A file or folder that matches what you typed after "@" (its path inside the chat's folder). */
+export interface FileMatch {
+  path: string
+  dir?: boolean
 }
 
 export interface LoginEvent {

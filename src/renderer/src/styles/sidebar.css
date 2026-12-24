@@ -52,6 +52,15 @@ body.resizing-sidebar iframe {
 .session-item.active .item-dot {
   opacity: 1;
 }
+/* Claude finished here and you haven't opened it yet */
+.session-item .item-dot.unread {
+  border-color: var(--accent);
+  background: var(--accent);
+  opacity: 1;
+}
+.session-item.unread .session-title {
+  font-weight: 600;
+}
 
 /* a group: its name, and "+" for a new chat there */
 .group-add {
