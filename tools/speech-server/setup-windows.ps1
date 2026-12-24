@@ -148,7 +148,14 @@ if ($Autostart) {
 
 if (-not $NoStart) {
   $pidFile = Join-Path $Dir 'server.pid'
-  if (Test-Path $pidFile) { Stop-Process -Id (Get-Content $pidFile) -Force -ErrorAction SilentlyContinue }
+  if (Test-Path $pidFile) { Stop-Process -Id (Get-Content $pidFile) -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1 }
+  # another program on the port (like the Kili server) would answer instead of this one: stop here and say which
+  $busy = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($busy) {
+    $who = Get-CimInstance Win32_Process -Filter "ProcessId=$($busy.OwningProcess)" -ErrorAction SilentlyContinue
+    $what = if ($who) { "$($who.Name) (PID $($busy.OwningProcess)): $($who.CommandLine)" } else { "PID $($busy.OwningProcess)" }
+    throw "Port $Port is already in use by $what. Stop it (Stop-Process -Id $($busy.OwningProcess)) and run this again, or use -Port with a free port."
+  }
   $log = Join-Path $Dir 'speech-server.log'
   $outLog = Join-Path $Dir 'speech-server.out.log'
   Remove-Item $log, $outLog -ErrorAction SilentlyContinue
@@ -159,6 +166,9 @@ if (-not $NoStart) {
     Start-Sleep -Seconds 3
     if ($proc.HasExited) { break }
     try { $health = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 3 } catch { }
+    if ($health -and $health.service -ne 'photon-speech') {
+      throw "Something else answers on port $Port, not the speech server. Find it with: netstat -ano | findstr :$Port"
+    }
   }
   if (-not $health) {
     foreach ($f in $log, $outLog) { if (Test-Path $f) { Get-Content $f -Tail 40 } }
@@ -167,7 +177,10 @@ if (-not $NoStart) {
   }
   $srv = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
   if ($srv) { Set-Content -Path $pidFile -Value $srv.OwningProcess }
-  Say "Running on $($health.device). English: yes. Tamil and Malayalam: $(if ($health.tamil) { 'yes' } elseif ($health.tamil_error) { "no ($($health.tamil_error))" } else { 'no' })"
+  $on = if ($health.gpu) { "$($health.device) ($($health.gpu))" } else { $health.device }
+  $indic = if ($health.tamil) { 'yes' } elseif ($health.tamil_error) { "no ($($health.tamil_error))" } elseif (-not $health.tamil_wanted) { 'no (not asked for: run again with -Tamil -HfToken hf_...)' } else { 'no' }
+  Say "Running on $on. English: yes. Tamil and Malayalam: $indic"
+  if ($health.device -ne 'cuda' -and -not $Cpu) { Write-Warning "Not on the NVIDIA card. The start of $log says why." }
   $t = Measure-Command { Invoke-WebRequest -Uri "http://127.0.0.1:$Port/v1/audio/speech" -Method Post -ContentType 'application/json' -Body '{"input":"Hello! This is Photon speaking from the graphics card."}' -OutFile (Join-Path $Dir 'sample.wav') -UseBasicParsing }
   Say "Sample: $(Join-Path $Dir 'sample.wav') in $([math]::Round($t.TotalSeconds, 2)) s"
   Say "In Photon, set the speech server address to http://$($env:COMPUTERNAME.ToLower()):$Port"

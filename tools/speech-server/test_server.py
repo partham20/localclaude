@@ -68,3 +68,24 @@ def test_malayalam():
     assert c.get("/v1/audio/voices").json()["malayalam_voices"] == ["Anjali", "Harish"]
     assert c.post("/v1/audio/speech", json={"input": "ശരി.", "malayalam_voice": "Harish"}).status_code == 200
     assert indic[-1][1] == "Harish"
+
+
+def test_health_names_the_service_and_card():
+    c = TestClient(make_app(Speech(fake([]), None, "cuda", gpu="NVIDIA RTX A2000 12GB", tamil_wanted=True, tamil_error="GatedRepoError: 401")))
+    h = c.get("/health").json()
+    assert h["service"] == "photon-speech" and h["device"] == "cuda" and h["gpu"] == "NVIDIA RTX A2000 12GB"
+    assert h["tamil"] is False and h["tamil_wanted"] is True and h["tamil_error"].startswith("GatedRepoError")
+
+
+def test_port_in_use_is_named():
+    import socket
+
+    from server import port_problem
+
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    s.listen(1)
+    try:
+        assert "already in use" in port_problem("127.0.0.1", s.getsockname()[1])
+    finally:
+        s.close()

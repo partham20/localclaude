@@ -167,11 +167,13 @@ def load_parler(device: str) -> Engine:
 class Speech:
     """Both models behind one lock; Tamil and Malayalam sentences fall back to English when there's no Indic model."""
 
-    def __init__(self, english: Engine, tamil: Optional[Engine], device: str, tamil_error: str = ""):
+    def __init__(self, english: Engine, tamil: Optional[Engine], device: str, tamil_error: str = "", gpu: str = "", tamil_wanted: bool = False):
         self.english = english
         self.tamil = tamil
         self.device = device
         self.tamil_error = tamil_error
+        self.gpu = gpu
+        self.tamil_wanted = tamil_wanted
         self.lock = threading.Lock()
 
     def speak(self, text: str, voice: str = "", tamil_voice: str = "", speed: float = 1.0, malayalam_voice: str = "") -> np.ndarray:
@@ -211,7 +213,17 @@ def make_app(speech: Speech):
     @app.get("/health")
     def health():
         indic = speech.tamil is not None
-        return {"ok": True, "english": True, "tamil": indic, "malayalam": indic, "tamil_error": speech.tamil_error or None, "device": speech.device}
+        return {
+            "ok": True,
+            "service": "photon-speech",
+            "english": True,
+            "tamil": indic,
+            "malayalam": indic,
+            "tamil_error": speech.tamil_error or None,
+            "tamil_wanted": speech.tamil_wanted,
+            "device": speech.device,
+            "gpu": speech.gpu or None,
+        }
 
     @app.get("/v1/audio/voices")
     def voices():
@@ -235,13 +247,55 @@ def make_app(speech: Speech):
     return app
 
 
+def port_problem(host: str, port: int) -> str:
+    """Why this server can't listen on the port (another program has it), or '' when it's free."""
+    import socket
+
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        if os.name == "nt":
+            s.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_EXCLUSIVEADDRUSE", 0) or socket.SO_REUSEADDR, 1)
+        s.bind((host, port))
+        return ""
+    except OSError as e:
+        return f"Port {port} is already in use by another program ({e.strerror or e}). Stop it, or start this server on another port (SPEECH_PORT, or -Port in the setup)."
+    finally:
+        s.close()
+
+
+def gpu_name(device: str) -> str:
+    if device != "cuda":
+        return ""
+    try:
+        import torch
+
+        return torch.cuda.get_device_name(0)
+    except Exception:  # noqa: BLE001 - only for the log and /health
+        return ""
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    host, port = os.environ.get("SPEECH_HOST", "0.0.0.0"), int(os.environ.get("SPEECH_PORT", "8179"))
+    # say so at once, before minutes of loading models, if another program (like the Kili server) has the port
+    problem = port_problem(host, port)
+    if problem:
+        log.error(problem)
+        raise SystemExit(2)
     device = pick_device(os.environ.get("SPEECH_DEVICE", "auto"))
-    log.info("Loading Kokoro-82M (English) on %s", device)
+    gpu = gpu_name(device)
+    if device == "cpu":
+        try:
+            import torch
+
+            log.warning("Running on the processor: PyTorch %s sees no NVIDIA card (CUDA build: %s)", torch.__version__, torch.version.cuda or "no, a CPU-only build")
+        except Exception:  # noqa: BLE001
+            pass
+    log.info("Loading Kokoro-82M (English) on %s%s", device, f" ({gpu})" if gpu else "")
     english = load_kokoro(device)
     tamil, tamil_error = None, ""
-    if "1" in (os.environ.get("SPEECH_TAMIL", "0"), os.environ.get("SPEECH_INDIC", "0")):
+    tamil_wanted = "1" in (os.environ.get("SPEECH_TAMIL", "0"), os.environ.get("SPEECH_INDIC", "0"))
+    if tamil_wanted:
         log.info("Loading Indic Parler-TTS (Tamil and Malayalam) on %s", device)
         try:
             tamil = load_parler(device)
@@ -250,8 +304,8 @@ def main() -> None:
             log.warning("No Tamil or Malayalam voice: %s", tamil_error)
     import uvicorn
 
-    app = make_app(Speech(english, tamil, device, tamil_error))
-    uvicorn.run(app, host=os.environ.get("SPEECH_HOST", "0.0.0.0"), port=int(os.environ.get("SPEECH_PORT", "8179")), log_level="info")
+    app = make_app(Speech(english, tamil, device, tamil_error, gpu, tamil_wanted))
+    uvicorn.run(app, host=host, port=port, log_level="info")
 
 
 if __name__ == "__main__":
