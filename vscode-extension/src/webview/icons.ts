@@ -40,6 +40,17 @@ export const icons = {
   unlock: svg('<rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 4.9-.7"/>'),
   arrowDown: svg('<path d="M8 3v10M4 9l4 4 4-4"/>'),
   signOut: svg('<path d="M6 2.5H3.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1H6M10 11l3-3-3-3M13 8H6"/>'),
+  image: svg('<rect x="2" y="3" width="12" height="10" rx="1.5"/><circle cx="5.7" cy="6.5" r="1.1"/><path d="m3 11.5 3.3-2.8 2 1.6 2.4-2.3 2.8 2.6"/>'),
+  question: svg('<path d="M8 13.5c3.3 0 6-2.3 6-5.2S11.300 3 8 3 2 5.400 2 8.300c0 1.200.4 2.300 1.200 3.200L2.800 14l2.700-1c.8.3 1.600.5 2.500.5z"/><path d="M6.600 6.900a1.500 1.500 0 1 1 2 1.400c-.4.2-.6.5-.6.9M8 11h0"/>'),
+  bookmark: svg('<path d="M4.5 2.5h7v11L8 10.8l-3.5 2.7z"/>'),
+  folder: svg('<path d="M2 4a1 1 0 0 1 1-1h3.2l1.5 1.8H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/>'),
+  newGroup: svg('<path d="M13.9 7.5V5.8a1 1 0 0 0-1-1H7.7L6.2 3H3a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h4.5M12 9.5v4.6M9.7 11.8h4.6"/>'),
+  pin: svg('<path d="M6 2.5h4l-.5 4 2 2.5h-7l2-2.5zM8 9v4.5"/>'),
+  archive: svg('<rect x="2" y="3" width="12" height="3" rx=".8"/><path d="M3.2 6v6a1 1 0 0 0 1 1h7.6a1 1 0 0 0 1-1V6M6.5 8.7h3"/>'),
+  unread: '<svg class="i" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3.5" fill="currentColor"/></svg>',
+  slash: svg('<path d="M10 3 6 13"/>'),
+  settings: svg('<circle cx="8" cy="8" r="2"/><path d="M8 2v1.6M8 12.4V14M2 8h1.6M12.4 8H14M3.8 3.8l1.1 1.1M11.1 11.1l1.1 1.1M12.2 3.8l-1.1 1.1M4.9 11.1l-1.1 1.1"/>'),
+  width: svg('<path d="M2 3.5v9M14 3.5v9M4.5 8h7M6.3 6.2 4.5 8l1.8 1.8M9.7 6.2 11.5 8 9.7 9.8"/>'),
   more: '<svg class="i" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r="1.2" fill="currentColor"/><circle cx="8" cy="8" r="1.2" fill="currentColor"/><circle cx="12.5" cy="8" r="1.2" fill="currentColor"/></svg>'
 }
 

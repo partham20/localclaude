@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.0
+
+**New Look.** The Photon icon now opens a list of your chats, and a chat opens beside your code in a new panel.
+
+- **Chats list.** Every chat with what it's doing: needs you, working, or done and not opened yet. Search titles and messages, show only what's active or needs you, make your own groups and drag chats between them, pin, rename, archive and delete (right-click, or ⋯). A thin bar shows how much of the plan's 5 hours is used. Groups, archive and unread marks need Photon 1.35.0 on the server; they're the same on your phone and in the browser.
+- **The chat.** Your messages are bubbles with their files and code as chips, and the current one stays at the top while you scroll its reply. Claude's steps fold into one line ("Read 4 files, ran 2 commands"), and edits are cards you can open as a diff.
+- **Claude's questions** are cards now: pick an answer, or type your own. Before, they only showed Yes and No. **Plans** can be approved, or sent back with what to change.
+- **Waiting messages** show above the reply box: edit, remove, or send one now. Press Stop and what was still waiting comes back to the reply box, where it used to get lost.
+- **Context meter**, with a button to compact the chat, and a **chat width** setting.
+- **Files your Photon can't reach** (it runs on a server, and the file is on this computer) go along with their text, so Claude can read them.
+- **Your choice.** Go back to the earlier design with Settings → Photon → **New Look**, or switch single features off in **Features**. The same switches are in Photon under Settings → VS Code, for all your computers, and on the admin page.
+
 ## 0.4.7
 
 - Signing in is now: log in to your Photon in the browser and press **Approve**. VS Code signs itself in a few seconds later. No link to paste, no "Open VS Code?" prompt, and no second authenticator code (needs Photon 1.34.5 on the server). **Photon: Paste the sign-in link from the browser** stays in the Command Palette for an older server.

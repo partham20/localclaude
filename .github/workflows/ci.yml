@@ -104,6 +104,13 @@ jobs:
           echo "browser: $LOCALCLAUDE_CHROME"
           node test/e2e/web.mjs
 
+      # Photon for VS Code against that server: the built extension, with a stand-in for VS Code's API
+      - name: VS Code tests
+        timeout-minutes: 5
+        run: |
+          export LOCALCLAUDE_CHROME="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium)"
+          node test/e2e/vscode.mjs
+
       # The desktop app as installed: it signs in to that server, like the website
       - name: Desktop account sign-in
         timeout-minutes: 6

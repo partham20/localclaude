@@ -8,12 +8,15 @@
 // disturb the rest of the chat: open tool rows, selected text and the scroll position stay put.
 import { applyEvent } from '../../../src/shared/reducer'
 import { resultPreview, toolSummary } from '../../../src/shared/clientText'
-import type { AgentEvent, Attachment, ChatMessage, ContentPart, DiffHunk, Engine, PermissionModeUI, PermissionRequest, SessionMeta, SlashCommandInfo } from '../../../src/shared/types'
+import type { AgentEvent, Attachment, ChatMessage, ContentPart, Engine, PermissionModeUI, PermissionRequest, SessionMeta, SlashCommandInfo } from '../../../src/shared/types'
 import { ENGINES } from '../../../src/shared/deepseek'
 import { engineFeature, type FeatureMap } from '../../../src/shared/features'
 import type { SkillInfo } from '../../../src/shared/extensions'
+import { askCard, isAsk, keepCards } from './ask'
+import { applyColors, type Colors } from './colors'
 import { icons, mark } from './icons'
-import { codeBlock, esc, highlight, markdown } from './markdown'
+import { codeBlock, esc, markdown } from './markdown'
+import { base, diffRows, diffTable, field, langOf, safeJson, todoList, toolIcon, type Tool } from './tools'
 
 declare function acquireVsCodeApi(): { postMessage(m: unknown): void; getState(): unknown; setState(s: unknown): void }
 declare global {
@@ -24,31 +27,6 @@ declare global {
 const vscode = acquireVsCodeApi()
 const boot = window.PHOTON_BOOT ?? { host: 'sidebar', chatId: null }
 
-interface Colors {
-  reply: string
-  accent: string
-}
-
-/** Settings → Photon: the reply text colour ('' = the theme's) and the accent ('' = Photon's, 'theme' = the theme's button colour). */
-export function colorVars(c: Colors | undefined, valid: (v: string) => boolean): Record<string, string | null> {
-  const ok = (v: string | undefined): string | null => (v && valid(v) ? v : null)
-  const accent = c?.accent === 'theme' ? 'var(--vscode-button-background)' : ok(c?.accent)
-  return {
-    '--reply-fg': ok(c?.reply),
-    '--accent': accent,
-    '--accent-hover': accent ? `color-mix(in srgb, ${accent} 85%, var(--fg))` : null,
-    '--accent-soft': accent ? `color-mix(in srgb, ${accent} 14%, transparent)` : null,
-    '--accent-text': c?.accent === 'theme' ? 'var(--vscode-button-foreground)' : accent ? 'var(--vscode-button-foreground, #fff)' : null
-  }
-}
-
-function applyColors(c: Colors | undefined): void {
-  const valid = (v: string): boolean => typeof CSS !== 'undefined' && CSS.supports('color', v)
-  for (const [k, v] of Object.entries(colorVars(c, valid))) {
-    if (v) document.body.style.setProperty(k, v)
-    else document.body.style.removeProperty(k)
-  }
-}
 applyColors(boot.colors)
 const isTab = boot.host === 'tab'
 
@@ -71,7 +49,6 @@ interface Saved {
   mode?: PermissionModeUI
   model?: string
 }
-type Tool = Extract<ContentPart, { kind: 'tool' }>
 
 const saved = (vscode.getState() as Saved | undefined) ?? {}
 let state: State = { server: '', signedIn: false, connected: false, error: '', folder: '', otherEngines: true, maximized: false }
@@ -97,6 +74,8 @@ let renaming: string | null = null
 let confirmDelete: string | null = null
 let loading = false
 let startedAt = 0
+/** when you pressed Stop here: messages that were waiting come back to this reply box */
+let stoppedAt = 0
 
 const MODES: { value: PermissionModeUI; label: string; short: string; hint: string; icon: string }[] = [
   { value: 'default', label: 'Ask before edits', short: 'Ask first', hint: 'Claude asks before changing files or running commands', icon: icons.hand },
@@ -142,7 +121,6 @@ const meta = (): SessionMeta | undefined => sessions.find((s) => s.id === chatId
 const running = (): boolean => !!chatId && (status[chatId] === 'running' || status[chatId] === 'starting')
 const engineOf = (m?: SessionMeta): Engine => m?.engine ?? 'claude'
 const engineName = (e: Engine): string => ENGINES.find((x) => x.value === e)?.label ?? e
-const base = (p: string): string => p.split(/[\\/]/).filter(Boolean).pop() ?? p
 
 function save(): void {
   vscode.setState({ chatId, draft, mode: nextMode, model: nextModel } satisfies Saved)
@@ -297,108 +275,6 @@ async function sendDraft(): Promise<void> {
 interface Block {
   key: string
   html: string
-}
-
-function toolIcon(name: string): string {
-  if (/^(Bash|BashOutput|KillShell|PowerShell|shell)/i.test(name)) return icons.terminal
-  if (/^(Read|Write|Edit|MultiEdit|NotebookEdit|str_replace|create_file|view)/i.test(name)) return icons.file
-  if (/^(Grep|Glob|LS|Search|find)/i.test(name)) return icons.search
-  if (/^Web/i.test(name)) return icons.globe
-  if (/^TodoWrite/i.test(name)) return icons.list
-  if (/^(Task|Agent)/i.test(name)) return icons.agent
-  return icons.tool
-}
-
-function safeJson(s?: string): unknown {
-  try {
-    return s ? JSON.parse(s) : undefined
-  } catch {
-    return undefined
-  }
-}
-
-const field = (input: unknown, ...keys: string[]): string => {
-  const i = input && typeof input === 'object' ? (input as Record<string, unknown>) : {}
-  for (const k of keys) if (typeof i[k] === 'string') return i[k] as string
-  return ''
-}
-
-/** The lines of a diff with their old and new line numbers. */
-function diffRows(p: Tool, input: unknown): { rows: { kind: '+' | '-' | ' ' | '@'; text: string; o?: number; n?: number }[]; adds: number; dels: number; before: string; after: string } {
-  const rows: { kind: '+' | '-' | ' ' | '@'; text: string; o?: number; n?: number }[] = []
-  let adds = 0
-  let dels = 0
-  const before: string[] = []
-  const after: string[] = []
-  const hunks: DiffHunk[] | undefined = p.patch
-  if (hunks?.length) {
-    hunks.forEach((h, hi) => {
-      if (hi > 0) rows.push({ kind: '@', text: '⋯' })
-      let o = h.oldStart
-      let n = h.newStart
-      for (const l of h.lines) {
-        const k = l[0]
-        const text = l.slice(1)
-        if (k === '+') {
-          rows.push({ kind: '+', text, n: n++ })
-          after.push(text)
-          adds++
-        } else if (k === '-') {
-          rows.push({ kind: '-', text, o: o++ })
-          before.push(text)
-          dels++
-        } else if (k !== '\\') {
-          rows.push({ kind: ' ', text, o: o++, n: n++ })
-          before.push(text)
-          after.push(text)
-        }
-      }
-    })
-  } else {
-    const content = field(input, 'content')
-    const oldS = field(input, 'old_string', 'oldString')
-    const newS = field(input, 'new_string', 'newString')
-    if (/^(Write|create_file)/i.test(p.name) && content) {
-      content.split('\n').forEach((t, i) => rows.push({ kind: '+', text: t, n: i + 1 }))
-      adds = rows.length
-      after.push(content)
-    } else if (oldS || newS) {
-      for (const t of oldS ? oldS.split('\n') : []) rows.push({ kind: '-', text: t }), dels++
-      for (const t of newS ? newS.split('\n') : []) rows.push({ kind: '+', text: t }), adds++
-      before.push(oldS)
-      after.push(newS)
-    }
-  }
-  return { rows, adds, dels, before: before.join('\n'), after: after.join('\n') }
-}
-
-function diffTable(rows: ReturnType<typeof diffRows>['rows'], lang: string, limit = 400): string {
-  const shown = rows.slice(0, limit)
-  const more = rows.length - shown.length
-  return `<div class="diff-body"><table class="diff">${shown
-    .map((r) =>
-      r.kind === '@'
-        ? '<tr class="gap"><td colspan="3">⋯</td></tr>'
-        : `<tr class="${r.kind === '+' ? 'add' : r.kind === '-' ? 'del' : ''}"><td class="ln">${r.o ?? ''}</td><td class="ln">${r.n ?? ''}</td><td class="tx"><span class="sign">${
-            r.kind === ' ' ? ' ' : r.kind === '-' ? '−' : '+'
-          }</span>${highlight(r.text, lang) || ' '}</td></tr>`
-    )
-    .join('')}</table>${more > 0 ? `<div class="diff-more muted">${more} more line${more === 1 ? '' : 's'}</div>` : ''}</div>`
-}
-
-const langOf = (path: string): string => (/\.([\w]+)$/.exec(path)?.[1] ?? '').toLowerCase()
-
-function todoList(input: unknown): string {
-  const todos = (input as { todos?: { content?: string; status?: string; activeForm?: string }[] } | undefined)?.todos
-  if (!Array.isArray(todos)) return ''
-  return `<ul class="todos">${todos
-    .map(
-      (t) =>
-        `<li class="${esc(t.status ?? 'pending')}"><span class="box">${t.status === 'completed' ? icons.check : ''}</span><span>${esc(
-          (t.status === 'in_progress' ? t.activeForm : t.content) ?? t.content ?? ''
-        )}</span></li>`
-    )
-    .join('')}</ul>`
 }
 
 function toolBlock(p: Tool): string {
@@ -700,10 +576,20 @@ function renderComposer(): void {
   if (!built) return
   const busy = running()
   const mine = permissions.filter((p) => p.sessionId === chatId)
-  const permHtml = mine.map(permissionCard).join('')
+  const permHtml = mine.map((p, i) => (isAsk(p) ? `<div data-ask="${esc(p.requestId)}"></div>` : permissionCard(p, i))).join('')
   if (permHtml !== lastPerms) {
     $('#perms').innerHTML = permHtml
     lastPerms = permHtml
+    keepCards(permissions)
+    for (const p of mine)
+      if (isAsk(p))
+        app.querySelector(`[data-ask="${CSS.escape(p.requestId)}"]`)?.replaceWith(
+          askCard(p, (d) => {
+            permissions = permissions.filter((x) => x !== p)
+            renderComposer()
+            void call('respond', p.sessionId, p.requestId, d).catch((e: Error) => show(e.message))
+          }).el
+        )
   }
   $('#composer').classList.toggle('waiting', mine.length > 0)
   const input = $<HTMLTextAreaElement>('#input')
@@ -1129,7 +1015,7 @@ app.addEventListener('click', (ev) => {
       focusInput()
       break
     case 'send':
-      if (running() && !draft.trim() && !images.length) void call('interrupt', chatId).catch((e: Error) => show(e.message))
+      if (running() && !draft.trim() && !images.length) (stoppedAt = Date.now()), void call('interrupt', chatId).catch((e: Error) => show(e.message))
       else void sendDraft()
       break
     case 'attach':
@@ -1298,7 +1184,7 @@ app.addEventListener('keydown', (ev) => {
   }
   // a permission question: 1, 2, 3 answer it (when you aren't typing)
   const mine = permissions.filter((p) => p.sessionId === chatId)
-  if (mine.length && /^[1-3]$/.test(ev.key) && (t.id !== 'input' || !draft)) {
+  if (mine.length && !isAsk(mine[0]) && /^[1-3]$/.test(ev.key) && (t.id !== 'input' || !draft)) {
     const card = app.querySelector<HTMLElement>('.permission.active')
     const btn = card?.querySelectorAll<HTMLElement>('[data-perm]')[Number(ev.key) - 1]
     if (btn) {
@@ -1316,6 +1202,7 @@ app.addEventListener('keydown', (ev) => {
     void setMode(CYCLE[(i + 1) % CYCLE.length])
   } else if (ev.key === 'Escape' && running()) {
     ev.preventDefault()
+    stoppedAt = Date.now()
     void call('interrupt', chatId).catch((e: Error) => show(e.message))
   } else if (ev.key === '@' && !draft.trim() && editor.file) {
     // nothing special: @ is plain text, files come from the + button or the file chip
@@ -1425,7 +1312,9 @@ function onEvent(e: AgentEvent): void {
   if (e.type === 'commands') chatCommands[e.sessionId] = e.commands
   else if (e.type === 'init' && !chatCommands[e.sessionId]?.length) chatCommands[e.sessionId] = e.info.slashCommands.map((name) => ({ name, description: '', argumentHint: '' }))
   if (e.sessionId !== chatId) return soon()
-  if (e.type === 'history-reset') history = e.history
+  if (e.type === 'queue') {
+    if (e.returned?.length && Date.now() - stoppedAt < 15_000) insertText(e.returned.join('\n\n'))
+  } else if (e.type === 'history-reset') history = e.history
   else if (e.type === 'error') notice = e.text
   else if (e.type === 'turn-done' && e.isError && e.errorText) notice = e.errorText
   else history = applyEvent(history, e)

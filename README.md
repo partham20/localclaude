@@ -366,8 +366,8 @@ Gemini CLI and codex-acp are released under the Apache License 2.0. Photon insta
 
 ## VS Code and the command line
 
-**Photon for VS Code** puts your Photon's chats in VS Code, without the desktop app: in its own side bar, in an
-editor tab beside your code, or full screen. It talks to your self-hosted Photon (above), so the chats, their
+**Photon for VS Code** puts your Photon's chats in VS Code, without the desktop app: a list of your chats behind its
+icon, and each chat beside your code, in the side bar or full screen. It talks to your self-hosted Photon (above), so the chats, their
 folders and Claude all live on your server, and what you can do follows your account there (role, features,
 limits) just as in the browser.
 
