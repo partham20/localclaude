@@ -94,6 +94,8 @@ import { SyncKeys, SyncTombstones } from '../src/main/server/sync'
 import { SseParser, connectPhoton, isAppKey, normalizeServer } from '../src/shared/photonClient'
 import { resultPreview, toolSummary } from '../src/shared/clientText'
 import { markdown } from '../vscode-extension/src/webview/markdown'
+import { byGroup, dotOf, stateLine } from '../vscode-extension/src/webview/chats'
+import { composeText, parseMessage, refLabel, replyText, stepsText, took, turns } from '../vscode-extension/src/webview/message'
 import { findChat, parseArgs, readEngine, readMode } from '../cli/src/args'
 import { configPath, loadConfig } from '../cli/src/config'
 import { Renderer, transcript } from '../cli/src/render'
@@ -4055,6 +4057,7 @@ await ownExtensions()
 separateLinuxUsers()
 await chatExtras()
 await vscodeSide()
+vscodePages()
 await schedulesAndResearch()
 await voiceTyping()
 await voiceChat()
@@ -4070,6 +4073,68 @@ await webPush()
 if (process.env.LOCALCLAUDE_E2E) await realSpawn()
 else console.log('(skipping live test; set LOCALCLAUDE_E2E=1 to run it)')
 process.exit(0)
+
+/** Photon in VS Code, the pages' side: messages and their chips, replies as turns, and the Chats list's sections. */
+function vscodePages(): void {
+  // what goes with a message comes back as chips, whatever its path or code looks like
+  const refs = [
+    { path: 'C:\\My work\\main.c', lines: [3, 9] as [number, number], code: 'a\n```\nb', lang: 'c' },
+    { path: '/src/app.ts' },
+    { path: '/a b/notes.md' }
+  ]
+  const sent = composeText('/review this, @me', refs)
+  assert.ok(sent.startsWith('/review this, @me\n\n'), 'a command stays at the start')
+  assert.ok(sent.includes('@"C:\\My work\\main.c":3-9\n````c\n'), 'a longer fence when the code has one')
+  const back = parseMessage(sent)
+  assert.equal(back.text, '/review this, @me')
+  assert.deepEqual(back.refs.map((r) => [r.path, r.lines, r.code]).sort(), refs.map((r) => [r.path, r.lines, r.code]).sort())
+  assert.deepEqual(parseMessage('look at @src/app.ts:3-4 please'), { text: 'look at @src/app.ts:3-4 please', refs: [] }, 'a name in a sentence stays in it')
+  assert.equal(parseMessage('@someone').text, '@someone', 'not every @ is a file')
+  // the design before wrote the code first
+  assert.deepEqual(parseMessage('@/w/a.c:1-2\n```c\nint a;\n```\nwhy?'), { text: 'why?', refs: [{ path: '/w/a.c', lines: [1, 2], code: 'int a;', lang: 'c' }] })
+  assert.equal(refLabel({ path: 'C:\\x\\a.c', lines: [4, 4] }), 'a.c:4')
+  assert.deepEqual([took(38_000), took(134_000), took(3_780_000)], ['38s', '2m 14s', '1h 3m'])
+
+  // a reply: steps in a row fold together across messages, edits and words stand on their own
+  const tool = (name: string, input: object = {}, more: object = {}): any => ({ kind: 'tool', toolUseId: name + JSON.stringify(input), name, input, done: true, ...more })
+  const said = (text: string): any => ({ kind: 'text', text })
+  const m = (id: string, role: string, ts: number, ...parts: any[]): any => ({ id, role, ts, parts })
+  const list = turns([
+    m('u1', 'user', 0, said('go')),
+    m('a1', 'assistant', 1000, { kind: 'thinking', text: 'hm' }, tool('Read', { file_path: 'a.c' })),
+    { ...m('sub', 'assistant', 1500, said('inside a subagent')), parentToolUseId: 'x' },
+    m('a2', 'assistant', 2000, tool('Read', { file_path: 'b.c' }), tool('Bash', { command: 'make' })),
+    m('a3', 'assistant', 9000, said('Done.'), tool('TodoWrite', { todos: [] }), tool('Edit', { file_path: 'a.c' }), tool('Edit', { file_path: 'b.c' }, { isError: true })),
+    m('a4', 'assistant', 9500, tool('TodoWrite', { todos: [1] }), tool('AskUserQuestion'), tool('ExitPlanMode'), said(' ')),
+    m('e', 'error', 9600, said('oops')),
+    m('u2', 'user', 10_000, said('more'))
+  ])
+  assert.deepEqual(list.map((t) => t.items.map((i) => i.kind)), [['steps', 'text', 'edit', 'steps', 'todo', 'asked', 'plan', 'error'], []])
+  const steps = list[0].items[0] as any
+  assert.equal(stepsText(steps.steps), 'Read 2 files, ran a command')
+  assert.equal(steps.to - steps.from, 8000)
+  assert.equal(replyText(list[0]), 'Done.')
+  assert.equal(turns([m('a', 'assistant', 1, said('hi'))])[0].user, undefined, 'a chat that starts with a reply')
+
+  // the Chats list
+  const now = new Date(2026, 11, 24, 12).getTime()
+  const chat = (id: string, ago: number, more: object = {}): any => ({ id, title: id, updatedAt: now - ago, cwd: '/w', ...more })
+  const day = 86_400_000
+  const all = [chat('old', 40 * day), chat('b', 1000, { group: 'g1' }), chat('pin', 9 * day, { pinned: true, group: 'g1' }), chat('gone', 5, { group: 'deleted' }), chat('away', 5, { archived: true, pinned: true }), chat('y', day)]
+  const names = (x: ReturnType<typeof byGroup>): string[] => x.map((p) => `${p.name}: ${p.chats.map((c) => c.id).join(' ')}`)
+  const groups = [{ id: 'g2', name: 'Zeno' }, { id: 'g1', name: 'Firmware' }]
+  assert.deepEqual(names(byGroup(all, groups, { archive: true, grouped: true, all: true }, now)), ['Pinned: pin', 'Zeno: ', 'Firmware: b', 'No group: gone y old', 'Archived: away'])
+  assert.deepEqual(names(byGroup(all, groups, { archive: true, grouped: true, all: false }, now))[1], 'Firmware: b', 'an empty group hides while you search')
+  assert.deepEqual(names(byGroup(all, [], { archive: false, grouped: false, all: true }, now)), ['Pinned: away pin', 'Today: gone b', 'Yesterday: y', 'Older: old'])
+  const ask = (sessionId: string, toolName: string): any => ({ requestId: '1', sessionId, toolName, input: {}, hasSuggestions: false })
+  const d = { permissions: [ask('b', 'Bash')], busy: new Map([['b', 1], ['y', now - 134_000]]), unread: true }
+  assert.equal(stateLine(all[1], d, now), 'Needs you: allow a command')
+  assert.equal(stateLine(all[5], d, now), 'Working, 2m 14s')
+  assert.equal(stateLine(chat('n', 0, { unread: true }), d, now), 'Done, not opened yet')
+  assert.equal(dotOf(chat('n', 0, { unread: true }), { ...d, unread: false }), 'quiet')
+  assert.equal(stateLine(chat('b', 0), { ...d, permissions: [ask('b', 'mcp__jira__create_issue')] }, now), 'Needs you: allow jira create_issue')
+  console.log('✓ VS Code pages: messages keep their files and code as chips, replies fold their steps, the Chats list sorts itself into groups')
+}
 
 /** Photon in VS Code, the server's side: switches, groups, archive, unread, effort, forks, tasks, send now, files. */
 async function vscodeSide(): Promise<void> {

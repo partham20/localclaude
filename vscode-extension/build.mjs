@@ -7,7 +7,12 @@ const production = process.argv.includes('--production')
 const common = { bundle: true, sourcemap: !production, minify: production, logLevel: 'info' }
 const targets = [
   { ...common, entryPoints: ['src/extension.ts'], outfile: 'dist/extension.js', platform: 'node', format: 'cjs', target: 'node18', external: ['vscode'] },
-  { ...common, entryPoints: ['src/webview/main.ts'], outfile: 'dist/webview.js', platform: 'browser', format: 'iife', target: 'es2022' }
+  // the pages: the New Look's chat and Chats list, and the earlier design
+  ...[
+    ['chat', 'chat'],
+    ['list', 'list'],
+    ['main', 'webview']
+  ].map(([from, to]) => ({ ...common, entryPoints: [`src/webview/${from}.ts`], outfile: `dist/${to}.js`, platform: 'browser', format: 'iife', target: 'es2022' }))
 ]
 
 if (watch) {

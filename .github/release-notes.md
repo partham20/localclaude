@@ -1,6 +1,13 @@
 Photon for Windows, macOS and Linux: your Photon account in its own window, with the same sign-in as the website, the phone app and VS Code. See the [README](https://github.com/partham20/localclaude#readme) for everything it does.
 
-## What's new in 1.34.5
+## What's new in 1.35.0
+
+- **Photon for VS Code has a New Look** (extension 0.5.0). The Photon icon opens a list of your chats, with your own groups, search inside messages, and a mark on the ones that need you. The chat itself is new too: bubbles with file chips, steps folded into one line, edits as cards, and a meter for how full the chat's context is. Claude's questions and plans are cards you can answer, and messages waiting their turn can be edited, removed or sent at once. Everything can be switched off one by one, or all of it at once. Update the server too: groups, archive, unread marks and Send now need it.
+- **Archive and unread marks, everywhere.** The browser and desktop sidebar shows a dot on chats that finished and that you haven't opened yet, and an **Archived** section at the bottom. Chats can archive themselves after 1, 2, 7 or 14 days without activity (off until you choose).
+- **Settings → VS Code.** Your own switches for the extension, on every computer you use. Admins have the same ones in **Accounts → Features**, per role, person or device.
+- **Better search in knowledge.** Project files, linked folders and the Obsidian vault are searched together and ranked as one, with full passages, code cut at sensible places, and Tamil and other Indian languages matched properly. Searching by meaning as well as by words is optional and off (Settings → Obsidian → Search by meaning).
+
+## In 1.34.5
 
 - **Signing in VS Code: log in and press Approve.** The approve page no longer asks for a second authenticator code (you already signed in with one), the button says **Approve**, and the browser no longer tries to open VS Code. VS Code (extension 0.4.7) asks your Photon every few seconds and signs itself in once you approve, or stops if you deny. Update the server too.
 

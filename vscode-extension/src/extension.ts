@@ -10,6 +10,7 @@ import * as os from 'node:os'
 import * as vscode from 'vscode'
 import { checkForUpdate, startUpdateChecks } from './update'
 import { cleanHandBack, readHandBack } from './authLink'
+import { cleanVscode, VS_KEYS, vsOn, type VscodeSettings, type VsKey } from '../../src/shared/vscode'
 import { connectPhoton, isAppKey, normalizeServer, type PhotonClient, type PhotonHello } from '../../src/shared/photonClient'
 
 const KEY_SECRET = 'photon.appKey'
@@ -67,10 +68,28 @@ const CALLS = new Set([
   'companyModels',
   'engineModels',
   'listSkills',
-  'getSettings'
+  'getSettings',
+  // the New Look's (the last ones need Photon 1.35.0 or newer)
+  'searchChats',
+  'usage',
+  'chatActivity',
+  'chatState',
+  'chatGroups',
+  'saveChatGroups',
+  'sendNow'
 ])
 
 type Where = 'sidebar' | 'tab' | 'beside' | 'full'
+
+/** A file or a selection for a message (see webview/message.ts, which turns it into text). */
+interface Ref {
+  path: string
+  lines?: [number, number]
+  code?: string
+  lang?: string
+}
+/** how long a file may be to go along whole, when your Photon can't open it itself */
+const MAX_FILE = 200_000
 
 type FromView =
   | { type: 'ready' }
@@ -88,15 +107,26 @@ type FromView =
   | { type: 'title'; title: string }
   | { type: 'pickFiles' }
   | { type: 'addActiveFile' }
+  // the New Look's
+  | { type: 'chat'; chatId: string | null; title: string }
+  | { type: 'open'; chatId: string; fresh?: boolean }
+  | { type: 'showChats' }
+  | { type: 'badge'; count: number }
+  | { type: 'width'; width: string }
+  | { type: 'settings' }
+  | { type: 'addDropped'; list: string[] }
 
 /** One copy of the chat page: the side bar's, or an editor tab's. */
 interface Host {
-  kind: 'sidebar' | 'tab'
+  kind: 'sidebar' | 'tab' | 'list'
+  /** the chat it shows (New Look) */
+  chatId: string | null
   webview: vscode.Webview
   panel?: vscode.WebviewPanel
+  view?: vscode.WebviewView
   ready: boolean
-  /** text for the reply box, waiting for the page to listen */
-  pending: string[]
+  /** files and selections for the reply box, waiting for the page to listen */
+  pending: Ref[]
   /** commands for the page (new chat, history), waiting for it to listen */
   queued: unknown[]
 }
@@ -116,9 +146,10 @@ class DiffDocs implements vscode.TextDocumentContentProvider {
   }
 }
 
-class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerializer, vscode.UriHandler {
+class Photon implements vscode.WebviewPanelSerializer, vscode.UriHandler {
   private hosts = new Set<Host>()
   private sidebar?: Host
+  private list?: Host
   /** the copy you used last: commands such as New chat go to it */
   private last?: Host
   private client?: PhotonClient
@@ -130,10 +161,76 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
   private signingIn = false
   private waitingAuth?: { state: string; done: (q: URLSearchParams) => void; cancel: () => void }
 
+  /** the New Look, or the design before it (Settings → Photon → New Look, your Photon's settings, or the admin) */
+  private look: boolean
+  /** your own switches, from Photon's Settings → VS Code */
+  private mine: VscodeSettings = {}
+  private mineAt = 0
+
   constructor(
     private ctx: vscode.ExtensionContext,
     private diffs: DiffDocs
-  ) {}
+  ) {
+    // until your Photon has answered: as it was last time
+    this.look = this.here().vsNewLook ?? ctx.globalState.get<boolean>('photon.look') ?? true
+    this.viewsFollowLook()
+  }
+
+  /** this VS Code's own switches (Settings → Photon), only the ones you set */
+  private here(): Partial<Record<VsKey, boolean>> {
+    const c = vscode.workspace.getConfiguration('photon')
+    const out: Partial<Record<VsKey, boolean>> = {}
+    // not get(): it fills in the starting values, and what you didn't set here follows your Photon
+    const f = c.inspect?.<Record<string, unknown>>('features')
+    const set: Record<string, unknown> = { ...f?.globalValue, ...f?.workspaceValue, ...f?.workspaceFolderValue }
+    for (const k of VS_KEYS) if (typeof set[k] === 'boolean') out[k] = set[k] as boolean
+    const i = c.inspect?.<boolean>('newLook')
+    const look = i?.workspaceFolderValue ?? i?.workspaceValue ?? i?.globalValue
+    if (typeof look === 'boolean') out.vsNewLook = look
+    return out
+  }
+
+  /** every switch as it stands here */
+  switches(): Record<VsKey, boolean> {
+    const o = { can: this.hello?.features?.features, mine: this.mine, here: this.here() }
+    return Object.fromEntries(VS_KEYS.map((k) => [k, vsOn(k, o)])) as Record<VsKey, boolean>
+  }
+
+  /** which of Photon's views VS Code shows (see "when" in package.json) */
+  private viewsFollowLook(): void {
+    void vscode.commands.executeCommand('setContext', 'photon.oldLook', !this.look)
+    void vscode.commands.executeCommand('setContext', 'photon.groups', this.look && this.switches().vsGroups)
+  }
+
+  /** a switch may have changed: tell the pages, and change design if it was that one */
+  switchesChanged(): void {
+    const look = this.switches().vsNewLook
+    // signed out, the last answer holds: only this VS Code's own setting can change it
+    if ((this.client || this.here().vsNewLook !== undefined) && look !== this.look) {
+      this.look = look
+      void this.ctx.globalState.update('photon.look', look)
+      for (const h of this.hosts) this.draw(h, h.chatId)
+    }
+    this.viewsFollowLook()
+    this.sendState()
+  }
+
+  /** your switches again, when you come back to VS Code: you may have changed them on your Photon */
+  async refreshMine(force = false): Promise<void> {
+    if (!this.client || (!force && Date.now() - this.mineAt < 60_000)) return
+    this.mineAt = Date.now()
+    const s = await this.client.api.getSettings().catch(() => null)
+    if (!s) return
+    const next = cleanVscode(s.vscode)
+    if (JSON.stringify(next) === JSON.stringify(this.mine)) return
+    this.mine = next
+    this.switchesChanged()
+  }
+
+  /** your Photon can open the files here: it runs on this computer, or VS Code is connected to its machine */
+  private reaches(uri: vscode.Uri): boolean {
+    return uri.scheme !== 'file' || serverIsHere(this.server())
+  }
 
   /**
    * Where new chats start: Settings → Photon → Folder, else the open folder when Photon can reach it (a Remote-SSH
@@ -173,11 +270,21 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
       })
       this.hello = await client.hello()
       this.client = client
-      this.stopEvents = client.api.onEvent((e) => this.broadcast({ type: 'event', e }))
+      this.mine = {}
+      await this.refreshMine(true)
+      const stops = [
+        client.api.onEvent((e) => this.broadcast({ type: 'event', e })),
+        // an admin changed what you can use
+        client.api.onFeatures((f) => {
+          if (this.hello) this.hello.features = f
+          this.switchesChanged()
+        })
+      ]
+      this.stopEvents = () => stops.forEach((stop) => stop())
     } catch (e) {
       this.error = e instanceof Error ? e.message : String(e)
     }
-    this.sendState()
+    this.switchesChanged()
   }
 
   private async askServer(step: string): Promise<string | undefined> {
@@ -373,36 +480,47 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
   // ---- the page, in the side bar or a tab
 
   private html(webview: vscode.Webview, kind: Host['kind'], chatId: string | null): string {
-    const media = vscode.Uri.joinPath(this.ctx.extensionUri, 'media')
-    const dist = vscode.Uri.joinPath(this.ctx.extensionUri, 'dist')
+    const file = (...path: string[]): string => String(webview.asWebviewUri(vscode.Uri.joinPath(this.ctx.extensionUri, ...path)))
     const nonce = randomBytes(16).toString('hex')
-    const css = webview.asWebviewUri(vscode.Uri.joinPath(media, 'webview.css'))
-    const js = webview.asWebviewUri(vscode.Uri.joinPath(dist, 'webview.js'))
-    const boot = JSON.stringify({ host: kind, chatId, colors: colors() }).replace(/</g, '\\u003c')
+    const look = kind === 'list' || this.look
+    const css = ['webview.css', 'ask.css', ...(look ? ['look.css'] : [])].map((f) => `<link rel="stylesheet" href="${file('media', f)}">`).join('')
+    const js = file('dist', kind === 'list' ? 'list.js' : look ? 'chat.js' : 'webview.js')
+    const boot = JSON.stringify({ host: kind, chatId, colors: colors(), width: width() }).replace(/</g, '\\u003c')
     return `<!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src 'nonce-${nonce}'; img-src ${webview.cspSource} data: blob:;">
-<meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="${css}"></head>
-<body data-host="${kind}"><div id="app"></div><script nonce="${nonce}">window.PHOTON_BOOT=${boot}</script><script nonce="${nonce}" src="${js}"></script></body></html>`
+<meta name="viewport" content="width=device-width, initial-scale=1">${css}</head>
+<body data-host="${kind}" data-width="${width()}"><div id="app"></div><script nonce="${nonce}">window.${look ? 'PHOTON_PAGE' : 'PHOTON_BOOT'}=${boot}</script><script nonce="${nonce}" src="${js}"></script></body></html>`
+  }
+
+  /** (re)load a page, in the design that's on */
+  private draw(host: Host, chatId: string | null): void {
+    host.ready = false
+    host.webview.html = this.html(host.webview, host.kind, chatId)
   }
 
   private attach(host: Host, chatId: string | null): void {
     const media = vscode.Uri.joinPath(this.ctx.extensionUri, 'media')
     const dist = vscode.Uri.joinPath(this.ctx.extensionUri, 'dist')
     host.webview.options = { enableScripts: true, localResourceRoots: [media, dist] }
-    host.webview.html = this.html(host.webview, host.kind, chatId)
+    this.draw(host, chatId)
     host.webview.onDidReceiveMessage((m: FromView) => void this.fromView(host, m))
     this.hosts.add(host)
   }
 
-  resolveWebviewView(view: vscode.WebviewView): void {
-    const host: Host = { kind: 'sidebar', webview: view.webview, ready: false, pending: [], queued: [] }
-    this.sidebar = host
-    this.attach(host, null)
-    view.onDidDispose(() => {
-      this.hosts.delete(host)
-      if (this.sidebar === host) this.sidebar = undefined
-      if (this.last === host) this.last = undefined
-    })
+  /** the chat in the side bar, or the New Look's Chats list there */
+  view(kind: 'sidebar' | 'list'): vscode.WebviewViewProvider {
+    return {
+      resolveWebviewView: (view) => {
+        const host: Host = { kind, chatId: null, webview: view.webview, view, ready: false, pending: [], queued: [] }
+        this[kind] = host
+        this.attach(host, null)
+        view.onDidDispose(() => {
+          this.hosts.delete(host)
+          if (this[kind] === host) this[kind] = undefined
+          if (this.last === host) this.last = undefined
+        })
+      }
+    }
   }
 
   /** a chat in an editor tab: in the active group, beside it, or filling the window */
@@ -416,17 +534,54 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
 
   private adopt(panel: vscode.WebviewPanel, chatId: string | null): Host {
     panel.iconPath = vscode.Uri.joinPath(this.ctx.extensionUri, 'media', 'photon-tab.svg')
-    const host: Host = { kind: 'tab', webview: panel.webview, panel, ready: false, pending: [], queued: [] }
+    const host: Host = { kind: 'tab', chatId, webview: panel.webview, panel, ready: false, pending: [], queued: [] }
     this.attach(host, chatId)
     this.last = host
     panel.onDidChangeViewState((e) => {
-      if (e.webviewPanel.active) this.last = host
+      if (e.webviewPanel.active) this.use(host)
     })
     panel.onDidDispose(() => {
       this.hosts.delete(host)
       if (this.last === host) this.last = undefined
     })
     return host
+  }
+
+  /** the copy you're in now; the Chats list marks its chat */
+  private use(host: Host): void {
+    if (host.kind === 'list') return
+    this.last = host
+    if (this.list?.ready) this.post(this.list, { type: 'current', chatId: host.chatId })
+  }
+
+  /** a chat picked in the Chats list: the tab it's in already, else the one you used last, else a new one */
+  async openChat(chatId: string | null, fresh = false): Promise<void> {
+    const at = [...this.hosts].find((h) => h.kind !== 'list' && h.chatId === chatId && chatId !== null)
+    if (at && !fresh) {
+      if (at.panel) at.panel.reveal(undefined, false)
+      else at.view?.show?.(false)
+      this.use(at)
+      return this.send(at, { type: 'focusInput' })
+    }
+    if (fresh) return void this.openTab(this.last?.panel?.visible ? 'tab' : this.where() === 'sidebar' ? 'beside' : (this.where() as 'tab'), chatId)
+    const h = await this.target(chatId)
+    if (h.chatId !== chatId || chatId === null) {
+      h.chatId = chatId
+      this.send(h, { type: chatId ? 'openChat' : 'newChat', chatId })
+    }
+    this.use(h)
+  }
+
+  private where(): Where {
+    return vscode.workspace.getConfiguration('photon').get<Where>('openIn') ?? 'beside'
+  }
+
+  /** the chat in the side bar (under the Chats list, in the New Look, where it only shows once it's asked for) */
+  private async showSideChat(): Promise<Host> {
+    await vscode.commands.executeCommand('setContext', 'photon.sideChat', true)
+    await vscode.commands.executeCommand('photon.chat.focus')
+    for (let i = 0; i < 20 && !this.sidebar; i++) await new Promise((r) => setTimeout(r, 50))
+    return this.sidebar ?? this.openTab('beside')
   }
 
   /** VS Code restoring a Photon tab after a reload */
@@ -451,23 +606,17 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
   }
 
   /** the copy commands go to: the one you used last, else where Settings → Photon → Open In says */
-  async target(): Promise<Host> {
-    const alive = (h?: Host): h is Host => !!h && this.hosts.has(h)
-    if (alive(this.last) && this.last.panel?.visible) {
+  async target(chatId: string | null = null): Promise<Host> {
+    if (this.last && this.hosts.has(this.last) && this.last.panel?.visible) {
       this.last.panel.reveal(undefined, false)
       return this.last
     }
-    const where = vscode.workspace.getConfiguration('photon').get<Where>('openIn') ?? 'sidebar'
-    if (where !== 'sidebar') {
-      const tab = [...this.hosts].find((h) => h.kind === 'tab')
-      if (tab?.panel) {
-        tab.panel.reveal(undefined, false)
-        return tab
-      }
-      return this.openTab(where)
-    }
-    await vscode.commands.executeCommand('photon.chat.focus')
-    return this.sidebar ?? (await new Promise<Host>((ok) => setTimeout(() => ok(this.sidebar ?? this.openTab('beside')), 300)))
+    const where = this.where()
+    if (where === 'sidebar') return this.showSideChat()
+    const tab = this.last?.panel && this.hosts.has(this.last) ? this.last : [...this.hosts].find((h) => h.kind === 'tab')
+    if (!tab?.panel) return this.openTab(where, chatId)
+    tab.panel.reveal(undefined, false)
+    return tab
   }
 
   async open(): Promise<void> {
@@ -501,6 +650,11 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
       signedIn: !!this.client,
       user: this.hello?.user ? this.hello.user.name || this.hello.user.username : undefined,
       connected: this.connected,
+      on: this.switches(),
+      // the switches came with the calls behind them
+      modern: this.hello?.features?.features?.vsNewLook !== undefined,
+      focused: vscode.window.state?.focused ?? true,
+      width: width(),
       error: this.error,
       folder: this.folder(),
       otherEngines: this.hello?.features?.features?.otherEngines !== false,
@@ -508,6 +662,11 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
       maximized: this.maximized,
       signingIn: this.signingIn
     }
+  }
+
+  windowFocused(on: boolean): void {
+    this.broadcast({ type: 'focused', on })
+    if (on) void this.refreshMine()
   }
 
   private sendState(): void {
@@ -521,8 +680,17 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
     this.editorTimer = setTimeout(() => this.sendEditor(), 150)
   }
 
-  private sendEditor(): void {
+  private lastEditor?: vscode.TextEditor
+  /** the editor you're in, or the one still showing beside the chat while you type here */
+  private editor(): vscode.TextEditor | undefined {
     const ed = vscode.window.activeTextEditor
+    if (ed && FILE_SCHEMES.has(ed.document.uri.scheme)) return (this.lastEditor = ed)
+    const shown = vscode.window.visibleTextEditors?.filter((e) => FILE_SCHEMES.has(e.document.uri.scheme)) ?? []
+    return shown.find((e) => e.document === this.lastEditor?.document) ?? shown[0]
+  }
+
+  private sendEditor(): void {
+    const ed = this.editor()
     if (!ed || !FILE_SCHEMES.has(ed.document.uri.scheme)) return this.broadcast({ type: 'editor', file: null })
     const sel = ed.selection
     this.broadcast({
@@ -532,37 +700,85 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
     })
   }
 
-  /** text to put in the reply box (from a command): sent once the page is open and listening */
-  async insert(text: string): Promise<void> {
+  /** put files or a selection in the reply box (from a command), once the page is open and listening */
+  async insert(refs: Ref[]): Promise<void> {
+    if (!refs.length) return
     const h = await this.target()
-    h.pending.push(text)
+    h.pending.push(...refs)
     this.flush(h)
   }
 
   private flush(h: Host): void {
     if (!h.ready) return
     for (const m of h.queued.splice(0)) this.post(h, m)
-    for (const t of h.pending.splice(0)) this.post(h, { type: 'insert', text: t })
+    if (h.pending.length) this.addRefs(h, h.pending.splice(0))
+  }
+
+  private addRefs(h: Host, refs: Ref[]): void {
+    if (!refs.length) return
+    if (this.look) return this.post(h, { type: 'addRefs', refs })
+    // the design before: they're text in the reply box
+    const withLines = (r: Ref): string => `@${r.path}${r.lines ? `:${r.lines[0]}-${r.lines[1]}` : ''}`
+    const plain = refs.filter((r) => !r.lines || r.code === undefined)
+    if (plain.length) this.post(h, { type: 'insert', text: plain.map((r) => '@' + r.path).join(' ') + ' ', inline: true })
+    for (const r of refs)
+      if (r.lines && r.code !== undefined) {
+        const fence = r.code.includes('```') ? '````' : '```'
+        this.post(h, { type: 'insert', text: `${withLines(r)}\n${fence}${r.lang ?? ''}\n${r.code}\n${fence}\n` })
+      }
   }
 
   async command(type: 'newChat' | 'history'): Promise<void> {
+    if (this.look && type === 'history') return this.showChats()
+    if (this.look && type === 'newChat') return this.openChat(null)
     this.send(await this.target(), { type })
   }
 
-  private selectionText(): string | null {
-    const ed = vscode.window.activeTextEditor
+  async newGroup(): Promise<void> {
+    await vscode.commands.executeCommand('photon.chats.focus')
+    if (this.list) this.send(this.list, { type: 'newGroup' })
+  }
+
+  /** the Chats list, ready to search */
+  private async showChats(): Promise<void> {
+    await vscode.commands.executeCommand('photon.chats.focus')
+    if (this.list) this.send(this.list, { type: 'search' })
+  }
+
+  /** the open file, or what's selected in it */
+  private activeRef(): Ref | null {
+    const ed = this.editor()
     if (!ed) return null
-    const sel = ed.selection
     const path = pathOf(ed.document.uri)
-    if (sel.isEmpty) return `@${path} `
-    const text = ed.document.getText(sel)
-    const fence = text.includes('```') ? '````' : '```'
-    return `@${path}:${sel.start.line + 1}-${sel.end.line + 1}\n${fence}${ed.document.languageId}\n${text}\n${fence}\n`
+    const lang = ed.document.languageId
+    const sel = ed.selection
+    if (!sel.isEmpty) return { path, lang, lines: [sel.start.line + 1, sel.end.line + 1], code: ed.document.getText(sel) }
+    if (this.reaches(ed.document.uri)) return { path }
+    const code = ed.document.getText()
+    return code.length <= MAX_FILE ? { path, lang, code } : { path }
+  }
+
+  /** a file, with its text when your Photon is on another machine and couldn't open it */
+  private async fileRef(uri: vscode.Uri): Promise<Ref> {
+    const path = pathOf(uri)
+    if (this.reaches(uri)) return { path }
+    try {
+      const stat = await vscode.workspace.fs.stat(uri)
+      if (stat.type & vscode.FileType.Directory || stat.size > MAX_FILE) return { path }
+      const code = new TextDecoder().decode(await vscode.workspace.fs.readFile(uri))
+      return code.includes('\0') ? { path } : { path, code, lang: /\.(\w+)$/.exec(path)?.[1] }
+    } catch {
+      return { path }
+    }
+  }
+
+  async addFiles(uris: vscode.Uri[]): Promise<void> {
+    await this.insert(await Promise.all(uris.slice(0, 50).map((u) => this.fileRef(u))))
   }
 
   askAboutSelection(): void {
-    const t = this.selectionText()
-    if (t) void this.insert(t)
+    const r = this.activeRef()
+    if (r) void this.insert([r])
   }
 
   /** a path on the machine the open folder is on: this computer, or the remote one (SSH, WSL, a
@@ -597,11 +813,30 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
       case 'ready':
         host.ready = true
         this.post(host, this.stateMsg())
+        if (host.kind === 'list') this.post(host, { type: 'current', chatId: this.last?.chatId ?? null })
         this.flush(host)
         this.editorContext()
         return
       case 'focus':
-        this.last = host
+        return this.use(host)
+      case 'chat': {
+        host.chatId = m.chatId
+        if (host.panel) host.panel.title = m.title || 'Photon'
+        if (!this.last || this.last === host) this.use(host)
+        return
+      }
+      case 'open':
+        return this.openChat(m.chatId, m.fresh)
+      case 'showChats':
+        return this.showChats()
+      case 'badge':
+        if (host.view) host.view.badge = m.count ? { value: m.count, tooltip: `${m.count} ${m.count === 1 ? 'chat needs' : 'chats need'} you` } : undefined
+        return
+      case 'width':
+        await vscode.workspace.getConfiguration('photon').update('chatWidth', m.width, vscode.ConfigurationTarget.Global)
+        return
+      case 'settings':
+        await vscode.commands.executeCommand('workbench.action.openSettings', `@ext:${this.ctx.extension.id}`)
         return
       case 'signIn':
         return this.signIn()
@@ -620,8 +855,9 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
         return
       case 'openIn':
         if (m.where === 'sidebar') {
-          await vscode.commands.executeCommand('photon.chat.focus')
-          if (this.sidebar) this.send(this.sidebar, { type: 'openChat', chatId: m.chatId })
+          const side = await this.showSideChat()
+          this.send(side, { type: 'openChat', chatId: m.chatId })
+          this.use(side)
           host.panel?.dispose()
           return
         }
@@ -631,12 +867,19 @@ class Photon implements vscode.WebviewViewProvider, vscode.WebviewPanelSerialize
         return this.maximize()
       case 'pickFiles': {
         const picked = await vscode.window.showOpenDialog({ canSelectMany: true, defaultUri: vscode.workspace.workspaceFolders?.[0]?.uri, openLabel: 'Add to message' })
-        if (picked?.length) this.post(host, { type: 'insert', text: picked.map((u) => '@' + pathOf(u)).join(' ') + ' ', inline: true })
+        if (picked?.length) this.addRefs(host, await Promise.all(picked.slice(0, 50).map((u) => this.fileRef(u))))
         return
       }
       case 'addActiveFile': {
-        const t = this.selectionText()
-        if (t) this.post(host, { type: 'insert', text: t, inline: !t.includes('\n') })
+        const r = this.activeRef()
+        if (r) this.addRefs(host, [r])
+        return
+      }
+      case 'addDropped': {
+        // what VS Code hands over is an address (file:///…, vscode-remote://…); anything else is a plain path
+        const all = m.list.map((s) => (/^[a-z][\w+.-]+:\/\//i.test(s) ? vscode.Uri.parse(s) : null))
+        const refs = await Promise.all(all.map(async (u, i) => (u ? (FILE_SCHEMES.has(u.scheme) ? this.fileRef(u) : null) : { path: m.list[i] })))
+        this.addRefs(host, refs.filter((r): r is Ref => !!r))
         return
       }
       case 'openFile': {
@@ -694,7 +937,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
   ctx.subscriptions.push(
     status,
     vscode.workspace.registerTextDocumentContentProvider(DIFF_SCHEME, diffs),
-    vscode.window.registerWebviewViewProvider('photon.chat', photon, { webviewOptions: { retainContextWhenHidden: true } }),
+    vscode.window.registerWebviewViewProvider('photon.chat', photon.view('sidebar'), { webviewOptions: { retainContextWhenHidden: true } }),
+    vscode.window.registerWebviewViewProvider('photon.chats', photon.view('list'), { webviewOptions: { retainContextWhenHidden: true } }),
     vscode.window.registerWebviewPanelSerializer(PANEL, photon),
     vscode.window.registerUriHandler(photon),
     vscode.commands.registerCommand('photon.signInWithKey', () => photon.signInWithKey()),
@@ -709,15 +953,20 @@ export function activate(ctx: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('photon.checkForUpdates', () => checkForUpdate(ctx, true)),
     startUpdateChecks(ctx),
     vscode.commands.registerCommand('photon.newChat', () => photon.command('newChat')),
+    vscode.commands.registerCommand('photon.newGroup', () => photon.newGroup()),
     vscode.commands.registerCommand('photon.history', () => photon.command('history')),
     vscode.commands.registerCommand('photon.askAboutSelection', () => photon.askAboutSelection()),
     vscode.commands.registerCommand('photon.addFile', (uri?: vscode.Uri) => {
-      const path = pathOf(uri ?? vscode.window.activeTextEditor?.document.uri)
-      if (path) void photon.insert('@' + path + ' ')
+      const file = uri ?? vscode.window.activeTextEditor?.document.uri
+      if (file) void photon.addFiles([file])
     }),
     vscode.window.onDidChangeActiveTextEditor(() => photon.editorContext()),
     vscode.window.onDidChangeTextEditorSelection(() => photon.editorContext()),
+    vscode.window.onDidChangeWindowState((w) => {
+      photon.windowFocused(w.focused)
+    }),
     vscode.workspace.onDidChangeConfiguration((e) => {
+      if (['photon.newLook', 'photon.features', 'photon.chatWidth'].some((k) => e.affectsConfiguration(k))) photon.switchesChanged()
       if (e.affectsConfiguration('photon.server') || e.affectsConfiguration('photon.folder')) void photon.connect()
       if (e.affectsConfiguration('photon.replyTextColor') || e.affectsConfiguration('photon.accentColor')) photon.colorsChanged()
     }),
@@ -748,4 +997,11 @@ export function deactivate(): void {}
 export function colors(): { reply: string; accent: string } {
   const c = vscode.workspace.getConfiguration('photon')
   return { reply: (c.get<string>('replyTextColor') ?? '').trim().slice(0, 60), accent: (c.get<string>('accentColor') ?? '').trim().slice(0, 60) }
+}
+
+const WIDTHS = ['narrow', 'medium', 'wide', 'full']
+/** How wide the chat is in a tab (Settings → Photon → Chat Width). */
+function width(): string {
+  const w = vscode.workspace.getConfiguration('photon').get<string>('chatWidth') ?? ''
+  return WIDTHS.includes(w) ? w : 'medium'
 }

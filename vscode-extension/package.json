@@ -2,7 +2,7 @@
   "name": "photon-vscode",
   "displayName": "Photon by Quarks",
   "description": "Photon in VS Code: your self-hosted Photon's chats (Claude Code, DeepSeek, OpenCode, Gemini CLI, Codex and your company's model) in the side bar, beside your code, or full screen.",
-  "version": "0.4.7",
+  "version": "0.5.0",
   "publisher": "quarks-stream",
   "license": "SEE LICENSE IN LICENSE.txt",
   "engines": {
@@ -36,9 +36,17 @@
       "photon": [
         {
           "type": "webview",
+          "id": "photon.chats",
+          "name": "Chats",
+          "icon": "media/icon.svg",
+          "when": "!photon.oldLook"
+        },
+        {
+          "type": "webview",
           "id": "photon.chat",
           "name": "Chat",
-          "icon": "media/icon.svg"
+          "icon": "media/icon.svg",
+          "when": "photon.oldLook || photon.sideChat || config.photon.openIn == 'sidebar'"
         }
       ]
     },
@@ -77,6 +85,12 @@
         "title": "New chat",
         "category": "Photon",
         "icon": "$(add)"
+      },
+      {
+        "command": "photon.newGroup",
+        "title": "New group of chats",
+        "category": "Photon",
+        "icon": "$(new-folder)"
       },
       {
         "command": "photon.history",
@@ -136,11 +150,21 @@
         "command": "photon.newChat",
         "key": "ctrl+alt+n",
         "mac": "cmd+alt+n",
-        "when": "activeWebviewPanelId == photon.panel || focusedView == photon.chat"
+        "when": "activeWebviewPanelId == photon.panel || focusedView == photon.chat || focusedView == photon.chats"
       }
     ],
     "menus": {
       "view/title": [
+        {
+          "command": "photon.newChat",
+          "when": "view == photon.chats",
+          "group": "navigation@1"
+        },
+        {
+          "command": "photon.newGroup",
+          "when": "view == photon.chats && photon.groups",
+          "group": "navigation@2"
+        },
         {
           "command": "photon.openBeside",
           "when": "view == photon.chat",
@@ -153,7 +177,7 @@
         },
         {
           "command": "photon.signOut",
-          "when": "view == photon.chat",
+          "when": "view == photon.chat || view == photon.chats",
           "group": "z"
         }
       ],
@@ -176,6 +200,12 @@
           "command": "photon.addFile",
           "when": "!explorerResourceIsFolder",
           "group": "photon"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "photon.newGroup",
+          "when": "photon.groups"
         }
       ]
     },
@@ -201,13 +231,152 @@
             "full"
           ],
           "enumDescriptions": [
-            "The Photon side bar",
+            "The Photon side bar (under the Chats list)",
             "An editor tab beside your code",
             "An editor tab in the current group",
             "An editor tab that fills the window"
           ],
           "default": "beside",
-          "markdownDescription": "Where **Photon: Open** (Ctrl+Alt+K) and the status bar button open the chat."
+          "markdownDescription": "Where **Photon: Open** (Ctrl+Alt+K), the status bar button and the Chats list open a chat."
+        },
+        "photon.newLook": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "The New Look: a Chats list with your own groups, and the new chat panel. Off: the design before 0.5."
+        },
+        "photon.features": {
+          "type": "object",
+          "default": {
+            "vsGroups": true,
+            "vsArchive": true,
+            "vsUnread": true,
+            "vsUsage": true,
+            "vsPinnedPrompt": true,
+            "vsMessageTools": true,
+            "vsContext": true,
+            "vsSendNow": true,
+            "vsFocusView": true,
+            "vsMoveAround": true,
+            "vsSuggest": false,
+            "vsNotify": false,
+            "vsFork": true,
+            "vsEffort": true,
+            "vsBackground": true,
+            "vsRewind": true,
+            "vsReview": true,
+            "vsEditorActions": true,
+            "vsMentions": true
+          },
+          "additionalProperties": false,
+          "markdownDescription": "Switch single features of the New Look on or off in this VS Code. What you don't change here follows your own choices in Photon (Settings → VS Code), and what an admin has switched off stays off. The boxes show how each one starts.",
+          "properties": {
+            "vsGroups": {
+              "type": "boolean",
+              "default": true,
+              "description": "Chat groups: your own groups in the Chats list. They don’t change a chat’s project or instructions."
+            },
+            "vsArchive": {
+              "type": "boolean",
+              "default": true,
+              "description": "Archive: putting chats away at the bottom of the list, by hand or by themselves after some days without activity."
+            },
+            "vsUnread": {
+              "type": "boolean",
+              "default": true,
+              "description": "Unread marks: a mark on chats that finished and that you haven’t opened yet, on every device."
+            },
+            "vsUsage": {
+              "type": "boolean",
+              "default": true,
+              "description": "Plan usage bar: how much of the Claude plan’s 5-hour limit is used, under the Chats list."
+            },
+            "vsPinnedPrompt": {
+              "type": "boolean",
+              "default": true,
+              "description": "Pinned prompt: your message stays at the top while you scroll through its reply."
+            },
+            "vsMessageTools": {
+              "type": "boolean",
+              "default": true,
+              "description": "Buttons under messages: the time, Copy, Bookmark, Quote and Try again, shown when you point at a message."
+            },
+            "vsContext": {
+              "type": "boolean",
+              "default": true,
+              "description": "Context meter: how full the chat’s context is, with a button to compact it."
+            },
+            "vsSendNow": {
+              "type": "boolean",
+              "default": true,
+              "description": "Send now: sending a waiting message at once: Claude stops what it’s doing and reads it."
+            },
+            "vsFocusView": {
+              "type": "boolean",
+              "default": true,
+              "description": "Focus view: hiding the steps so only your messages and Claude’s replies show."
+            },
+            "vsMoveAround": {
+              "type": "boolean",
+              "default": true,
+              "description": "Find and move around: find in the chat, and keys for the next and previous prompt or chat."
+            },
+            "vsSuggest": {
+              "type": "boolean",
+              "default": false,
+              "description": "Suggested next message: after a reply, a likely next message you can take with Tab. Uses a little of the plan after each reply."
+            },
+            "vsNotify": {
+              "type": "boolean",
+              "default": false,
+              "description": "Notifications: a notification in VS Code when Claude finishes or needs you in a chat you aren’t looking at."
+            },
+            "vsFork": {
+              "type": "boolean",
+              "default": true,
+              "description": "Fork a chat: carrying on from any point in a copy, leaving the chat as it is."
+            },
+            "vsEffort": {
+              "type": "boolean",
+              "default": true,
+              "description": "Effort per chat: picking how hard Claude thinks for one chat, in the model menu."
+            },
+            "vsBackground": {
+              "type": "boolean",
+              "default": true,
+              "description": "Background work: moving a long command to the background, and seeing what subagents and background commands are doing."
+            },
+            "vsRewind": {
+              "type": "boolean",
+              "default": true,
+              "description": "Rewind: going back to one of your messages: the files, the chat or both."
+            },
+            "vsReview": {
+              "type": "boolean",
+              "default": true,
+              "description": "Review changes: lines changed in the header, every edited file in one diff tab, and an edit as a diff before you allow it."
+            },
+            "vsEditorActions": {
+              "type": "boolean",
+              "default": true,
+              "description": "Editor buttons: “Fix with Photon” on errors and warnings, and adding folders or changed files to a message."
+            },
+            "vsMentions": {
+              "type": "boolean",
+              "default": true,
+              "description": "Type @ for files: finding files and folders of the chat’s folder by typing @."
+            }
+          }
+        },
+        "photon.chatWidth": {
+          "type": "string",
+          "enum": [
+            "narrow",
+            "medium",
+            "wide",
+            "full"
+          ],
+          "default": "medium",
+          "markdownDescription": "How wide a chat is in an editor tab."
         },
         "photon.showEditorButton": {
           "type": "boolean",

@@ -270,6 +270,25 @@ export function fakeQuery({ prompt, options = {} }: { prompt: string | AsyncIter
         tool_use_result: { filePath: input.file_path, structuredPatch: [{ oldStart: 3, oldLines: 1, newStart: 3, newLines: 1, lines: ['-old line', '+new line'] }] }
       })
       reply = 'Edited app.ts.'
+    } else if (t.includes('phase b and c')) {
+      // a reply with a bit of everything: thinking aside, some reading, two commands, words, and an edit
+      const ran = async (name: string, input: Record<string, unknown>, text: string): Promise<void> => {
+        await callTool(name, input, async () => ({ text, isError: false }))
+        await sleep(120)
+      }
+      for (const f of ['bacnet_objects.c', 'bacnet_objects.h', 'units.h', 'phase_a.c']) await ran('Read', { file_path: `/work/firmware/${f}` }, `1\t/* ${f} */`)
+      await ran('Bash', { command: 'grep -rn UNITS_ src | head', description: 'Look for the units in use' }, 'src/bacnet_objects.c:91: UNITS_VOLTS')
+      await ran('Bash', { command: 'make -s test', description: 'Run the tests' }, '48 passed')
+      const say = 'Phase A uses volts and amps, but the phase B draft had **millivolts**. I made all three match and added the missing objects in `bacnet_objects.c:88`.'
+      out.push({ type: 'assistant', uuid: randomUUID(), parent_tool_use_id: null, message: { id: 'msg_' + randomUUID().slice(0, 8), content: [{ type: 'text', text: say }] } })
+      const file_path = '/work/firmware/bacnet_objects.c'
+      const kinds = ['Voltage', 'Current', 'Power', 'Frequency', 'Power factor', 'THD', 'Energy', 'Peak current', 'Crest factor']
+      const row = (ph: string, k: string, unit: string): string => `  { AI_PH_${ph}_${k.toUpperCase().replace(/ /g, '_')}, "Ph${ph} ${k}", ${unit} },`
+      const lines = [' static const ai_object_t ai_objects[] = {', '-' + row('B', 'Voltage', 'UNITS_MILLIVOLTS'), ...['B', 'C'].flatMap((ph) => kinds.map((k) => '+' + row(ph, k, k === 'Voltage' ? 'UNITS_VOLTS' : 'UNITS_AMPS'))), ' };']
+      await callTool('Edit', { file_path, old_string: row('B', 'Voltage', 'UNITS_MILLIVOLTS'), new_string: row('B', 'Voltage', 'UNITS_VOLTS') }, async () => ({ text: 'ok', isError: false }), {
+        tool_use_result: { filePath: file_path, structuredPatch: [{ oldStart: 88, oldLines: 3, newStart: 88, newLines: lines.length - 1, lines }] }
+      })
+      reply = 'The tests pass. Phase C has no COV increments yet, so tell me the ones you want.'
     } else if (t.startsWith('search my chats for ')) {
       const q = text.slice('search my chats for '.length)
       let found = ''

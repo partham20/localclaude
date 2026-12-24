@@ -28,27 +28,40 @@ Settings → Photon → Check For Updates turns it off.
 
 ## Use
 
-- **Where it opens.** The Photon side bar, an editor tab beside your code (**Ctrl+Alt+K**, or the Photon
-  button at the top right of the editor), or full screen (**Photon: Open full screen**, or ⤢ in the panel:
-  the tab fills the window and the side bars hide; press it again to put things back). Settings → Photon →
-  Open In picks where Ctrl+Alt+K goes. Each copy can show a different chat.
-- **Chats** are your Photon's own, the same ones you see in the browser, the app and on your phone. The
-  title at the top opens your chat history: search, switch, rename or delete. **New chat** starts one in the
-  folder open in VS Code (best with VS Code connected to the server over Remote-SSH) or in Settings →
-  Photon → Folder.
-- **The reply box.** Enter sends, Shift+Enter is a new line, Esc stops Claude. The model and mode are under
-  it; **Shift+Tab** cycles Ask first, Auto-edit, Plan and Auto. The model menu also switches the chat's
-  harness: Claude Code, DeepSeek, OpenCode, Gemini CLI, Codex or your company's model, whichever your
-  account has on (Admin → Features) and you haven't hidden.
-- **/** at the start of the reply box lists the chat's slash commands and your skills: the server's, and
-  your own if you may add them. **+** adds files, the file chip adds the open
-  file (or the selection), you can paste screenshots, and drag files in with Shift held.
-- **Replies** stream in with Markdown, highlighted code (with Copy), tool steps you can open, to-do lists
-  and edits as diffs; **Diff** opens an edit in VS Code's diff editor, and file names open the file.
-- **Permission questions** show above the reply box: press **1**, **2** or **3**. To say no with a reason,
-  type it first, then press 3.
-- **Ctrl+Alt+P** (⌘⌥P) puts the selection, with its file and lines, in the reply box. In the explorer,
-  right-click a file → **Add this file to the message**.
+- **Your chats** are behind the Photon icon: the same ones as in the browser, the app and on your phone. A blue
+  dot means a chat needs you, a ring that Claude is working, and an orange dot that it finished and you haven't
+  looked yet. Search looks in titles and in the messages. **All**, **Active** and **Needs you** narrow the list.
+  Right-click a chat (or ⋯) to rename, pin, archive, mark as unread, delete or move it to a group; **New group**
+  is at the top, and you can drag chats onto a group.
+- **Where chats open.** Beside your code (**Ctrl+Alt+K**, the Photon button at the top right of the editor, or a
+  click in the list; Ctrl-click opens a second tab). Settings → Photon → **Open In** changes that: an editor
+  tab, the side bar, or the full window. **New chat** starts one in the folder open in VS Code when Photon can
+  reach it (VS Code connected to the server over Remote-SSH, say), or in Settings → Photon → Folder.
+- **The reply box.** Enter sends, Shift+Enter is a new line, Esc stops Claude. **Shift+Tab** cycles Ask first,
+  Auto-edit, Plan and Auto. The model menu also switches the chat's harness: Claude Code, DeepSeek, OpenCode,
+  Gemini CLI, Codex or your company's model, whichever your account has on (Admin → Features) and you haven't
+  hidden. The ring shows how full the chat's context is; click it to compact the chat.
+- **Files and code.** The dashed chip adds the open file, or what's selected in it. **+** picks files, you can
+  drag them in with Shift held, paste screenshots, or press **Ctrl+Alt+P** (⌘⌥P) in the editor to add the
+  selection. When your Photon runs on another machine, a file from this computer goes along with its text.
+- **/** at the start lists the chat's slash commands and your skills.
+- **While Claude works** you can keep typing: messages wait above the reply box, where you can edit, remove or
+  send them at once. Stop gives them back to you.
+- **Replies.** Steps fold into one line that opens; edits are cards with **Open diff** for VS Code's diff editor;
+  file names open the file.
+- **When Claude asks.** Questions, plans and commands to allow show above the reply box. Press the number of an
+  answer, or type your own.
+
+## Switches
+
+Every part of the New Look can be switched off:
+
+1. **An admin** does it in Photon under Accounts → Features, per role, person or device. That always wins.
+2. **This VS Code:** Settings → Photon → **Features**. **New Look** there brings back the design before 0.5.
+3. **You, on every computer:** Photon's own Settings → VS Code. Auto-archive is there too.
+
+Groups, archive, unread marks and Send now need Photon 1.35.0 or newer on the server; with an older one they
+stay hidden and the rest works.
 
 The panel follows your VS Code theme (light, dark and high contrast) with Photon's terracotta accent. It
 only reaches chats: no settings, accounts or sign-ins. Everything else follows your account on the server
@@ -62,6 +75,7 @@ npm run typecheck
 npm run build      # dist/extension.js and dist/webview.js
 npm run package    # photon-vscode-<version>.vsix
 npm run smoke      # starts it against a stand-in VS Code (Node 18, a remote folder)
+cd .. && npm run test:vscode   # and with its pages in a browser, against a real Photon server
 ```
 
 It shares its client with the app: `src/shared/photonClient.ts` (address checks, app-key calls, the event
